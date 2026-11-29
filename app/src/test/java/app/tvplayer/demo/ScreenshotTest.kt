@@ -603,6 +603,20 @@ class ScreenshotTest {
         File(outDir, "00-start-screen.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    /** With nothing playing, the picture spot in the menu offers the last channel: Up from Home, then OK. */
+    @Test fun menuPictureSpotOffersLastChannel() {
+        open(Dest.HOME)
+        expectFocus("Home", "The menu starts on Home")
+        press("up")
+        expectFocus("OK to watch Meridian One", "Up from Home reaches the last channel in the picture spot")
+        shot("01b-menu-last-channel")
+        press("ok")
+        settle()
+        if (rule.onAllNodesWithText("Meridian One", substring = true).fetchSemanticsNodes().isEmpty()) {
+            problems += "OK on the picture spot should start the last channel"
+        }
+    }
+
     /** Holding Down on the menu, then letting go: it stops where it was let go, without jumping back a place. */
     @Test fun menuHold() {
         open(Dest.HOME)
@@ -753,16 +767,16 @@ class ScreenshotTest {
         val title = runBlocking(Dispatchers.IO) { app.container.channels.findTitle("series", "Cobalt Street", "") }
         if (title == null) problems += "Cobalt Street (in My list) wasn't found in the playlist"
         // Scroll Home down to the row (it sits below Continue watching and My list).
-        val row = androidx.compose.ui.test.hasText("New episodes today", ignoreCase = true)
+        val row = androidx.compose.ui.test.hasText("On TV today", ignoreCase = true)
         val lists = rule.onAllNodes(androidx.compose.ui.test.hasScrollToNodeAction())
         for (i in 0 until lists.fetchSemanticsNodes().size) {
             if (runCatching { lists[i].performScrollToNode(row) }.isSuccess) break
         }
         settle(3)
-        if (rule.onAllNodesWithText("New episodes today", ignoreCase = true).fetchSemanticsNodes().isEmpty()) {
+        if (rule.onAllNodesWithText("On TV today", ignoreCase = true).fetchSemanticsNodes().isEmpty()) {
             problems += "Rows on Home: " + rule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true)).fetchSemanticsNodes().map { textOf(it) }.take(40)
         }
-        expectShown("New episodes today", "Home has a row for series in My list with an episode out today")
+        expectShown("On TV today", "Home has a row for series in My list with an episode out today")
         expectShown("S2 E5", "The row says which episode")
         shot("28a-new-episode-tonight")
     }

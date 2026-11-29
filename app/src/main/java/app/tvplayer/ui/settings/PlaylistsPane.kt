@@ -49,7 +49,12 @@ private fun count(value: Int): String = NumberFormat.getIntegerInstance().format
 
 /** Settings › Playlists: the sources already added, and the forms for adding another. */
 @Composable
-fun PlaylistsPane(repo: PlaylistRepository) {
+fun PlaylistsPane(
+    repo: PlaylistRepository,
+    /** Once a playlist is ready: straight to watching, rather than leaving the viewer in Settings. */
+    onWatch: (() -> Unit)? = null,
+    onGuide: (() -> Unit)? = null,
+) {
     val colors = AppTheme.colors
     val playlists by repo.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
     val importState by repo.importState.collectAsStateWithLifecycle()
@@ -80,7 +85,7 @@ fun PlaylistsPane(repo: PlaylistRepository) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Label(text = "Playlists", style = AppType.headline)
-        StatusLine(importState)
+        StatusLine(importState, onWatch, onGuide)
 
         if (playlists.isEmpty()) {
             Label(
@@ -121,7 +126,7 @@ fun PlaylistsPane(repo: PlaylistRepository) {
 }
 
 @Composable
-private fun StatusLine(state: ImportState) {
+private fun StatusLine(state: ImportState, onWatch: (() -> Unit)?, onGuide: (() -> Unit)?) {
     val colors = AppTheme.colors
     when (state) {
         ImportState.Idle -> Unit
@@ -144,6 +149,16 @@ private fun StatusLine(state: ImportState) {
             )
             val note = state.guideNote
             if (note != null) Label(text = note, style = AppType.body, color = colors.textDim, maxLines = 2)
+            // The next step, right there.
+            if (onWatch != null || onGuide != null) {
+                androidx.compose.foundation.layout.Row(
+                    horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    if (state.live > 0) onWatch?.let { AppButton(text = "Watch live TV", style = ButtonStyle.PRIMARY, onClick = it) }
+                    if (state.live > 0) onGuide?.let { AppButton(text = "Open the TV guide", onClick = it) }
+                }
+            }
         }
         is ImportState.Failed -> Label(text = state.message, style = AppType.body, color = colors.accent, maxLines = 3)
     }

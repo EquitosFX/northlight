@@ -64,6 +64,9 @@ fun SettingsScreen(
     backup: BackupRepository? = null,
     channels: ChannelsRepository? = null,
     check: ChannelCheckRepository? = null,
+    /** After adding a playlist: start live TV, or open the guide. */
+    onWatch: (() -> Unit)? = null,
+    onGuide: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     var section by rememberSaveable { mutableStateOf(startSection ?: SettingsSection.PLAYLISTS) }
@@ -113,7 +116,7 @@ fun SettingsScreen(
                 .fillMaxHeight(),
         ) {
             when (section) {
-                SettingsSection.PLAYLISTS -> PlaylistsPane(repo = playlists)
+                SettingsSection.PLAYLISTS -> PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide)
                 SettingsSection.FILM_INFO -> TmdbPane(settings = settings, metadata = metadata)
                 SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings)
                 SettingsSection.PLAYER -> PlayerPane(settings = settings, subtitles = subtitles)

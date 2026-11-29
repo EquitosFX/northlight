@@ -478,6 +478,7 @@ fun AppRoot(
 
     // Favourites, or the first channels when there are none yet, with what's on each.
     val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList) {
+        val started = android.os.SystemClock.uptimeMillis()
         val lineup = container.channels.lineup()
         val favourites = favouriteKeys.mapNotNull { lineup.findByKey(it) }
         val shown = favourites.ifEmpty { lineup.channels.take(30) }
@@ -493,6 +494,7 @@ fun AppRoot(
             )
         }
         value = favourites.isNotEmpty() to shown.map { tileFor(it) }
+        app.tvplayer.ui.components.Timing.note("Home: channel row", "${shown.size} channels in ${android.os.SystemClock.uptimeMillis() - started} ms")
     }
 
     fun openTile(tile: Tile) {
@@ -579,9 +581,10 @@ fun AppRoot(
     // "Because you watched…": TMDB's suggestions for recent films and series, from the viewer's own playlists.
     val watchedTitles by container.watched.recent.collectAsStateWithLifecycle()
     val suggestions by produceState(initialValue = emptyList<HomeRail>(), watchedTitles.take(6), playlistList) {
+        val started = android.os.SystemClock.uptimeMillis()
         value = container.metadata.recommendations(watchedTitles).map { (watchedTitle, rows) ->
             HomeRail(
-                "Because you watched ${watchedTitle.name}",
+                "Because you watched ${app.tvplayer.ui.components.Names.title(watchedTitle.name)}",
                 rows.map { row ->
                     Tile(
                         title = app.tvplayer.ui.components.Names.title(row.name),
@@ -593,6 +596,7 @@ fun AppRoot(
                 },
             )
         }
+        app.tvplayer.ui.components.Timing.note("Home: suggestions", "${value.size} rows in ${android.os.SystemClock.uptimeMillis() - started} ms")
     }
     // November to Twelfth Night: a row of the Christmas films and series in the playlists.
     val christmasRail by produceState(initialValue = emptyList<Tile>(), playlistList) {
@@ -682,7 +686,6 @@ fun AppRoot(
             Tile(
                 title = app.tvplayer.ui.components.Names.title(soon.item.name),
                 caption = airingCaption(soon.episode),
-                badge = "New episode",
                 color = tileColor(soon.item.url),
                 logo = soon.item.poster ?: row.logo,
                 open = row,
@@ -708,7 +711,7 @@ fun AppRoot(
     val homeRails = listOf(
         HomeRail("Continue watching", continueWatching),
         HomeRail("My list", savedRail),
-        HomeRail("New episodes today", airingRail),
+        HomeRail("On TV today", airingRail),
         HomeRail("Christmas films and series", christmasRail),
     ) + suggestions + listOf(
         HomeRail("Recent channels", recentTiles),
@@ -985,6 +988,8 @@ fun AppRoot(
                             backup = container.backup,
                             channels = container.channels,
                             check = container.channelCheck,
+                            onWatch = { play(null) },
+                            onGuide = { goTo(Dest.GUIDE) },
                         )
                     }
                     else -> TopInset { ComingLater(dest) }
@@ -1006,6 +1011,8 @@ fun AppRoot(
                 badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
                 showingPicture = mode == PlayerMode.MINI,
                 itemFocus = menuFocus,
+                lastChannel = lastWatched?.name,
+                onWatchLast = { lastWatched?.let { playKey(it.key) } },
                 modifier = Modifier
                     .offset { IntOffset(panelSlide.value.roundToPx(), 0) }
                     .onFocusChanged { menuFocused = it.hasFocus },

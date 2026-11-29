@@ -1,5 +1,6 @@
 package app.tvplayer.ui.components
 
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
@@ -74,6 +75,9 @@ fun Sidebar(
     badged: Set<Dest> = emptySet(),
     itemFocus: Map<Dest, FocusRequester>,
     modifier: Modifier = Modifier,
+    /** The last channel watched, shown in the picture spot when nothing is playing; OK there starts it. */
+    lastChannel: String? = null,
+    onWatchLast: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     Box(
@@ -97,13 +101,18 @@ fun Sidebar(
         ) {
             Label(text = rememberClock(), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(SidebarPictureTop - 18.dp - 24.dp))
-            Box(
+            val watchLast = onWatchLast.takeIf { !showingPicture && lastChannel != null }
+            FocusSurface(
+                onClick = { watchLast?.invoke() },
                 modifier = Modifier
                     .size(SidebarPictureWidth, SidebarPictureHeight)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color.Black.copy(alpha = 0.25f)),
-                contentAlignment = Alignment.Center,
-            ) {
+                    .focusProperties { canFocus = watchLast != null },
+                shape = RoundedCornerShape(3.dp),
+                container = Color.Black.copy(alpha = 0.25f),
+                focusedContainer = Color.Black.copy(alpha = 0.45f),
+                outlined = false,
+                focusScale = 1f,
+            ) { focused ->
                 if (!showingPicture) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Image(
@@ -116,7 +125,16 @@ fun Sidebar(
                             contentDescription = null,
                             modifier = Modifier.size(width = 72.dp, height = 11.dp),
                         )
-                        Label(text = "Live TV shows here", style = AppType.caption, color = colors.textDim)
+                        Label(
+                            text = when {
+                                lastChannel == null -> "Live TV shows here"
+                                focused -> "OK to watch $lastChannel"
+                                else -> "Last watched: $lastChannel"
+                            },
+                            style = AppType.caption,
+                            color = if (focused) colors.accent else colors.textDim,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
                     }
                 }
             }
