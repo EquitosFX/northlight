@@ -603,18 +603,11 @@ class ScreenshotTest {
         File(outDir, "00-start-screen.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    /** With nothing playing, the picture spot in the menu offers the last channel: Up from Home, then OK. */
-    @Test fun menuPictureSpotOffersLastChannel() {
+    /** With nothing playing, the picture spot in the menu names the last channel watched. */
+    @Test fun menuPictureSpotNamesLastChannel() {
         open(Dest.HOME)
-        expectFocus("Home", "The menu starts on Home")
-        press("up")
-        expectFocus("OK to watch Meridian One", "Up from Home reaches the last channel in the picture spot")
+        expectShown("Last watched: Meridian One", "The menu's picture spot names the last channel watched")
         shot("01b-menu-last-channel")
-        press("ok")
-        settle()
-        if (rule.onAllNodesWithText("Meridian One", substring = true).fetchSemanticsNodes().isEmpty()) {
-            problems += "OK on the picture spot should start the last channel"
-        }
     }
 
     /** Holding Down on the menu, then letting go: it stops where it was let go, without jumping back a place. */

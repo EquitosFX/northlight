@@ -1012,7 +1012,6 @@ fun AppRoot(
                 showingPicture = mode == PlayerMode.MINI,
                 itemFocus = menuFocus,
                 lastChannel = lastWatched?.name,
-                onWatchLast = { lastWatched?.let { playKey(it.key) } },
                 modifier = Modifier
                     .offset { IntOffset(panelSlide.value.roundToPx(), 0) }
                     .onFocusChanged { menuFocused = it.hasFocus },
