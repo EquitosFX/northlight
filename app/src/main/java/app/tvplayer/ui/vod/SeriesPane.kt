@@ -1,5 +1,8 @@
 package app.tvplayer.ui.vod
 
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.focusGroup
@@ -315,12 +318,18 @@ internal fun SeriesPane(
                         up.resume -> "Resume S${up.episode.season} E${up.episode.number}"
                         else -> "Play S${up.episode.season} E${up.episode.number}"
                     }
+                    // Down from any button goes to the episode in view, not whichever card happens to be below it.
+                    val toEpisodes = Modifier.onPreviewKeyEvent { event ->
+                        event.key == androidx.compose.ui.input.key.Key.DirectionDown &&
+                            event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                            runCatching { episodeRowFocus.requestFocus() }.isSuccess
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), verticalAlignment = Alignment.Top) {
                         Column(modifier = Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             AppButton(
                                 text = label,
                                 style = ButtonStyle.PRIMARY,
-                                modifier = Modifier.focusRequester(primary),
+                                modifier = toEpisodes.focusRequester(primary),
                             ) { up?.let { play(it.episode) } }
                             // How far through the episode to resume.
                             if (up != null && up.resume && up.fraction > 0f) {
@@ -337,10 +346,10 @@ internal fun SeriesPane(
                             }
                         }
                         if (up != null && up.resume) {
-                            AppButton(text = "Start over") { play(up.episode, fromStart = true) }
+                            AppButton(text = "Start over", modifier = toEpisodes) { play(up.episode, fromStart = true) }
                         }
                         if (myList != null) {
-                            AppButton(text = if (saved) "✓ In My list" else "+ My list") {
+                            AppButton(text = if (saved) "✓ In My list" else "+ My list", modifier = toEpisodes) {
                                 myList.toggleWatch(WatchItem("series", series.name, info?.poster ?: series.logo, series.url, System.currentTimeMillis()))
                             }
                         }
@@ -348,15 +357,15 @@ internal fun SeriesPane(
                             val playTrailer = LocalPlayTrailer.current
                             val trailerButton = remember { FocusRequester() }
                             val entry = app.tvplayer.ui.components.LocalEntryFocus.current
-                            AppButton(text = "Trailer", modifier = Modifier.focusRequester(trailerButton)) {
+                            AppButton(text = "Trailer", modifier = toEpisodes.focusRequester(trailerButton)) {
                                 playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
                             }
                         }
-                        AppButton(text = "Episodes") { runCatching { episodeRowFocus.requestFocus() } }
+                        AppButton(text = "Episodes", modifier = toEpisodes) { runCatching { episodeRowFocus.requestFocus() } }
                         if (seasons.size > 1 || seasonsOpen) {
                             AppButton(
                                 text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾",
-                                modifier = Modifier.focusRequester(seasonPicker),
+                                modifier = toEpisodes.focusRequester(seasonPicker),
                             ) {
                                 if (seasonsOpen) closeSeasons() else seasonsOpen = true
                             }
