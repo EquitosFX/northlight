@@ -29,7 +29,7 @@ import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
 import java.util.Locale
 
-/** Settings › Updates: check GitHub for a newer build and install it over this copy. */
+/** Settings › Updates and diagnostics: check GitHub for a newer build and install it over this copy. */
 @Composable
 fun UpdatesPane(updates: UpdateRepository) {
     val colors = AppTheme.colors

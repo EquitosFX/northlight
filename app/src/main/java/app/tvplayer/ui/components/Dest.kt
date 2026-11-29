@@ -11,7 +11,5 @@ enum class Dest(val label: String) {
     MOVIE_NIGHT("Movie Night Quiz"),
     MY_LIST("My list"),
     SETTINGS("Settings"),
-    LIBRARY("Library"),
     SPORT("Sport"),
-    ACCOUNT("Account"),
 }

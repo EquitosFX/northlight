@@ -59,7 +59,7 @@ class SubtitlesRepository(
     private suspend fun account(): OpenSubtitlesAccount {
         val account = settings.openSubtitles.first()
         if (account.apiKey.isBlank()) {
-            throw SubtitlesException("Add your free OpenSubtitles API key in Settings › Player to search for subtitles.")
+            throw SubtitlesException("Add your free OpenSubtitles API key in Settings › Online services to search for subtitles.")
         }
         return account
     }

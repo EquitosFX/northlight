@@ -167,68 +167,11 @@ fun AppRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Bring TV guides up to date in the background, a few seconds after opening so the first
-    // screens have the box to themselves while they appear.
-    LaunchedEffect(Unit) {
-        delay(6_000)
-        container.playlists.refreshStaleGuides()
-    }
     // A trailer playing inside Skyfall (full screen, over everything), and what to do when it closes.
     var trailerId by remember { mutableStateOf<String?>(null) }
     var afterTrailer by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Where the TV guide was, and what it has read, kept while Skyfall is open.
     val guideMemory = remember { app.tvplayer.ui.guide.GuideMemory() }
-    // Get Series, Films and Sport ready in the background shortly after opening, and again as soon as
-    // a playlist or TV guide has been downloaded again (the channel list is rebuilt then, which takes a
-    // second or more on a TV box), so they open straight away rather than loading when first chosen.
-    LaunchedEffect(Unit) {
-        delay(3_000)
-        while (true) {
-            val warmed = runCatching { container.channels.changeStamp() }.getOrNull()
-            val warmedLogos = container.channels.logoVersion
-            runCatching {
-                // The TV guide first: its channel list and first screenful of programmes.
-                guideMemory.warmUp(container.channels)
-                container.channels.groups(ChannelEntity.KIND_SERIES)
-                container.channels.groups(ChannelEntity.KIND_MOVIE)
-                // Recently added, where Films and Series open.
-                container.channels.inGroup(ChannelEntity.KIND_MOVIE, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
-                container.channels.inGroup(ChannelEntity.KIND_SERIES, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
-                container.channels.sport()
-                // Every name, ready for searching.
-                container.channels.prepareSearch()
-            }
-            // Logos for channels without one, looked up last so nothing waits for them.
-            runCatching { container.channels.findMissingLogos() }
-            // How much memory Skyfall uses, and how much the box has left (shown in Settings' speed notes).
-            runCatching {
-                val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-                val box = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
-                val ours = withContext(Dispatchers.Default) { android.os.Debug.getPss() / 1024 }
-                app.tvplayer.ui.components.Timing.note(
-                    "Memory",
-                    "Skyfall $ours MB · box ${box.totalMem / 1_048_576} MB, ${box.availMem / 1_048_576} MB free" +
-                        if (box.lowMemory) " (low)" else "",
-                )
-            }
-            // Checked every 15 seconds (an instant look at the playlists); at least every 10 minutes.
-            val since = android.os.SystemClock.uptimeMillis()
-            while (android.os.SystemClock.uptimeMillis() - since < 10 * 60_000L) {
-                delay(15_000)
-                if (runCatching { container.channels.changeStamp() }.getOrNull() != warmed) break
-                if (container.channels.logoVersion != warmedLogos) break
-            }
-        }
-    }
-    // Playlists refresh by themselves as often as Settings › Refresh and check says (checked hourly).
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(90_000)
-            container.playlists.refreshStale(container.settings.autoRefreshHours.first())
-            delay(3_600_000)
-        }
-    }
-
     var dest by rememberSaveable { mutableStateOf(startAt) }
     var mode by remember { mutableStateOf(PlayerMode.NONE) }
     var backHeld by remember { mutableStateOf(false) }
@@ -269,6 +212,9 @@ fun AppRoot(
         delay((2_500L + shown.split(' ').size * 220L).coerceIn(4_000L, 12_000L))
         notice = null
     }
+
+    // Guides, playlists, warm-up, update and subscription checks, all in the background.
+    BackgroundWork(container = container, guideMemory = guideMemory, onNotice = { notice = it })
 
     // Reminders: set from the guide and Sport, listed in My list, popping up as the programme starts.
     val reminders by container.myList.reminders.collectAsStateWithLifecycle()
@@ -378,11 +324,6 @@ fun AppRoot(
     val contentFocus = remember { FocusRequester() }
     // Skyfall checks GitHub for a newer build once a day; a dot on Settings says one is ready.
     val updateReady by container.updates.available.collectAsStateWithLifecycle()
-    // Check for a newer build each time Skyfall opens (a few seconds in, once it's settled).
-    LaunchedEffect(Unit) {
-        delay(4_000)
-        container.updates.checkOnOpening()
-    }
     // A newer build found: offered once each time Skyfall opens, until it's installed.
     var updateOffered by remember { mutableStateOf<Int?>(null) }
     var settingsStart by remember { mutableStateOf<app.tvplayer.ui.settings.SettingsSection?>(null) }
@@ -629,29 +570,6 @@ fun AppRoot(
                 notice = if (found.size == 1) "New episodes of ${found.first()} · see My list" else "New episodes of ${found.size} series in My list"
             }
             delay(NewEpisodes.CHECK_EVERY_MILLIS)
-        }
-    }
-
-    // An Xtream account ending within a week: said once a day (Settings › Playlists always shows the date).
-    val reminderContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        delay(20_000)
-        val prefs = reminderContext.getSharedPreferences("subscription_reminder", android.content.Context.MODE_PRIVATE)
-        while (true) {
-            val today = java.time.LocalDate.now().toString()
-            if (prefs.getString("day", null) != today) {
-                val ending = runCatching { container.playlists.playlists.first() }.getOrDefault(emptyList()).mapNotNull { playlist ->
-                    val sub = runCatching { container.playlists.subscription(playlist, maxAgeMillis = 0) }.getOrNull()
-                    val ends = sub?.endsAt ?: return@mapNotNull null
-                    if (ends - System.currentTimeMillis() < app.tvplayer.ui.settings.SUBSCRIPTION_WARN_MILLIS) playlist to sub else null
-                }
-                if (ending.isNotEmpty()) {
-                    val (playlist, sub) = ending.first()
-                    notice = "${playlist.name}: " + app.tvplayer.ui.settings.subscriptionText(sub).substringBefore(" · ") + ". Details in Settings › Playlists."
-                    prefs.edit().putString("day", today).apply()
-                }
-            }
-            delay(6 * 60 * 60 * 1000L)
         }
     }
 
@@ -997,7 +915,6 @@ fun AppRoot(
                             onGuide = { goTo(Dest.GUIDE) },
                         )
                     }
-                    else -> TopInset { ComingLater(dest) }
                 }
                 }
                 }
@@ -1134,93 +1051,8 @@ fun AppRoot(
     }
 }
 
-@Composable
-private fun ComingLater(dest: Dest) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Label(
-            text = "${dest.label} is built in a later phase",
-            style = AppType.headline,
-            color = AppTheme.colors.textDim,
-        )
-    }
-}
-
 /** Space above screens without full-bleed artwork. Home, Films and Series run their artwork to the top edge. */
 @Composable
 private fun TopInset(content: @Composable () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().padding(top = 14.dp)) { content() }
-}
-
-/** "Skyfall closed unexpectedly": the error from last time, large enough to photograph and send. */
-@Composable
-private fun CrashReport(text: String, onDismiss: () -> Unit) {
-    val colors = AppTheme.colors
-    app.tvplayer.ui.components.AppDialog(
-        title = "Skyfall closed unexpectedly last time",
-        width = 720.dp,
-        onDismiss = onDismiss,
-        buttons = listOf(app.tvplayer.ui.components.DialogButton("OK", primary = true, onClick = onDismiss)),
-    ) {
-        Label(text = "A photo of this screen helps get it fixed.", style = AppType.body, color = colors.textDim)
-        Label(text = text, style = AppType.caption, color = colors.text, maxLines = 14)
-    }
-}
-
-/** "Build N is ready": offered when Skyfall opens and finds a newer build. */
-@Composable
-private fun UpdatePopup(build: Int, onUpdate: () -> Unit, onLater: () -> Unit) {
-    app.tvplayer.ui.components.AppDialog(
-        overline = "UPDATE",
-        title = "Skyfall build $build is ready",
-        onDismiss = onLater,
-        buttons = listOf(
-            app.tvplayer.ui.components.DialogButton("Update now", primary = true, onClick = onUpdate),
-            app.tvplayer.ui.components.DialogButton("Later", onClick = onLater),
-        ),
-    ) {
-        Label(
-            text = "Update now downloads and installs it (a minute or so); Skyfall opens again afterwards. " +
-                "Later leaves it in Settings › Updates.",
-            style = AppType.body,
-            color = AppTheme.colors.textDim,
-            maxLines = 3,
-        )
-    }
-}
-
-/** "Starting now": a reminder's programme is about to start. */
-@Composable
-private fun ReminderPopup(reminder: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit) {
-    val colors = AppTheme.colors
-    val now = System.currentTimeMillis()
-    app.tvplayer.ui.components.AppDialog(
-        overline = if (now >= reminder.start) "REMINDER · STARTED AT ${clockTime(reminder.start)}" else "REMINDER · STARTS AT ${clockTime(reminder.start)}",
-        title = reminder.title,
-        onDismiss = onDismiss,
-        buttons = listOf(
-            app.tvplayer.ui.components.DialogButton("Watch now", primary = true, onClick = onWatch),
-            app.tvplayer.ui.components.DialogButton("Dismiss", onClick = onDismiss),
-        ),
-    ) {
-        androidx.compose.foundation.layout.Row(
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            app.tvplayer.ui.components.Logo(url = reminder.channelLogo, modifier = Modifier.size(width = 72.dp, height = 48.dp))
-            Label(text = reminder.channelName, style = AppType.title, color = colors.textDim)
-        }
-        reminder.description?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 2) }
-    }
-}
-
-/** "Tonight 21:00 · S3 E2" (after 5pm), "Today 14:00 · S3 E2", or "Out now · S3 E2" once it has aired. */
-internal fun airingCaption(episode: app.tvplayer.core.extras.NextEpisode, now: Long = System.currentTimeMillis()): String {
-    val at = java.time.Instant.ofEpochMilli(episode.airsAt).atZone(java.time.ZoneId.systemDefault())
-    val time = "%02d:%02d".format(at.hour, at.minute)
-    val word = when {
-        episode.airsAt <= now -> "Out now"
-        at.hour >= 17 -> "Tonight $time"
-        else -> "Today $time"
-    }
-    return listOf(word, episode.code).filter { it.isNotBlank() }.joinToString(" · ")
 }

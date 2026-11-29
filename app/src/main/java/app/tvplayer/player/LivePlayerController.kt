@@ -528,7 +528,7 @@ class LivePlayerController(
     fun tune(channel: LineupChannel) {
         leaveVod()
         cancelRecovery()
-        // For Settings › Refresh and check › Speed: from choosing a channel to its picture showing.
+        // For Settings › Updates and diagnostics › Speed: from choosing a channel to its picture showing.
         tunedAt = android.os.SystemClock.uptimeMillis()
         current = channel
         variantIndex = 0

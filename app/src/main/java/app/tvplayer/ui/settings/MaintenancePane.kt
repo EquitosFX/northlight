@@ -38,7 +38,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import app.tvplayer.core.live.LineupChannel
 
-/** Settings › Refresh and check: how often playlists refresh, and a check for channels that don't work. */
+/** Settings › Playlists, TV guide and Updates and diagnostics: how often playlists refresh, and a check for channels that don't work. */
 @Composable
 fun MaintenancePane(
     settings: SettingsRepository,

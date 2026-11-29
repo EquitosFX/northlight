@@ -115,8 +115,8 @@ object OpenSubtitles {
 
     /** A friendly explanation for an OpenSubtitles error code. */
     fun explain(code: Int): String = when (code) {
-        401 -> "OpenSubtitles didn't accept the API key or sign-in. Check them in Settings › Player."
-        403 -> "OpenSubtitles refused the request. Check the API key in Settings › Player."
+        401 -> "OpenSubtitles didn't accept the API key or sign-in. Check them in Settings › Online services."
+        403 -> "OpenSubtitles refused the request. Check the API key in Settings › Online services."
         406, 429 -> "You've reached today's OpenSubtitles download limit. Signing in to a free account raises it."
         in 500..599 -> "OpenSubtitles is having problems. Try again later."
         else -> "OpenSubtitles replied with an error ($code)."

@@ -29,7 +29,7 @@ import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
 import kotlinx.coroutines.launch
 
-/** Settings › Film info: the viewer's TMDB key, checked before it is saved. */
+/** Settings › Online services: the viewer's TMDB key, checked before it is saved. */
 @Composable
 fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
     val colors = AppTheme.colors

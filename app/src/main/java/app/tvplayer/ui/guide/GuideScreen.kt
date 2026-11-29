@@ -107,7 +107,7 @@ private const val DAY = 24 * HOUR
 private val GuideChannelText = AppType.title.copy(fontSize = 15.sp)
 private val GuideCellText = AppType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
 
-/** The guide's sizes (Settings › Appearance › TV guide). */
+/** The guide's sizes (Settings › TV guide). */
 private data class GuideLook(
     val rowHeight: androidx.compose.ui.unit.Dp,
     val channelText: androidx.compose.ui.text.TextStyle,
@@ -137,7 +137,7 @@ class GuideMemory {
     var loaded by mutableStateOf(false)
     /** Programmes already read, kept while Skyfall is open (until the TV guide is downloaded again). */
     internal val programmes = ProgrammeCache()
-    /** How smoothly the guide moves, for Settings › Refresh and check › Speed. */
+    /** How smoothly the guide moves, for Settings › Updates and diagnostics › Speed. */
     internal val frames = app.tvplayer.ui.components.FrameWatch("TV guide moving")
 
     /**
@@ -175,19 +175,19 @@ fun GuideScreen(
     reminders: Set<String> = emptySet(),
     /** Sets or cancels a reminder for a programme still to come. */
     onRemind: (LineupChannel, ProgrammeEntity) -> Unit = { _, _ -> },
-    /** Channels that failed the last channel check (Settings › Refresh and check). */
+    /** Channels that failed the last channel check (Settings › TV guide › Check channels). */
     notWorking: Set<String> = emptySet(),
     /** The live channel playing (in the small picture) when the guide opens: it opens on that channel. */
     watching: String? = null,
     /** The category last used, kept while Skyfall is open so the guide comes back to it. */
     memory: GuideMemory = remember { GuideMemory() },
-    /** For the guide's sizes (Settings › Appearance › TV guide). */
+    /** For the guide's sizes (Settings › TV guide). */
     settings: app.tvplayer.data.SettingsRepository? = null,
 ) {
     val colors = AppTheme.colors
     val now = remember { System.currentTimeMillis() }
     val liveStart = remember { now - now % HALF_HOUR }
-    // Sizes from Settings › Appearance › TV guide.
+    // Sizes from Settings › TV guide.
     val textSize by (settings?.guideTextSize ?: kotlinx.coroutines.flow.flowOf(1)).collectAsStateWithLifecycle(initialValue = 1)
     val showLogos by (settings?.guideLogos ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
     val showDetails by (settings?.guideDetails ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)

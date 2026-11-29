@@ -70,7 +70,7 @@ fun AppearancePane(
     }
 }
 
-/** Settings › Appearance › TV guide: text size, logos, and the programme details at the top. */
+/** Settings › TV guide: text size, logos, and the programme details at the top. */
 @Composable
 private fun GuideLookOptions(settings: app.tvplayer.data.SettingsRepository) {
     val colors = AppTheme.colors

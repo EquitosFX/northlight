@@ -10,7 +10,7 @@ import androidx.compose.runtime.withFrameNanos
 
 /**
  * How long screens take to open, measured on this box: from the screen starting to build until its
- * content is drawn. Shown in Settings › Refresh and check, and written to the system log (tag
+ * content is drawn. Shown in Settings › TV guide › Check channels, and written to the system log (tag
  * "SkyfallTiming") for the automatic speed check.
  */
 object Timing {

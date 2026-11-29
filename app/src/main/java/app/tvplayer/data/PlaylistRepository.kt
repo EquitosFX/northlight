@@ -461,7 +461,7 @@ class PlaylistRepository(
             return stored
         } finally {
             files?.forEach { it.first?.delete() }
-            // For Settings › Refresh and check › Speed: everything else is slower while this runs.
+            // For Settings › Updates and diagnostics › Speed: everything else is slower while this runs.
             val took = (android.os.SystemClock.uptimeMillis() - began) / 1000
             val at = java.time.LocalTime.now().withNano(0).withSecond(0)
             app.tvplayer.ui.components.Timing.note(
