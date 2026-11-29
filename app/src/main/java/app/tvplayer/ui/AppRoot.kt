@@ -128,6 +128,9 @@ private val tileColors = listOf(0xFF2F7D50, 0xFF3E5C8A, 0xFF8A4B2E, 0xFF5A3B78, 
 
 private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7fffffff) % tileColors.size]
 
+/** "Name · S1 E2" at the end of a saved title marks an episode. */
+private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
+
 private val shortcuts = listOf("Live TV", "TV Guide", "Films", "Series", "Search")
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
@@ -353,7 +356,7 @@ fun AppRoot(
         progress.map { saved ->
             val minutesLeft = ((saved.durationMs - saved.positionMs) / 60_000).coerceAtLeast(1)
             Tile(
-                title = saved.title,
+                title = app.tvplayer.ui.components.Names.withEpisode(saved.title),
                 caption = if (saved.durationMs > 0) "$minutesLeft min left" else "Carry on watching",
                 color = tileColor(saved.url),
                 progress = if (saved.durationMs > 0) (saved.positionMs.toFloat() / saved.durationMs).coerceIn(0f, 1f) else null,
@@ -511,7 +514,7 @@ fun AppRoot(
     val firstProgress = progress.firstOrNull()
     val heroInfo by produceState<MetadataEntity?>(initialValue = null, firstProgress?.url) {
         value = firstProgress?.let { saved ->
-            val isEpisode = " · S" in saved.title
+            val isEpisode = EPISODE_SUFFIX.containsMatchIn(saved.title)
             container.metadata.lookup(
                 saved.title.substringBefore(" · "),
                 if (isEpisode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE,
@@ -531,11 +534,11 @@ fun AppRoot(
         )
         firstProgress != null -> HomeHero(
             overline = "CARRY ON WATCHING",
-            title = firstProgress.title,
+            title = app.tvplayer.ui.components.Names.withEpisode(firstProgress.title),
             tagline = heroInfo?.overview,
             meta = listOfNotNull(
                 heroInfo?.year?.toString(),
-                heroInfo?.rating?.let { "★ %.1f".format(it) },
+                heroInfo?.rating?.let { app.tvplayer.ui.components.tmdbRating(it) },
                 continueWatching.firstOrNull()?.caption,
             ).joinToString(" · "),
             logo = null,
@@ -581,7 +584,7 @@ fun AppRoot(
                 "Because you watched ${watchedTitle.name}",
                 rows.map { row ->
                     Tile(
-                        title = row.name,
+                        title = app.tvplayer.ui.components.Names.title(row.name),
                         caption = if (row.kind == ChannelEntity.KIND_SERIES) "Series" else "Film",
                         color = tileColor(row.url),
                         logo = row.logo,
@@ -596,7 +599,7 @@ fun AppRoot(
         if (!Christmas.inSeason(java.time.LocalDate.now())) return@produceState
         value = runCatching { container.metadata.christmas() }.getOrDefault(emptyList()).map { row ->
             Tile(
-                title = row.name,
+                title = app.tvplayer.ui.components.Names.title(row.name),
                 caption = if (row.kind == ChannelEntity.KIND_SERIES) "Series" else "Film",
                 color = tileColor(row.url),
                 logo = row.logo,
@@ -654,7 +657,7 @@ fun AppRoot(
         value = watchlist.mapNotNull { item ->
             val row = container.channels.findTitle(item.kind, item.name, item.url) ?: return@mapNotNull null
             Tile(
-                title = item.name,
+                title = app.tvplayer.ui.components.Names.title(item.name),
                 caption = if (item.kind == "series") "Series" else "Film",
                 badge = if (item.key in newEpisodes) "New episodes" else null,
                 color = tileColor(item.url),
@@ -677,7 +680,7 @@ fun AppRoot(
         value = airing.mapNotNull { soon ->
             val row = container.channels.findTitle(soon.item.kind, soon.item.name, soon.item.url) ?: return@mapNotNull null
             Tile(
-                title = soon.item.name,
+                title = app.tvplayer.ui.components.Names.title(soon.item.name),
                 caption = airingCaption(soon.episode),
                 badge = "New episode",
                 color = tileColor(soon.item.url),
@@ -820,7 +823,7 @@ fun AppRoot(
                         // The big carry-on tiles use the film's or show's wide picture where TMDB has one.
                         val wide by produceState(initialValue = emptyMap<String, String>(), progress) {
                             value = progress.mapNotNull { saved ->
-                                val isEpisode = " · S" in saved.title
+                                val isEpisode = EPISODE_SUFFIX.containsMatchIn(saved.title)
                                 val info = runCatching {
                                     container.metadata.lookup(
                                         saved.title.substringBefore(" · "),

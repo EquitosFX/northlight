@@ -767,6 +767,35 @@ class ScreenshotTest {
         shot("28a-new-episode-tonight")
     }
 
+    @Test fun copiesShowTags() {
+        runBlocking(Dispatchers.IO) {
+            val db = app.container.database
+            val pid = db.playlists().getAllBlocking().first().id
+            db.channels().insertAllBlocking(
+                listOf("EN - Copper Sky (2022)" to 1901L, "4K - Copper Sky (2022) [HDR]" to 1902L).map { (name, id) ->
+                    ChannelEntity(
+                        playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = name, baseName = name,
+                        variantKey = name.lowercase(), quality = 1, url = "http://demo.invalid/movie/$id.mkv",
+                        remoteId = id, logo = null, groupName = "Thriller", number = 0, guideId = null, epgId = null, position = id.toInt(),
+                    )
+                },
+            )
+            db.playlists().updateBlocking(db.playlists().getBlocking(pid)!!.copy(refreshedAt = System.currentTimeMillis()))
+        }
+        open(Dest.SEARCH)
+        press("right")
+        press("ok")
+        type("copper")
+        settle()
+        expectShown("Copper Sky", "Search finds every copy of the film")
+        if (rule.onAllNodesWithText("EN - Copper Sky", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+            problems += "Film names should be shown tidy, without the provider's \"EN - \" in front"
+        }
+        if (rule.onAllNodesWithText("4K · HDR").fetchSemanticsNodes().isEmpty()) problems += "The 4K copy should say \"4K · HDR\" under its name"
+        if (rule.onAllNodesWithText("EN").fetchSemanticsNodes().isEmpty()) problems += "The English copy should say \"EN\" under its name"
+        shot("18c-search-copies")
+    }
+
     @Test fun missingChannelLogos() = runBlocking<Unit>(Dispatchers.IO) {
         val db = app.container.database
         val pid = db.playlists().getAllBlocking().first().id

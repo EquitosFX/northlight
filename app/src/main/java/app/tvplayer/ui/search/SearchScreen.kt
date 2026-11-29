@@ -236,6 +236,7 @@ fun SearchScreen(
             gridState.scrollToItem(0)
         }
         fun tileFocus(key: String) = if (key == returnKey) Modifier.focusRequester(returnFocus) else Modifier
+        val sharedTitles = remember(titles) { app.tvplayer.ui.components.Names.shared(titles.map { it.name }) }
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(minSize = 118.dp),
@@ -252,6 +253,8 @@ fun SearchScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         PosterCard(
                             row = row,
+                            // Copies of the same title (languages, qualities) say how they differ.
+                            tags = app.tvplayer.ui.components.Names.tagsIfShared(row.name, sharedTitles),
                             onClick = {
                                 history.add(text)
                                 opened("t${row.id}")

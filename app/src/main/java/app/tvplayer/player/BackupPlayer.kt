@@ -64,6 +64,8 @@ data class BackupStream(
 @Composable
 fun BackupPlayerLayer(
     stream: BackupStream,
+    /** Why the normal player gave up, said again if the backup player can't play it either. */
+    firstProblem: String? = null,
     onZap: ((Int) -> Unit)?,
     onClose: () -> Unit,
 ) {
@@ -106,7 +108,8 @@ fun BackupPlayerLayer(
                 MediaPlayer.Event.Buffering -> if (event.buffering < 100f) state = "Buffering… ${event.buffering.toInt()}%"
                 MediaPlayer.Event.TimeChanged -> position = event.timeChanged
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
-                MediaPlayer.Event.EncounteredError -> problem = "The backup player couldn't play this channel either. It may be off air."
+                MediaPlayer.Event.EncounteredError -> problem = "The backup player couldn't play it either." +
+                    (firstProblem?.let { " $it." } ?: " It may be off air.")
                 MediaPlayer.Event.EndReached -> if (!stream.live) onClose()
             }
         }
@@ -210,7 +213,7 @@ fun BackupPlayerLayer(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Label(text = stream.title, style = AppType.headline, maxLines = 1)
-                Label(text = problem ?: state, style = AppType.title, color = if (problem != null) colors.accent else colors.textDim)
+                Label(text = problem ?: state, style = AppType.title, color = if (problem != null) colors.accent else colors.textDim, maxLines = 3)
                 val times = if (!stream.live && length > 0) "  ·  ${clockText(position)} / ${clockText(length)}" else ""
                 Label(
                     text = (if (stream.live) "Up/Down change channel" else "Left/Right skip 10 s") +

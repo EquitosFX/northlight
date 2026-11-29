@@ -137,6 +137,48 @@ class LivePlayerController(
     var status by mutableStateOf<PlaybackStatus>(PlaybackStatus.Idle)
         private set
 
+    /** Why it wouldn't play, in plain words, once [status] is Failed. */
+    var problem by mutableStateOf<app.tvplayer.core.player.Explanation?>(null)
+        private set
+
+    /** What the player last saw go wrong (an HTTP error, no network, a format it can't read). */
+    private var lastTrouble = app.tvplayer.core.player.Trouble.UNKNOWN
+    private var lastHttp: Int? = null
+
+    /** Gives up, saying why: [trouble], or what the player last saw go wrong. */
+    private fun fail(trouble: app.tvplayer.core.player.Trouble? = null) {
+        val why = trouble ?: lastTrouble
+        val item = vod
+        problem = app.tvplayer.core.player.Problems.explain(
+            trouble = why,
+            http = lastHttp.takeIf { why == app.tvplayer.core.player.Trouble.HTTP },
+            catchup = item?.catchupPlan != null,
+            film = item != null && item.catchupPlan == null,
+        )
+        status = PlaybackStatus.Failed
+    }
+
+    /** Forgets the last problem: something new is starting. */
+    private fun clearTrouble() {
+        problem = null
+        lastTrouble = app.tvplayer.core.player.Trouble.UNKNOWN
+        lastHttp = null
+    }
+
+    /** Notes what kind of error the player hit, so a failure can say why. */
+    private fun noteTrouble(error: PlaybackException) {
+        val causes = generateSequence<Throwable>(error) { it.cause }.toList()
+        val http = causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        lastHttp = http
+        lastTrouble = when {
+            http != null -> app.tvplayer.core.player.Trouble.HTTP
+            causes.any { it is java.net.UnknownHostException } -> app.tvplayer.core.player.Trouble.NETWORK
+            error.errorCode in 2000..2999 -> app.tvplayer.core.player.Trouble.NETWORK
+            error.errorCode in 3000..4999 -> app.tvplayer.core.player.Trouble.FORMAT
+            else -> app.tvplayer.core.player.Trouble.UNKNOWN
+        }
+    }
+
     /** For example "1080p · 50fps · 5.1", once the stream has started. */
     var streamInfo by mutableStateOf<String?>(null)
         private set
@@ -458,6 +500,7 @@ class LivePlayerController(
 
     /** Loads the channel list and plays [channelId], or else the last channel watched, or else the first. */
     fun open(channelId: Long?, key: String? = null) {
+        clearTrouble()
         leaveVod()
         loadJob?.cancel()
         cancelRecovery()
@@ -504,6 +547,7 @@ class LivePlayerController(
 
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
+        clearTrouble()
         leaveVod()
         catchupOffset = 0
         catchupExact = null
@@ -658,7 +702,7 @@ class LivePlayerController(
         val url = try {
             plan.urlFrom(from)
         } catch (e: Exception) {
-            status = PlaybackStatus.Failed
+            fail(app.tvplayer.core.player.Trouble.NO_CATCHUP)
             return
         }
         catchupOffset = from
@@ -868,7 +912,7 @@ class LivePlayerController(
             }
         } else {
             player.stop()
-            status = PlaybackStatus.Failed
+            fail()
         }
     }
 
@@ -918,6 +962,7 @@ class LivePlayerController(
 
     /** Starts the current channel again from its best copy. */
     fun retry() {
+        clearTrouble()
         vod?.let { item ->
             cancelRecovery()
             attempt = 0
@@ -1000,7 +1045,7 @@ class LivePlayerController(
         val channel = current ?: return
         val id = channel.variantIds.getOrNull(variantIndex)
         if (id == null) {
-            status = PlaybackStatus.Failed
+            fail(app.tvplayer.core.player.Trouble.GONE)
             return
         }
         if (preferPending) {
@@ -1045,7 +1090,7 @@ class LivePlayerController(
             }
             if (row == null) {
                 // The playlist was removed, or the channel is no longer in it.
-                status = PlaybackStatus.Failed
+                fail(app.tvplayer.core.player.Trouble.GONE)
                 return@launch
             }
             playingRow = row
@@ -1114,7 +1159,7 @@ class LivePlayerController(
             playVariant(PlaybackStatus.TryingBackup)
         } else {
             player.stop()
-            status = PlaybackStatus.Failed
+            fail()
         }
     }
 
@@ -1231,7 +1276,8 @@ class LivePlayerController(
             }
             else -> {
                 player.stop()
-                status = PlaybackStatus.Failed
+                // A picture that was showing and stopped, unless the player saw a reason.
+                fail(if (lastTrouble == app.tvplayer.core.player.Trouble.UNKNOWN && firstFrameSeen) app.tvplayer.core.player.Trouble.STOPPED else null)
             }
         }
     }
@@ -1262,7 +1308,7 @@ class LivePlayerController(
                 }
                 else -> {
                     player.stop()
-                    status = PlaybackStatus.Failed
+                    fail(app.tvplayer.core.player.Trouble.NO_PICTURE)
                 }
             }
         }
@@ -1413,6 +1459,7 @@ class LivePlayerController(
                 player.prepare()
                 return
             }
+            noteTrouble(error)
             recover()
         }
 

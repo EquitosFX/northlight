@@ -26,6 +26,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -184,6 +185,7 @@ fun PlayerHost(
         }
         backup?.takeIf { mode == PlayerMode.FULL }?.let { stream ->
             BackupPlayerLayer(
+                firstProblem = controller.problem?.headline,
                 stream = stream,
                 onZap = if (stream.live) { delta: Int ->
                     backup = null
@@ -308,7 +310,7 @@ private fun FullScreenLayer(
         } else if (!controlsOpen) {
             InfoBanner(controller = controller, modifier = Modifier.align(Alignment.BottomCenter))
         }
-        StatusMessage(status = controller.status, modifier = Modifier.align(Alignment.Center))
+        StatusMessage(status = controller.status, problem = controller.problem, film = controller.vod != null, modifier = Modifier.align(Alignment.Center))
 
         val channel = controller.current
         if (controlsOpen && channel != null) {
@@ -437,7 +439,7 @@ private fun VodLayer(
             .focusProperties { canFocus = !controlsOpen }
             .focusable(),
     ) {
-        StatusMessage(status = controller.status, modifier = Modifier.align(Alignment.Center))
+        StatusMessage(status = controller.status, problem = controller.problem, film = controller.vod != null, modifier = Modifier.align(Alignment.Center))
         if (skip != null && !upNext) {
             SkipPill(
                 label = skip.label,
@@ -468,7 +470,7 @@ private fun VodLayer(
             PlayerControls(
                 controller = controller,
                 subtitles = subtitles,
-                info = { VodInfo(item.title, details) },
+                info = { VodInfo(app.tvplayer.ui.components.Names.withEpisode(item.title), details) },
                 onChannels = null,
                 onHide = { controlsOpen = false },
             )
@@ -488,7 +490,7 @@ private fun VodLayer(
                     .padding(start = 48.dp, end = 48.dp, top = 48.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Label(text = item.title, style = AppType.headline)
+                Label(text = app.tvplayer.ui.components.Names.withEpisode(item.title), style = AppType.headline)
                 val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
                 Box(
                     modifier = Modifier
@@ -720,7 +722,14 @@ private fun NowNextLines(programmes: List<ProgrammeEntity>) {
 }
 
 @Composable
-private fun StatusMessage(status: PlaybackStatus, modifier: Modifier = Modifier) {
+private fun StatusMessage(
+    status: PlaybackStatus,
+    modifier: Modifier = Modifier,
+    /** Why it stopped, when it has. */
+    problem: app.tvplayer.core.player.Explanation? = null,
+    /** A film, episode or catch-up rather than a live channel. */
+    film: Boolean = false,
+) {
     val colors = AppTheme.colors
     // "Tuning" only appears if a channel is slow to start, so quick channel changes don't flicker.
     var showLoading by remember { mutableStateOf(false) }
@@ -743,9 +752,31 @@ private fun StatusMessage(status: PlaybackStatus, modifier: Modifier = Modifier)
         PlaybackStatus.Idle, PlaybackStatus.Playing -> null
     } ?: return
 
+    if (status == PlaybackStatus.Failed) {
+        // Why, in plain words, and what to do: never just a black screen.
+        val why = problem ?: app.tvplayer.core.player.Problems.explain(app.tvplayer.core.player.Trouble.UNKNOWN, film = film)
+        Column(
+            modifier = modifier
+                .widthIn(max = 620.dp)
+                .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.panelCorner))
+                .background(colors.scrim)
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Label(text = why.headline, style = AppType.headline, maxLines = 2)
+            Label(text = why.detail, style = AppType.body, color = colors.textDim, maxLines = 3)
+            Label(
+                text = if (film) "OK to try again  ·  Back to return" else "OK to try again  ·  Up or Down for another channel",
+                style = AppType.label,
+                color = colors.accent,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        return
+    }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .background(colors.scrim)
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {

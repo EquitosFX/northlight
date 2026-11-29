@@ -1,5 +1,7 @@
 package app.tvplayer.ui.vod
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusProperties
 import app.tvplayer.ui.components.LocalNewEpisodes
@@ -260,7 +262,8 @@ internal fun SeriesPane(
         ) {
             // ── The hero: logo at the top, buttons and description at the bottom ──
             Box(modifier = Modifier.fillMaxWidth().height(440.dp)) {
-                val title = info?.title ?: series.name
+                val shownName = app.tvplayer.ui.components.Names.shown(series.name)
+                val title = info?.title ?: shownName.title
                 Box(modifier = Modifier.padding(start = 48.dp, top = 26.dp)) {
                     val logoUrl = logo
                     if (logoUrl != null) {
@@ -272,74 +275,59 @@ internal fun SeriesPane(
                             modifier = Modifier.widthIn(max = 360.dp).heightIn(max = 100.dp),
                         )
                     } else {
-                        Label(text = title, style = AppType.display.copy(fontSize = 40.sp, lineHeight = 44.sp), maxLines = 2, modifier = Modifier.width(520.dp))
+                        Label(text = title, style = AppType.display, maxLines = 2, modifier = Modifier.width(520.dp))
                     }
                 }
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .padding(start = 48.dp, end = 40.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    verticalAlignment = Alignment.Bottom,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Buttons.
-                    Column(modifier = Modifier.width(250.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val up = nextUp
-                        // Small round buttons above Play, as on the big streaming apps.
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            if (up != null && up.resume) {
-                                RoundIconButton(icon = { tint -> RestartGlyph(tint) }, label = "Start over") { play(up.episode, fromStart = true) }
-                            }
-                            if (myList != null) {
-                                RoundIconButton(
-                                    icon = { tint -> if (saved) TickGlyph(tint) else PlusGlyph(tint) },
-                                    label = if (saved) "In My list" else "My list",
-                                ) {
-                                    myList.toggleWatch(WatchItem("series", series.name, info?.poster ?: series.logo, series.url, System.currentTimeMillis()))
-                                }
-                            }
-                            if (trailer != null) {
-                                val playTrailer = LocalPlayTrailer.current
-                                val trailerButton = remember { FocusRequester() }
-                    val entry = app.tvplayer.ui.components.LocalEntryFocus.current
-                                RoundIconButton(
-                                    icon = { tint -> PlayGlyph(tint, Modifier.fillMaxSize()) },
-                                    label = "Trailer",
-                                    modifier = Modifier.focusRequester(trailerButton),
-                                ) {
-                                    playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
-                                }
-                            }
-                        }
-                        val label = when {
-                            up == null -> if (problem != null) "Can't load episodes" else "Loading episodes…"
-                            up.resume -> "Resume S${up.episode.season} E${up.episode.number}"
-                            else -> "Play S${up.episode.season} E${up.episode.number}"
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            FocusSurface(
-                                onClick = { up?.let { play(it.episode) } },
-                                modifier = Modifier.fillMaxWidth().height(44.dp).focusRequester(primary),
-                                container = Color.White.copy(alpha = 0.9f),
-                                focusedContainer = colors.accent,
-                                outlined = false,
-                                focusScale = 1.03f,
-                            ) { focused ->
-                                Row(
-                                    modifier = Modifier.align(Alignment.Center),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    val ink = if (focused) colors.onAccent else colors.ink
-                                    PlayGlyph(ink, Modifier.size(14.dp))
-                                    Label(text = label, style = AppType.title.copy(fontSize = 16.sp), color = ink)
-                                }
-                            }
+                    // The episode in view: which one, what it's about, the ratings and details.
+                    val tmdb = described?.let { if (it.season == shownSeason) tmdbEpisodes[it.number] else null }
+                    if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
+                    val episodeTitle = tmdb?.name ?: described?.title?.takeIf { it.isNotBlank() && !it.equals(series.name, true) }
+                    val text = listOfNotNull(
+                        described?.let { "S${it.season} E${it.number}" + (episodeTitle?.let { t -> " · $t" } ?: "") },
+                        tmdb?.overview ?: described?.plot ?: details?.plot ?: info?.overview,
+                    ).joinToString("  ")
+                    if (text.isNotEmpty()) {
+                        Label(text = text, style = AppType.bodyLarge, maxLines = 3, modifier = Modifier.widthIn(max = 640.dp))
+                    }
+                    val cast = info?.peopleList()?.filter { !it.first }?.map { it.second.name }?.take(4).orEmpty()
+                    val meta = listOfNotNull(
+                        shownName.tagLine.takeIf { it.isNotEmpty() },
+                        (info?.year ?: shownName.year)?.toString(),
+                        "${seasonEpisodes.size} episodes".takeIf { seasonEpisodes.isNotEmpty() },
+                        info?.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString(", ")?.takeIf { it.isNotEmpty() },
+                        cast.takeIf { it.isNotEmpty() }?.let { "Cast: " + it.joinToString(", ") },
+                    ).joinToString(" · ")
+                    if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.accent, maxLines = 1)
+                    RatingChips(tmdb = info?.rating, more = ratings)
+                    if (problem != null) Label(text = problem.orEmpty(), style = AppType.body, color = colors.accent, maxLines = 2)
+
+                    // The same text buttons as a film's page.
+                    val up = nextUp
+                    val label = when {
+                        up == null -> if (problem != null) "Can't load episodes" else "Loading episodes…"
+                        up.resume -> "Resume S${up.episode.season} E${up.episode.number}"
+                        else -> "Play S${up.episode.season} E${up.episode.number}"
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), verticalAlignment = Alignment.Top) {
+                        Column(modifier = Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            AppButton(
+                                text = label,
+                                style = ButtonStyle.PRIMARY,
+                                modifier = Modifier.focusRequester(primary),
+                            ) { up?.let { play(it.episode) } }
+                            // How far through the episode to resume.
                             if (up != null && up.resume && up.fraction > 0f) {
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = 14.dp)
                                         .height(4.dp)
                                         .clip(RoundedCornerShape(2.dp))
                                         .background(Color.White.copy(alpha = 0.25f)),
@@ -348,50 +336,31 @@ internal fun SeriesPane(
                                 }
                             }
                         }
-                        WideButton("Episodes") { runCatching { episodeRowFocus.requestFocus() } }
+                        if (up != null && up.resume) {
+                            AppButton(text = "Start over") { play(up.episode, fromStart = true) }
+                        }
+                        if (myList != null) {
+                            AppButton(text = if (saved) "✓ In My list" else "+ My list") {
+                                myList.toggleWatch(WatchItem("series", series.name, info?.poster ?: series.logo, series.url, System.currentTimeMillis()))
+                            }
+                        }
+                        if (trailer != null) {
+                            val playTrailer = LocalPlayTrailer.current
+                            val trailerButton = remember { FocusRequester() }
+                            val entry = app.tvplayer.ui.components.LocalEntryFocus.current
+                            AppButton(text = "Trailer", modifier = Modifier.focusRequester(trailerButton)) {
+                                playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
+                            }
+                        }
+                        AppButton(text = "Episodes") { runCatching { episodeRowFocus.requestFocus() } }
                         if (seasons.size > 1 || seasonsOpen) {
-                            WideButton(if (shownSeason == 0) "Specials" else "Season $shownSeason", chevron = true, modifier = Modifier.focusRequester(seasonPicker)) {
+                            AppButton(
+                                text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾",
+                                modifier = Modifier.focusRequester(seasonPicker),
+                            ) {
                                 if (seasonsOpen) closeSeasons() else seasonsOpen = true
                             }
                         }
-                    }
-
-                    // The episode in view: badges, description, details.
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val tmdb = described?.let { if (it.season == shownSeason) tmdbEpisodes[it.number] else null }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
-                            info?.rating?.let { Label(text = "★ %.1f".format(it), style = AppType.title, color = colors.accent) }
-                        }
-                        val episodeTitle = tmdb?.name ?: described?.title?.takeIf { it.isNotBlank() && !it.equals(series.name, true) }
-                        val text = listOfNotNull(
-                            described?.let { "S${it.season} E${it.number}" + (episodeTitle?.let { t -> " · $t" } ?: "") },
-                            tmdb?.overview ?: described?.plot ?: details?.plot ?: info?.overview,
-                        ).joinToString("  ")
-                        if (text.isNotEmpty()) {
-                            Label(text = text, style = AppType.bodyLarge, maxLines = 3)
-                        }
-                        val meta = listOfNotNull(
-                            info?.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString("  •  ")?.takeIf { it.isNotEmpty() },
-                            info?.rating?.let { "TMDB %.1f/10".format(it) },
-                            ratings?.line?.replace(" · ", "  •  "),
-                            "${seasonEpisodes.size} episodes".takeIf { seasonEpisodes.isNotEmpty() },
-                            info?.year?.toString(),
-                        ).joinToString("  •  ")
-                        if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.textDim, maxLines = 1)
-                        if (problem != null) Label(text = problem.orEmpty(), style = AppType.body, color = colors.accent, maxLines = 2)
-                    }
-
-                    // Cast.
-                    val cast = info?.peopleList()?.filter { !it.first }?.map { it.second.name }?.take(4).orEmpty()
-                    if (cast.isNotEmpty()) {
-                        Label(
-                            text = "Cast: " + cast.joinToString(", "),
-                            style = AppType.label,
-                            color = colors.textDim,
-                            maxLines = 4,
-                            modifier = Modifier.width(150.dp),
-                        )
                     }
                 }
             }
@@ -593,24 +562,6 @@ private fun WideButton(
 }
 
 @Composable
-private fun RoundIconButton(icon: @Composable (Color) -> Unit, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FocusSurface(
-            onClick = onClick,
-            modifier = modifier.size(34.dp),
-            shape = CircleShape,
-            container = Color.Black.copy(alpha = 0.35f),
-            focusedContainer = colors.accent,
-            outlined = false,
-        ) { focused ->
-            Box(Modifier.align(Alignment.Center).size(16.dp)) { icon(if (focused) colors.onAccent else colors.text) }
-        }
-        Label(text = label, style = AppType.label, color = colors.textDim)
-    }
-}
-
-@Composable
 private fun Badge(text: String) {
     val colors = AppTheme.colors
     Label(
@@ -648,43 +599,3 @@ private fun ChevronGlyph(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-private fun RestartGlyph(tint: Color) {
-    Canvas(Modifier.fillMaxSize()) {
-        val stroke = size.width * 0.13f
-        drawArc(
-            color = tint,
-            startAngle = -70f,
-            sweepAngle = 300f,
-            useCenter = false,
-            topLeft = Offset(stroke, stroke),
-            size = Size(size.width - 2 * stroke, size.height - 2 * stroke),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        val head = Path().apply {
-            moveTo(size.width * 0.18f, 0f)
-            lineTo(size.width * 0.5f, size.height * 0.06f)
-            lineTo(size.width * 0.26f, size.height * 0.36f)
-            close()
-        }
-        drawPath(head, tint)
-    }
-}
-
-@Composable
-private fun PlusGlyph(tint: Color) {
-    Canvas(Modifier.fillMaxSize()) {
-        val stroke = size.width * 0.14f
-        drawLine(tint, Offset(size.width / 2, size.height * 0.1f), Offset(size.width / 2, size.height * 0.9f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(size.width * 0.1f, size.height / 2), Offset(size.width * 0.9f, size.height / 2), strokeWidth = stroke, cap = StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun TickGlyph(tint: Color) {
-    Canvas(Modifier.fillMaxSize()) {
-        val stroke = size.width * 0.14f
-        drawLine(tint, Offset(size.width * 0.1f, size.height * 0.55f), Offset(size.width * 0.4f, size.height * 0.82f), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(tint, Offset(size.width * 0.4f, size.height * 0.82f), Offset(size.width * 0.92f, size.height * 0.2f), strokeWidth = stroke, cap = StrokeCap.Round)
-    }
-}

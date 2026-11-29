@@ -83,7 +83,8 @@ internal fun FilmPane(
     val details = info
     // IMDb, Rotten Tomatoes and Metacritic, when an OMDb key is saved.
     val ratings by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) { value = metadata.ratings(info, isSeries = false) }
-    val title = details?.title ?: film.name
+    val shownName = app.tvplayer.ui.components.Names.shown(film.name)
+    val title = details?.title ?: shownName.title
     val item = VodItem(film.url, title, details?.poster ?: film.logo, film.userAgent, film.referrer)
     val resumeMinutes = progress?.positionMs?.takeIf { it > 30_000 }?.let { it / 60_000 }
 
@@ -115,21 +116,17 @@ internal fun FilmPane(
         ) {
             Label(text = title, style = AppType.display, maxLines = 2, modifier = Modifier.width(470.dp))
             val meta = listOfNotNull(
-                details?.year?.toString(),
+                shownName.tagLine.takeIf { it.isNotEmpty() },
+                (details?.year ?: shownName.year)?.toString(),
                 details?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
-                details?.rating?.let { "★ TMDB %.1f".format(it) },
-                ratings?.line,
                 details?.genres?.takeIf { it.isNotEmpty() },
             ).joinToString(" · ")
             if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.accent)
+            RatingChips(tmdb = details?.rating, more = ratings)
             details?.overview?.let {
                 Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 5, modifier = Modifier.width(470.dp))
             }
-            if (details == null) {
-                Label(text = film.name, style = AppType.caption, color = colors.textFaint)
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), modifier = Modifier.padding(top = 10.dp)) {
                 AppButton(
                     text = if (resumeMinutes != null) "Resume from $resumeMinutes min" else "Play",
                     style = ButtonStyle.PRIMARY,

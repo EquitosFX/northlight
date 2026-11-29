@@ -1,5 +1,11 @@
 package app.tvplayer.ui.vod
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Modifier
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -60,4 +66,32 @@ internal fun openTrailer(context: Context, youtubeId: String): Boolean {
         }
     }
     return false
+}
+
+/**
+ * The ratings on a film or series page, as matching chips: TMDB's, then IMDb, Rotten Tomatoes and
+ * Metacritic when an OMDb key is saved.
+ */
+@Composable
+internal fun RatingChips(tmdb: Double?, more: app.tvplayer.core.extras.Ratings?, modifier: Modifier = Modifier) {
+    val chips = listOfNotNull(
+        tmdb?.let { app.tvplayer.ui.components.tmdbRating(it) },
+        more?.imdb?.let { "IMDb $it" },
+        more?.rottenTomatoes?.let { "Rotten Tomatoes $it" },
+        more?.metacritic?.let { "Metacritic $it" },
+    )
+    if (chips.isEmpty()) return
+    val colors = app.tvplayer.ui.theme.AppTheme.colors
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (chip in chips) {
+            app.tvplayer.ui.components.Label(
+                text = chip,
+                style = app.tvplayer.ui.theme.AppType.chip,
+                color = colors.text,
+                modifier = Modifier
+                    .background(colors.glassStrong, app.tvplayer.ui.components.Pill)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            )
+        }
+    }
 }

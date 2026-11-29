@@ -1,5 +1,7 @@
 package app.tvplayer.ui.vod
 
+import app.tvplayer.ui.components.tmdbRating
+import app.tvplayer.ui.components.Names
 import app.tvplayer.ui.components.fadeBottomEdge
 import app.tvplayer.ui.components.MeasureOpen
 import app.tvplayer.ui.components.LocalPosterLookup
@@ -272,6 +274,16 @@ fun VodScreen(
         // In "Recently added", when each title was added.
         val addedOn = if (state.group == ChannelsRepository.RECENTLY_ADDED) shown?.let { channels.addedDate(it) } else null
         HighlightHeader(row = shown, info = highlightInfo, addedOn = addedOn)
+        // Titles in this list more than once (different languages or qualities) show their tags, worked out
+        // away from the screen so a big category doesn't hold up scrolling.
+        val sharedNames by produceState(initialValue = emptySet<String>(), rows) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val started = android.os.SystemClock.uptimeMillis()
+                Names.shared(rows.map { it.name }).also {
+                    app.tvplayer.ui.components.Timing.note("Copy tags", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+                }
+            }
+        }
         LazyVerticalGrid(
             // Posters stay a readable size: about three across with the side panel open, five with it tucked away.
             columns = GridCells.Adaptive(minSize = 118.dp),
@@ -288,6 +300,7 @@ fun VodScreen(
             itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
                 PosterCard(
                     row = row,
+                    tags = Names.tagsIfShared(row.name, sharedNames),
                     modifier = if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier,
                     onFocus = { highlighted = row },
                     onClick = {
@@ -336,12 +349,14 @@ private fun HighlightHeader(row: VodRow?, info: MetadataEntity?, addedOn: Long? 
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (row == null) return@Column
-        Label(text = info?.title ?: row.name, style = AppType.headline, maxLines = 1)
+        val shownName = Names.shown(row.name)
+        Label(text = info?.title ?: shownName.title, style = AppType.headline, maxLines = 1)
         val meta = listOfNotNull(
+            shownName.tagLine.takeIf { it.isNotEmpty() },
             addedOn?.let(::addedText),
-            info?.year?.toString(),
+            (info?.year ?: shownName.year)?.toString(),
             info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
-            info?.rating?.let { "★ %.1f".format(it) },
+            info?.rating?.let(::tmdbRating),
             info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
             info?.genres?.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
@@ -358,6 +373,8 @@ internal fun PosterCard(
     onFocus: () -> Unit = {},
     /** Episodes have been added since the viewer last opened this series. */
     newEpisodes: Boolean = false,
+    /** "EN · 4K", shown when other copies of this title are in the same list. */
+    tags: String? = null,
 ) {
     val colors = AppTheme.colors
     val watched = LocalWatched.current
@@ -373,7 +390,7 @@ internal fun PosterCard(
             LaunchedEffect(focused) { if (focused) onFocus() }
             // The title stays underneath, so it shows if the poster is missing or fails to load.
             Label(
-                text = row.name,
+                text = Names.title(row.name),
                 style = AppType.label,
                 color = colors.textDim,
                 maxLines = 4,
@@ -398,7 +415,8 @@ internal fun PosterCard(
             if (row.kind == ChannelEntity.KIND_MOVIE && row.url in watched) WatchedTick(Modifier.align(Alignment.TopEnd))
             if (newEpisodes) NewEpisodesBadge(Modifier.align(Alignment.TopStart))
         }
-        Label(text = row.name, style = AppType.caption, color = colors.textDim)
+        Label(text = Names.title(row.name), style = AppType.caption, color = colors.textDim)
+        tags?.let { Label(text = it, style = AppType.caption, color = colors.accent) }
     }
 }
 
