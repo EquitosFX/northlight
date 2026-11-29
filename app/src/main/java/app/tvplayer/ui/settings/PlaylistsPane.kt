@@ -1,5 +1,7 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,11 +108,11 @@ fun PlaylistsPane(repo: PlaylistRepository) {
             modifier = Modifier.padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SmallButton(text = "Add Xtream Codes account") {
+            AppButton(text = "Add Xtream Codes account") {
                 repo.acknowledge()
                 adding = AddMode.XTREAM
             }
-            SmallButton(text = "Add M3U link") {
+            AppButton(text = "Add M3U link") {
                 repo.acknowledge()
                 adding = AddMode.M3U
             }
@@ -202,30 +204,11 @@ private fun PlaylistRow(
             }
         }
         if (!busy) {
-            SmallButton(text = "Refresh", onClick = onRefresh)
-            SmallButton(text = if (confirming) "Confirm remove" else "Remove") {
+            AppButton(text = "Refresh", onClick = onRefresh)
+            AppButton(text = if (confirming) "Confirm remove" else "Remove") {
                 if (confirming) onRemove() else confirming = true
             }
         }
-    }
-}
-
-@Composable
-private fun SmallButton(text: String, accent: Boolean = false, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(34.dp),
-        container = if (accent) colors.accent else null,
-        focusedContainer = if (accent) colors.accent else null,
-        outlined = !accent,
-    ) {
-        Label(
-            text = text,
-            style = AppType.label,
-            color = if (accent) colors.onAccent else colors.text,
-            modifier = Modifier.padding(horizontal = 14.dp),
-        )
     }
 }
 
@@ -299,7 +282,7 @@ private fun AddForm(
             modifier = Modifier.padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SmallButton(text = "Connect", accent = true) {
+            AppButton(text = "Connect", style = ButtonStyle.PRIMARY) {
                 problem = when {
                     address.isBlank() -> if (isXtream) "Enter the server address." else "Enter the playlist link."
                     isXtream && (username.isBlank() || password.isBlank()) -> "Enter the username and password."
@@ -307,7 +290,7 @@ private fun AddForm(
                 }
                 if (problem == null) onSubmit(name, address, username, password)
             }
-            SmallButton(text = "Cancel", onClick = onCancel)
+            AppButton(text = "Cancel", onClick = onCancel)
         }
     }
 }

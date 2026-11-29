@@ -1,5 +1,7 @@
 package app.tvplayer.ui.sport
 
+import app.tvplayer.ui.components.PageTitle
+import app.tvplayer.ui.components.TabChip
 import app.tvplayer.ui.components.MeasureOpen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -125,7 +127,7 @@ fun SportScreen(
         contentPadding = PaddingValues(start = 48.dp, end = 24.dp, top = 22.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item { Label(text = "Sport", style = AppType.display.copy(fontSize = 32.sp, lineHeight = 38.sp)) }
+        item { PageTitle("Sport") }
         item {
             Label(
                 text = "Live and upcoming sport from your TV guide. OK on something live to watch it, or on something to come to set a reminder." +
@@ -160,10 +162,10 @@ fun SportScreen(
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)) {
                 item {
-                    FilterChip("All sport", filter == null, Modifier.focusRequester(first)) { filter = null }
+                    TabChip("All sport", filter == null, Modifier.focusRequester(first)) { filter = null }
                 }
                 items(kinds) { kind ->
-                    FilterChip(kind.label, filter == kind) { filter = kind }
+                    TabChip(kind.label, filter == kind) { filter = kind }
                 }
             }
         }
@@ -193,25 +195,6 @@ fun SportScreen(
 }
 
 @Composable
-private fun FilterChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = modifier.height(36.dp),
-        shape = RoundedCornerShape(18.dp),
-        container = if (selected) colors.glassStrong else Color.Transparent,
-        focusedContainer = colors.accent,
-    ) { focused ->
-        Label(
-            text = text,
-            style = AppType.title,
-            color = if (focused) colors.onAccent else if (selected) colors.text else colors.textDim,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-        )
-    }
-}
-
-@Composable
 private fun EventCard(
     event: SportEvent,
     now: Long,
@@ -225,7 +208,7 @@ private fun EventCard(
         onClick = onClick,
         modifier = Modifier.width(300.dp).height(138.dp),
         shape = RoundedCornerShape(12.dp),
-        container = Color(0xFF14213D).copy(alpha = 0.85f),
+        container = colors.card,
         focusScale = 1.04f,
     ) { focused ->
         // A coloured edge for the sport.
@@ -236,14 +219,14 @@ private fun EventCard(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Label(text = event.kind.label.uppercase(), style = AppType.caption.copy(letterSpacing = 1.sp), color = kindColour(event.kind))
-                if (onNow && event.live) Label(text = "LIVE", style = AppType.caption.copy(letterSpacing = 1.sp), color = Color(0xFFFF5A5F))
+                if (onNow && event.live) Label(text = "LIVE", style = AppType.caption.copy(letterSpacing = 1.sp), color = colors.live)
                 if (reminded) Label(text = "REMINDER SET", style = AppType.caption.copy(letterSpacing = 1.sp), color = colors.accent)
             }
-            Label(text = event.title, style = AppType.title.copy(fontSize = 16.sp, lineHeight = 20.sp), maxLines = 2)
+            Label(text = event.title, style = AppType.titleLarge, maxLines = 2)
             if (score != null) {
                 // The live score between the teams' crests: "[crest] HAR 2–1 KES [crest] · 63'", or "· FT" once it's over.
                 val scoreStyle = AppType.title.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                val scoreColour = if (score.state == app.tvplayer.core.sport.LiveScore.State.PLAYING) Color(0xFFFF5A5F) else colors.text
+                val scoreColour = if (score.state == app.tvplayer.core.sport.LiveScore.State.PLAYING) colors.live else colors.text
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     score.home.logo?.let { Logo(url = it, modifier = Modifier.size(20.dp)) }
                     Label(text = score.line, style = scoreStyle, color = scoreColour, maxLines = 1)

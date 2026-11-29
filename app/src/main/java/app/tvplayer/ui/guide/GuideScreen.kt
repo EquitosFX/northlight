@@ -123,9 +123,9 @@ private data class GuideLook(
         }
     }
 }
-private val GuideTitleText = AppType.headline.copy(fontSize = 26.sp, lineHeight = 30.sp)
-private val GuideMetaText = AppType.label.copy(fontSize = 14.sp, lineHeight = 18.sp)
-private val GuideBodyText = AppType.body.copy(fontSize = 15.sp, lineHeight = 21.sp)
+private val GuideTitleText = AppType.detailTitle
+private val GuideMetaText = AppType.metaLarge
+private val GuideBodyText = AppType.bodyLarge
 private val SideMargin = 14.dp
 private val ListingsEndMargin = 40.dp
 private const val FAVOURITES = "\u0000favourites"
@@ -928,7 +928,7 @@ private fun GuideRow(
             if (favourite) Label(text = "★", style = look.channelText, color = colors.accent)
             Label(text = channel.name, style = look.channelText)
             // Didn't respond in the last channel check.
-            if (notWorking) Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0xFFFF5A5F)))
+            if (notWorking) Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.live))
         }
 
         // Edge keys slide the grid instead of leaving it.
@@ -1301,14 +1301,14 @@ private fun DayBar(earliest: Long, now: Long, windowStart: Long, onDay: (Long) -
             FocusSurface(
                 onClick = { onDay(day.atStartOfDay(zone).toInstant().toEpochMilli()) },
                 modifier = Modifier.fillMaxHeight().then(if (selected) Modifier.focusRequester(shownFocus) else Modifier),
-                shape = RoundedCornerShape(14.dp),
+                shape = app.tvplayer.ui.components.Pill,
                 container = if (selected) colors.glassStrong else Color.Transparent,
                 focusedContainer = colors.accent,
                 outlined = false,
             ) { focused ->
                 Label(
                     text = label,
-                    style = AppType.label.copy(fontSize = 13.sp),
+                    style = AppType.chip,
                     color = when {
                         focused -> colors.onAccent
                         selected -> colors.text

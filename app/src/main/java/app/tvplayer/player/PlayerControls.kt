@@ -502,7 +502,7 @@ private fun LiveChip(on: Boolean) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(if (on) Color(0xFFE5484D) else colors.glassStrong)
+            .background(if (on) colors.live else colors.glassStrong)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -528,13 +528,13 @@ private fun ControlButton(
     FocusSurface(
         onClick = { if (enabled) onClick() },
         modifier = modifier.height(40.dp),
-        shape = RoundedCornerShape(20.dp),
-        container = if (highlighted) Color.White else colors.glass,
-        focusedContainer = Color.White,
+        shape = app.tvplayer.ui.components.Pill,
+        container = if (highlighted) colors.accent else colors.glass,
+        focusedContainer = colors.accent,
         outlined = false,
     ) { focused ->
         val tint = when {
-            focused || highlighted -> Color(0xFF0A0F1E)
+            focused || highlighted -> colors.onAccent
             enabled -> colors.text
             else -> colors.textFaint.copy(alpha = 0.45f)
         }
@@ -795,18 +795,20 @@ private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modif
     FocusSurface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().height(40.dp),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner),
         container = if (selected) colors.glassStrong else Color.Transparent,
+        focusedContainer = colors.accent,
         outlined = false,
         focusScale = 1.01f,
-    ) {
+    ) { focused ->
         Row(
             modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (selected) colors.accent else Color.Transparent))
-            Label(text = text, style = AppType.title, maxLines = 1)
+            val ink = if (focused) colors.onAccent else colors.text
+            Label(text = if (selected) "✓" else "", style = AppType.title, color = ink, modifier = Modifier.width(14.dp))
+            Label(text = text, style = AppType.title, color = ink, maxLines = 1)
         }
     }
 }
@@ -949,7 +951,7 @@ fun VodInfo(title: String, details: app.tvplayer.data.db.MetadataEntity?) {
     }
 }
 
-private val InfoName = AppType.headline.copy(fontSize = 28.sp, lineHeight = 32.sp)
+private val InfoName = AppType.detailTitle
 private val InfoTitle = AppType.title.copy(fontSize = 20.sp, lineHeight = 24.sp)
-private val InfoMeta = AppType.label.copy(fontSize = 15.sp, lineHeight = 19.sp)
-private val InfoBody = AppType.body.copy(fontSize = 16.sp, lineHeight = 22.sp)
+private val InfoMeta = AppType.metaLarge
+private val InfoBody = AppType.bodyLarge

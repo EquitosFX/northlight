@@ -1,5 +1,8 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ChoiceChip
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.text.BasicText
@@ -85,7 +88,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour", 120 to "2 hours").forEach { (value, label) ->
-                Chip(label = label, selected = minutes == value) { scope.launch { settings.setTimeshiftMinutes(value) } }
+                ChoiceChip(label = label, selected = minutes == value) { scope.launch { settings.setTimeshiftMinutes(value) } }
             }
         }
 
@@ -98,8 +101,8 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
             maxLines = 2,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
-            Chip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
+            ChoiceChip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
+            ChoiceChip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
         }
 
         Label(text = "Picture", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
@@ -111,8 +114,8 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
             maxLines = 3,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(label = "Standard", selected = !smoothResizing) { scope.launch { settings.setSmoothResizing(false) } }
-            Chip(label = "Smooth resizing", selected = smoothResizing) { scope.launch { settings.setSmoothResizing(true) } }
+            ChoiceChip(label = "Standard", selected = !smoothResizing) { scope.launch { settings.setSmoothResizing(false) } }
+            ChoiceChip(label = "Smooth resizing", selected = smoothResizing) { scope.launch { settings.setSmoothResizing(true) } }
         }
 
         Label(text = "Buffer", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
@@ -129,7 +132,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (size in app.tvplayer.player.BufferSize.entries) {
-                Chip(label = size.label, selected = buffer == size) {
+                ChoiceChip(label = size.label, selected = buffer == size) {
                     app.tvplayer.player.BufferSize.save(context, size)
                     buffer = size
                     bufferChanged.value = true
@@ -148,7 +151,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (wait in app.tvplayer.player.StallWait.entries) {
-                Chip(label = "${wait.seconds} seconds", selected = stall == wait) {
+                ChoiceChip(label = "${wait.seconds} seconds", selected = stall == wait) {
                     app.tvplayer.player.StallWait.save(context, wait)
                     stall = wait
                 }
@@ -164,8 +167,8 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
             maxLines = 3,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
-            Chip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
+            ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
+            ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
         }
 
         Label(text = "Sound in sync", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
@@ -177,7 +180,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
             maxLines = 2,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chip(label = "Earlier", selected = false) { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
+            AppButton("Earlier") { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
             androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
                 Label(
                     text = when {
@@ -189,8 +192,8 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
                     color = if (audioDelay == 0) colors.text else colors.accent,
                 )
             }
-            Chip(label = "Later", selected = false) { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
-            if (audioDelay != 0) Chip(label = "Reset", selected = false) { scope.launch { settings.setAudioDelayMs(0) } }
+            AppButton("Later") { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
+            if (audioDelay != 0) AppButton("Reset") { scope.launch { settings.setAudioDelayMs(0) } }
         }
 
         Label(text = "Catch-up timing", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
@@ -202,12 +205,12 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
             maxLines = 3,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chip(label = "− 30 min", selected = false) { scope.launch { settings.setCatchupOffsetMinutes(offset - 30) } }
+            AppButton("− 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset - 30) } }
             androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
                 Label(text = offsetText(offset), style = AppType.title, color = if (offset == 0) colors.text else colors.accent)
             }
-            Chip(label = "+ 30 min", selected = false) { scope.launch { settings.setCatchupOffsetMinutes(offset + 30) } }
-            if (offset != 0) Chip(label = "Reset", selected = false) { scope.launch { settings.setCatchupOffsetMinutes(0) } }
+            AppButton("+ 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset + 30) } }
+            if (offset != 0) AppButton("Reset") { scope.launch { settings.setCatchupOffsetMinutes(0) } }
         }
 
         Label(text = "Subtitles", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
@@ -222,42 +225,42 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
         SubtitlePreview(look)
         Label(text = "Style", style = AppType.caption, color = colors.textDim)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { Chip(label = "Netflix style", selected = look == SubtitleLook.NETFLIX) { setLook(SubtitleLook.NETFLIX) } }
+            item { ChoiceChip(label = "Netflix style", selected = look == SubtitleLook.NETFLIX) { setLook(SubtitleLook.NETFLIX) } }
             items(listOf("netflix" to "Soft shadow", "box" to "Dark box", "shadow" to "Drop shadow", "outline" to "Outline", "plain" to "Plain")) { (key, label) ->
-                Chip(label = label, selected = look.style == key && look != SubtitleLook.NETFLIX) { setLook(look.copy(style = key)) }
+                ChoiceChip(label = label, selected = look.style == key && look != SubtitleLook.NETFLIX) { setLook(look.copy(style = key)) }
             }
         }
         Label(text = "Font", style = AppType.caption, color = colors.textDim)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(SubtitleLook.FONTS) { (key, label) ->
-                Chip(label = label, selected = look.font == key) { setLook(look.copy(font = key)) }
+                ChoiceChip(label = label, selected = look.font == key) { setLook(look.copy(font = key)) }
             }
         }
         Label(text = "Size and colour", style = AppType.caption, color = colors.textDim)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(listOf(75 to "Small", 90 to "Medium-small", 100 to "Medium", 115 to "Medium-large", 130 to "Large", 150 to "Extra large")) { (size, label) ->
-                Chip(label = label, selected = look.size == size) { setLook(look.copy(size = size)) }
+                ChoiceChip(label = label, selected = look.size == size) { setLook(look.copy(size = size)) }
             }
             items(listOf("white" to "White", "grey" to "Soft white", "yellow" to "Yellow")) { (key, label) ->
-                Chip(label = label, selected = look.colour == key) { setLook(look.copy(colour = key)) }
+                ChoiceChip(label = label, selected = look.colour == key) { setLook(look.copy(colour = key)) }
             }
         }
         Label(text = "Shadow or outline strength, box darkness and height on screen", style = AppType.caption, color = colors.textDim)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(listOf(1 to "Soft edge", 2 to "Normal edge", 3 to "Strong edge")) { (edge, label) ->
-                Chip(label = label, selected = look.edge == edge) { setLook(look.copy(edge = edge)) }
+                ChoiceChip(label = label, selected = look.edge == edge) { setLook(look.copy(edge = edge)) }
             }
             items(listOf(40 to "Light box", 60 to "Box", 80 to "Dark box", 100 to "Solid box")) { (opacity, label) ->
-                Chip(label = label, selected = look.style == "box" && look.boxOpacity == opacity) { setLook(look.copy(style = "box", boxOpacity = opacity)) }
+                ChoiceChip(label = label, selected = look.style == "box" && look.boxOpacity == opacity) { setLook(look.copy(style = "box", boxOpacity = opacity)) }
             }
             items(listOf(0 to "Low", 1 to "Normal height", 2 to "Higher", 3 to "Highest")) { (lift, label) ->
-                Chip(label = label, selected = look.lift == lift) { setLook(look.copy(lift = lift)) }
+                ChoiceChip(label = label, selected = look.lift == lift) { setLook(look.copy(lift = lift)) }
             }
         }
         Label(text = "Language", style = AppType.caption, color = colors.textDim)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(OpenSubtitles.LANGUAGES) { (code, name) ->
-                Chip(label = name, selected = language == code) { scope.launch { settings.setSubtitleLanguage(code) } }
+                ChoiceChip(label = name, selected = language == code) { scope.launch { settings.setSubtitleLanguage(code) } }
             }
         }
         TvTextField(
@@ -284,7 +287,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
         }
         status?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 2) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 24.dp)) {
-            Chip(label = "Save and check", selected = true) {
+            AppButton("Save and check", style = ButtonStyle.PRIMARY) {
                 status = "Checking…"
                 scope.launch {
                     settings.setOpenSubtitles(OpenSubtitlesAccount(key, user, password))
@@ -292,7 +295,7 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
                 }
             }
             if (saved.apiKey.isNotEmpty()) {
-                Chip(label = "Remove", selected = false) {
+                AppButton("Remove") {
                     scope.launch {
                         settings.setOpenSubtitles(OpenSubtitlesAccount("", "", ""))
                         status = "Removed."
@@ -300,25 +303,6 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(34.dp),
-        container = if (selected) colors.accent else null,
-        focusedContainer = if (selected) colors.accent else null,
-        outlined = !selected,
-    ) {
-        Label(
-            text = label,
-            style = AppType.label,
-            color = if (selected) colors.onAccent else colors.text,
-            modifier = Modifier.padding(horizontal = 14.dp),
-        )
     }
 }
 

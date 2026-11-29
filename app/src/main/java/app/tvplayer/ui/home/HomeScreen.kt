@@ -274,28 +274,14 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FocusSurface(
+                app.tvplayer.ui.components.AppButton(
+                    text = hero.primaryLabel,
+                    style = app.tvplayer.ui.components.ButtonStyle.PRIMARY,
+                    modifier = Modifier.focusRequester(primaryFocus),
                     onClick = hero.onPrimary,
-                    modifier = Modifier
-                        .focusRequester(primaryFocus)
-                        .height(36.dp),
-                    container = colors.accent,
-                    focusedContainer = colors.accent,
-                    outlined = false,
-                ) {
-                    Label(
-                        text = hero.primaryLabel,
-                        style = AppType.title,
-                        color = colors.onAccent,
-                        modifier = Modifier.padding(horizontal = 22.dp),
-                    )
-                }
+                )
                 val secondary = hero.secondaryLabel
-                if (secondary != null) {
-                    FocusSurface(onClick = hero.onSecondary, modifier = Modifier.height(36.dp)) {
-                        Label(text = secondary, style = AppType.title, modifier = Modifier.padding(horizontal = 18.dp))
-                    }
-                }
+                if (secondary != null) app.tvplayer.ui.components.AppButton(text = secondary, onClick = hero.onSecondary)
             }
         }
         }
@@ -393,14 +379,7 @@ private fun ShortcutRow(labels: List<String>, onClick: (String) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         labels.forEach { label ->
-            FocusSurface(
-                onClick = { onClick(label) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp),
-            ) {
-                Label(text = label, style = AppType.title)
-            }
+            app.tvplayer.ui.components.AppButton(text = label, modifier = Modifier.weight(1f), onClick = { onClick(label) })
         }
     }
 }

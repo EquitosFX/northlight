@@ -1,5 +1,7 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -67,7 +69,7 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
             modifier = Modifier.width(430.dp),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
-            PaneButton(text = "Save and test", accent = true) {
+            AppButton(text = "Save and test", style = ButtonStyle.PRIMARY) {
                 scope.launch {
                     status = "Checking with TMDB…"
                     val problem = metadata.checkKey(key)
@@ -80,7 +82,7 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
                 }
             }
             if (saved.isNotEmpty()) {
-                PaneButton(text = "Remove key") {
+                AppButton(text = "Remove key") {
                     scope.launch {
                         settings.setTmdbKey("")
                         status = "Key removed."
@@ -108,7 +110,7 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
             modifier = Modifier.width(430.dp),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
-            PaneButton(text = "Save and test OMDb") {
+            AppButton(text = "Save and test OMDb") {
                 scope.launch {
                     omdbStatus = "Checking with OMDb…"
                     val problem = metadata.checkOmdbKey(omdbKey)
@@ -121,7 +123,7 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
                 }
             }
             if (savedOmdb.isNotEmpty()) {
-                PaneButton(text = "Remove OMDb key") {
+                AppButton(text = "Remove OMDb key") {
                     scope.launch {
                         settings.setOmdbKey("")
                         omdbStatus = "OMDb key removed."
@@ -139,21 +141,3 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
     }
 }
 
-@Composable
-private fun PaneButton(text: String, accent: Boolean = false, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(34.dp),
-        container = if (accent) colors.accent else null,
-        focusedContainer = if (accent) colors.accent else null,
-        outlined = !accent,
-    ) {
-        Label(
-            text = text,
-            style = AppType.label,
-            color = if (accent) colors.onAccent else colors.text,
-            modifier = Modifier.padding(horizontal = 14.dp),
-        )
-    }
-}

@@ -1,5 +1,6 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ChoiceChip
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -76,38 +77,19 @@ private fun GuideLookOptions(settings: app.tvplayer.data.SettingsRepository) {
         Label(text = "Text size (smaller fits more channels)", style = AppType.body, color = colors.textDim)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((value, name) in listOf(0 to "Smaller", 1 to "Standard", 2 to "Larger")) {
-                OptionChip(name, size == value) { scope.launch { settings.setGuideTextSize(value) } }
+                ChoiceChip(name, size == value) { scope.launch { settings.setGuideTextSize(value) } }
             }
         }
         Label(text = "Channel logos", style = AppType.body, color = colors.textDim)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OptionChip("Show", logos) { scope.launch { settings.setGuideLogos(true) } }
-            OptionChip("Hide", !logos) { scope.launch { settings.setGuideLogos(false) } }
+            ChoiceChip("Show", logos) { scope.launch { settings.setGuideLogos(true) } }
+            ChoiceChip("Hide", !logos) { scope.launch { settings.setGuideLogos(false) } }
         }
         Label(text = "Programme details at the top (hide them to fit more channels)", style = AppType.body, color = colors.textDim)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OptionChip("Show", details) { scope.launch { settings.setGuideDetails(true) } }
-            OptionChip("Hide", !details) { scope.launch { settings.setGuideDetails(false) } }
+            ChoiceChip("Show", details) { scope.launch { settings.setGuideDetails(true) } }
+            ChoiceChip("Hide", !details) { scope.launch { settings.setGuideDetails(false) } }
         }
-    }
-}
-
-@Composable
-private fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(36.dp),
-        shape = RoundedCornerShape(18.dp),
-        container = if (selected) colors.glassStrong else colors.glass,
-        outlined = false,
-    ) { focused ->
-        Label(
-            text = if (selected) "✓ $label" else label,
-            style = AppType.label,
-            color = if (focused || selected) colors.text else colors.textDim,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-        )
     }
 }
 

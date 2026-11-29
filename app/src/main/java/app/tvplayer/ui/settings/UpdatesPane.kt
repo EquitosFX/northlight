@@ -1,5 +1,7 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,29 +86,29 @@ fun UpdatesPane(updates: UpdateRepository) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
             when (state) {
                 is UpdateState.Available -> {
-                    PaneAction("Download and install", accent = true) {
+                    AppButton("Download and install", style = ButtonStyle.PRIMARY) {
                         updates.downloadAndInstall()
                     }
-                    PaneAction("Check again") { updates.check() }
+                    AppButton("Check again") { updates.check() }
                 }
                 is UpdateState.NeedsPermission -> {
                     val screen = updates.permissionScreen()
                     if (screen != null) {
-                        PaneAction("Open that setting", accent = true) {
+                        AppButton("Open that setting", style = ButtonStyle.PRIMARY) {
                             runCatching { context.startActivity(screen) }
                         }
                     }
-                    PaneAction("Try again", accent = screen == null) { updates.downloadAndInstall() }
+                    AppButton("Try again", style = if (screen == null) ButtonStyle.PRIMARY else ButtonStyle.SECONDARY) { updates.downloadAndInstall() }
                 }
                 is UpdateState.Failed -> {
                     if ((state as UpdateState.Failed).update != null) {
-                        PaneAction("Try again", accent = true) {
+                        AppButton("Try again", style = ButtonStyle.PRIMARY) {
                             updates.downloadAndInstall()
                         }
                     }
-                    PaneAction("Check for updates", accent = (state as UpdateState.Failed).update == null) { updates.check() }
+                    AppButton("Check for updates", style = if ((state as UpdateState.Failed).update == null) ButtonStyle.PRIMARY else ButtonStyle.SECONDARY) { updates.check() }
                 }
-                UpdateState.Idle, is UpdateState.UpToDate -> PaneAction("Check for updates", accent = true) { updates.check() }
+                UpdateState.Idle, is UpdateState.UpToDate -> AppButton("Check for updates", style = ButtonStyle.PRIMARY) { updates.check() }
                 else -> Unit
             }
         }
@@ -144,21 +146,3 @@ private fun ProgressBar(fraction: Float) {
     }
 }
 
-@Composable
-private fun PaneAction(text: String, accent: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = modifier.height(34.dp),
-        container = if (accent) colors.accent else null,
-        focusedContainer = if (accent) colors.accent else null,
-        outlined = !accent,
-    ) {
-        Label(
-            text = text,
-            style = AppType.label,
-            color = if (accent) colors.onAccent else colors.text,
-            modifier = Modifier.padding(horizontal = 14.dp),
-        )
-    }
-}

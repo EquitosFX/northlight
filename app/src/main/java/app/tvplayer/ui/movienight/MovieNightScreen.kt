@@ -1,5 +1,9 @@
 package app.tvplayer.ui.movienight
 
+import app.tvplayer.ui.components.Pill
+import app.tvplayer.ui.components.Dimens
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
@@ -339,16 +343,16 @@ private fun Intro(onStart: () -> Unit) {
         Spacer(Modifier.height(18.dp))
         Label(text = "MOVIE NIGHT QUIZ", style = AppType.label.copy(letterSpacing = 3.sp), color = colors.accent)
         Spacer(Modifier.height(6.dp))
-        Label(text = "Can't decide what to watch?", style = AppType.display.copy(fontSize = 34.sp, lineHeight = 40.sp))
+        Label(text = "Can't decide what to watch?", style = AppType.pageTitle)
         Spacer(Modifier.height(10.dp))
         Label(
             text = "Ten quick questions, then a shortlist from your own playlists",
-            style = AppType.body.copy(fontSize = 16.sp),
+            style = AppType.bodyLarge,
             color = colors.textDim,
         )
         Label(
             text = "with ratings, running times and how each one differs.",
-            style = AppType.body.copy(fontSize = 16.sp),
+            style = AppType.bodyLarge,
             color = colors.textDim,
         )
         Spacer(Modifier.height(26.dp))
@@ -416,7 +420,7 @@ private fun QuestionCard(
             )
         }
         Spacer(Modifier.height(30.dp))
-        Label(text = question, style = AppType.display.copy(fontSize = 32.sp, lineHeight = 38.sp), maxLines = 2)
+        Label(text = question, style = AppType.pageTitle, maxLines = 2)
         Spacer(Modifier.height(30.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
@@ -456,7 +460,7 @@ private fun QuestionCard(
         Spacer(Modifier.height(12.dp))
         Label(
             text = if (number > 1) "Back for the previous question" else "Back to leave the quiz",
-            style = AppType.caption.copy(fontSize = 12.sp),
+            style = AppType.label,
             color = colors.textFaint,
         )
     }
@@ -466,20 +470,7 @@ private fun QuestionCard(
 @Composable
 private fun QuitButton(onClick: () -> Unit) {
     val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(34.dp),
-        shape = RoundedCornerShape(17.dp),
-        container = Color.Transparent,
-        focusedContainer = colors.glassStrong,
-    ) { focused ->
-        Label(
-            text = "Quit quiz",
-            style = AppType.label,
-            color = if (focused) colors.text else colors.textDim,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 18.dp),
-        )
-    }
+    AppButton(text = "Quit quiz", style = ButtonStyle.QUIET, height = Dimens.chip, onClick = onClick)
 }
 
 /** While TMDB is asked: a turning film reel and changing words. */
@@ -503,10 +494,10 @@ private fun Searching() {
     ) {
         FilmReel(tint = colors.accent, angle = angle, modifier = Modifier.size(72.dp))
         Spacer(Modifier.height(22.dp))
-        Label(text = "Finding something to watch", style = AppType.display.copy(fontSize = 28.sp, lineHeight = 34.sp))
+        Label(text = "Finding something to watch", style = AppType.pageTitle)
         Spacer(Modifier.height(8.dp))
         Crossfade(targetState = lines[line], animationSpec = tween(350), label = "line") { text ->
-            Label(text = text, style = AppType.body.copy(fontSize = 16.sp), color = colors.textDim)
+            Label(text = text, style = AppType.bodyLarge, color = colors.textDim)
         }
     }
 }
@@ -538,7 +529,7 @@ private fun Shortlist(
         // Every line has a fixed height, so the posters below never move whatever the length of the description.
         Crossfade(targetState = focused, animationSpec = tween(220), label = "pick") { pick ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(720.dp).height(DetailsHeight)) {
-                Label(text = pick.title, style = AppType.display.copy(fontSize = 34.sp, lineHeight = 40.sp), maxLines = 1, modifier = Modifier.height(40.dp))
+                Label(text = pick.title, style = AppType.pageTitle, maxLines = 1, modifier = Modifier.height(40.dp))
                 val meta = listOfNotNull(
                     if (pick.isSeries) "Series" else "Film",
                     pick.year?.toString(),
@@ -550,9 +541,9 @@ private fun Shortlist(
                     },
                     pick.genres.take(3).joinToString(", ").takeIf { it.isNotEmpty() },
                 ).joinToString("  ·  ")
-                Label(text = meta, style = AppType.title.copy(fontSize = 16.sp), color = colors.accent, maxLines = 1)
+                Label(text = meta, style = AppType.titleLarge, color = colors.accent, maxLines = 1)
                 Box(modifier = Modifier.height(63.dp)) {
-                    Label(text = pick.overview ?: "No description available.", style = AppType.body.copy(fontSize = 15.sp, lineHeight = 21.sp), color = colors.textDim, maxLines = 3)
+                    Label(text = pick.overview ?: "No description available.", style = AppType.bodyLarge, color = colors.textDim, maxLines = 3)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(30.dp)) {
                     pick.differences.forEach { note -> Chip(note) }
@@ -602,10 +593,10 @@ private fun Chip(text: String) {
     val colors = AppTheme.colors
     Label(
         text = text,
-        style = AppType.label.copy(fontSize = 13.sp),
+        style = AppType.chip,
         color = colors.text,
         modifier = Modifier
-            .background(colors.glassStrong, RoundedCornerShape(14.dp))
+            .background(colors.glassStrong, Pill)
             .padding(horizontal = 14.dp, vertical = 6.dp),
     )
 }
@@ -624,7 +615,7 @@ private fun Message(text: String, button: String, onClick: () -> Unit) {
         Clapperboard(tint = colors.accent, modifier = Modifier.size(width = 48.dp, height = 42.dp))
         Spacer(Modifier.height(14.dp))
         Box(modifier = Modifier.widthIn(max = 620.dp)) {
-            Label(text = text, style = AppType.title.copy(fontSize = 18.sp, lineHeight = 24.sp), maxLines = 4)
+            Label(text = text, style = AppType.headline, maxLines = 4)
         }
         Spacer(Modifier.height(20.dp))
         BigButton(button, modifier = Modifier.focusRequester(focus), onClick = onClick)
@@ -636,15 +627,15 @@ private fun BigButton(text: String, modifier: Modifier = Modifier, highlighted: 
     val colors = AppTheme.colors
     FocusSurface(
         onClick = onClick,
-        modifier = modifier.height(52.dp),
-        shape = RoundedCornerShape(26.dp),
-        container = if (highlighted) colors.accent.copy(alpha = 0.35f) else Color(0xFF14213D).copy(alpha = 0.75f),
+        modifier = modifier.height(Dimens.big),
+        shape = Pill,
+        container = if (highlighted) colors.accent.copy(alpha = 0.35f) else colors.card,
         focusedContainer = colors.accent,
         focusScale = 1.06f,
     ) { focused ->
         Label(
             text = text,
-            style = AppType.title.copy(fontSize = 17.sp),
+            style = AppType.button.copy(fontSize = 17.sp),
             color = if (focused) colors.onAccent else colors.text,
             modifier = Modifier
                 .align(Alignment.Center)

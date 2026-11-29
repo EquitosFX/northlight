@@ -1343,6 +1343,8 @@ class ScreenshotTest {
         expectShown("No change", "Catch-up timing starts unchanged")
         expectShown("Backup player", "Player pane has the backup player setting")
         expectShown("Smooth resizing", "Player pane offers smooth resizing for the picture")
+        // The design system: a chosen setting carries a tick, the same on every settings screen.
+        if (rule.onAllNodesWithText("✓").fetchSemanticsNodes().isEmpty()) problems += "Chosen settings should show a tick"
         expectShown("When the picture stops", "Player pane has how long a stopped picture waits")
         expectShown("15 seconds", "A stopped picture waits 15 seconds unless changed")
         expectShown("Netflix style", "Player pane has the subtitle look")

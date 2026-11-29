@@ -1,5 +1,7 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ChoiceChip
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,7 +68,7 @@ fun MaintenancePane(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Off", 12 to "Every 12 hours", 24 to "Every day", 72 to "Every 3 days", 168 to "Every week").forEach { (value, label) ->
-                SettingChip(label = label, selected = hours == value) { scope.launch { settings.setAutoRefreshHours(value) } }
+                ChoiceChip(label = label, selected = hours == value) { scope.launch { settings.setAutoRefreshHours(value) } }
             }
         }
 
@@ -98,7 +100,7 @@ fun MaintenancePane(
             Box(Modifier.width(420.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.15f))) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(colors.accent))
             }
-            ActionButton("Stop") { check.stop() }
+            AppButton("Stop") { check.stop() }
         } else {
             // As many at once as the accounts have connections free (up to 4); one if they don't say.
             val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -119,24 +121,24 @@ fun MaintenancePane(
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Every channel first, then the sport channels, favourites and each category.
-                if (all.isNotEmpty()) item { SettingChip("All channels (${all.size})", false) { start("all channels", all) } }
+                if (all.isNotEmpty()) item { AppButton("All channels (${all.size})") { start("all channels", all) } }
                 // Sport channels together: every category with "sport" in its name, and every channel
                 // showing something on the Sport tab. Ones that don't work drop off the Sport tab.
                 if (sportChannels.isNotEmpty()) {
-                    item { SettingChip("Sport channels (${sportChannels.size})", false) { start("sport channels", sportChannels) } }
+                    item { AppButton("Sport channels (${sportChannels.size})") { start("sport channels", sportChannels) } }
                 }
                 // Just the ones marked not working last time: a quick look at whether they're back.
                 val marked = all.filter { it.key in dead }
                 if (marked.isNotEmpty()) {
-                    item { SettingChip("Not working last time (${marked.size})", false) { start("channels not working last time", marked) } }
+                    item { AppButton("Not working last time (${marked.size})") { start("channels not working last time", marked) } }
                 }
                 val favouriteChannels = all.filter { it.key in favourites }
                 if (favouriteChannels.isNotEmpty()) {
-                    item { SettingChip("Favourites (${favouriteChannels.size})", false) { start("Favourites", favouriteChannels) } }
+                    item { AppButton("Favourites (${favouriteChannels.size})") { start("Favourites", favouriteChannels) } }
                 }
                 items(all.mapNotNull { it.group }.distinct()) { group ->
                     val inGroup = all.filter { it.group == group }
-                    SettingChip("$group (${inGroup.size})", false) { start(group, inGroup) }
+                    AppButton("$group (${inGroup.size})") { start(group, inGroup) }
                 }
             }
             if (progress.total > 0) {
@@ -154,27 +156,9 @@ fun MaintenancePane(
         if (dead.isNotEmpty() && !progress.running) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Label(text = "${dead.size} channels marked as not working.", style = AppType.body, color = colors.textDim)
-                ActionButton("Clear the marks") { check.clearMarks() }
+                AppButton("Clear the marks") { check.clearMarks() }
             }
         }
-    }
-}
-
-@Composable
-private fun SettingChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    app.tvplayer.ui.components.FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(34.dp),
-        container = if (selected) colors.accent else null,
-        focusedContainer = if (selected) colors.accent else null,
-    ) { focused ->
-        Label(
-            text = label,
-            style = AppType.label,
-            color = if (selected) colors.onAccent else colors.text,
-            modifier = Modifier.align(androidx.compose.ui.Alignment.Center).padding(horizontal = 14.dp),
-        )
     }
 }
 

@@ -1,5 +1,9 @@
 package app.tvplayer.ui.mylist
 
+import app.tvplayer.ui.components.Dimens
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
+import app.tvplayer.ui.components.PageTitle
 import app.tvplayer.ui.components.LocalNewEpisodes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,7 +81,7 @@ fun MyListScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Label(text = "My list", style = AppType.display.copy(fontSize = 32.sp, lineHeight = 38.sp))
+            PageTitle("My list")
         }
         item {
             Label(text = "Watchlist", style = AppType.headline, modifier = Modifier.padding(top = 6.dp))
@@ -144,7 +148,7 @@ private fun ReminderRow(reminder: Reminder, now: Long, modifier: Modifier, onWat
         FocusSurface(
             onClick = { if (onNow) onWatch() },
             modifier = modifier.width(620.dp).height(62.dp),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(Dimens.cardCorner),
             focusScale = 1.02f,
         ) { focused ->
             Row(
@@ -158,7 +162,7 @@ private fun ReminderRow(reminder: Reminder, now: Long, modifier: Modifier, onWat
                 }
                 Logo(url = reminder.channelLogo, modifier = Modifier.size(width = 44.dp, height = 30.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Label(text = reminder.title, style = AppType.title.copy(fontSize = 16.sp), maxLines = 1)
+                    Label(text = reminder.title, style = AppType.titleLarge, maxLines = 1)
                     Label(
                         text = reminder.channelName + if (onNow && focused) "  ·  On now · OK to watch" else "",
                         style = AppType.label,
@@ -168,14 +172,7 @@ private fun ReminderRow(reminder: Reminder, now: Long, modifier: Modifier, onWat
                 }
             }
         }
-        FocusSurface(onClick = onRemove, modifier = Modifier.height(40.dp), shape = RoundedCornerShape(20.dp)) { focused ->
-            Label(
-                text = "Remove",
-                style = AppType.label,
-                color = if (focused) colors.text else colors.textDim,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-            )
-        }
+        AppButton(text = "Remove", style = ButtonStyle.QUIET, onClick = onRemove)
     }
 }
 

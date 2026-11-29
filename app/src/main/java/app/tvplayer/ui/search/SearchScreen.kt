@@ -1,5 +1,9 @@
 package app.tvplayer.ui.search
 
+import app.tvplayer.ui.components.Pill
+import app.tvplayer.ui.components.Dimens
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import app.tvplayer.ui.components.entersAt
@@ -346,9 +350,9 @@ private fun HistoryPills(items: List<String>, onPick: (String) -> Unit, onClear:
                 FocusSurface(
                     onClick = { onPick(item) },
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(Dimens.chip)
                         .then(if (index == 0) Modifier.focusRequester(firstPill) else Modifier),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                    shape = Pill,
                     container = colors.glass,
                     focusedContainer = colors.accent,
                     outlined = false,
@@ -359,25 +363,11 @@ private fun HistoryPills(items: List<String>, onPick: (String) -> Unit, onClear:
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HistoryClock(tint = if (focused) colors.onAccent else colors.textDim, modifier = Modifier.size(14.dp))
-                        Label(text = item, style = AppType.label, color = if (focused) colors.onAccent else colors.text, maxLines = 1)
+                        Label(text = item, style = AppType.chip, color = if (focused) colors.onAccent else colors.text, maxLines = 1)
                     }
                 }
             }
-            FocusSurface(
-                onClick = onClear,
-                modifier = Modifier.height(36.dp),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-                container = Color.Transparent,
-                focusedContainer = colors.glassStrong,
-                outlined = false,
-            ) { focused ->
-                Label(
-                    text = "Clear history",
-                    style = AppType.label,
-                    color = if (focused) colors.text else colors.textFaint,
-                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
-                )
-            }
+            AppButton(text = "Clear history", style = ButtonStyle.QUIET, height = Dimens.chip, onClick = onClear)
         }
     }
 }

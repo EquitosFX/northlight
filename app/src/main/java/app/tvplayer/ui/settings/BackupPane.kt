@@ -1,5 +1,7 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,7 +62,7 @@ fun BackupPane(backup: BackupRepository) {
             maxLines = 2,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ActionButton("Save a backup now", accent = true) {
+            AppButton("Save a backup now", style = ButtonStyle.PRIMARY) {
                 status = "Saving…"
                 scope.launch {
                     status = try {
@@ -74,7 +76,7 @@ fun BackupPane(backup: BackupRepository) {
             }
             val at = savedAt
             if (at != null) {
-                ActionButton("Restore the backup from ${dateText(at)}") {
+                AppButton("Restore the backup from ${dateText(at)}") {
                     status = "Restoring…"
                     scope.launch {
                         status = try {
@@ -103,25 +105,6 @@ fun BackupPane(backup: BackupRepository) {
             Label(text = url, style = AppType.display.copy(fontSize = 28.sp, lineHeight = 34.sp), color = colors.text, modifier = Modifier.padding(vertical = 6.dp))
         }
         phoneStatus?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
-    }
-}
-
-@Composable
-internal fun ActionButton(text: String, accent: Boolean = false, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = Modifier.height(38.dp),
-        shape = RoundedCornerShape(19.dp),
-        container = if (accent) colors.glassStrong else null,
-        focusedContainer = colors.accent,
-    ) { focused ->
-        Label(
-            text = text,
-            style = AppType.title,
-            color = if (focused) colors.onAccent else colors.text,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 18.dp),
-        )
     }
 }
 

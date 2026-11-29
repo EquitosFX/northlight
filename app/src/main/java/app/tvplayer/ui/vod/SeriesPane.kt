@@ -331,7 +331,7 @@ internal fun SeriesPane(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    val ink = if (focused) colors.onAccent else Color(0xFF0B1426)
+                                    val ink = if (focused) colors.onAccent else colors.ink
                                     PlayGlyph(ink, Modifier.size(14.dp))
                                     Label(text = label, style = AppType.title.copy(fontSize = 16.sp), color = ink)
                                 }
@@ -369,7 +369,7 @@ internal fun SeriesPane(
                             tmdb?.overview ?: described?.plot ?: details?.plot ?: info?.overview,
                         ).joinToString("  ")
                         if (text.isNotEmpty()) {
-                            Label(text = text, style = AppType.body.copy(fontSize = 15.sp, lineHeight = 21.sp), maxLines = 3)
+                            Label(text = text, style = AppType.bodyLarge, maxLines = 3)
                         }
                         val meta = listOfNotNull(
                             info?.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString("  •  ")?.takeIf { it.isNotEmpty() },
@@ -387,7 +387,7 @@ internal fun SeriesPane(
                     if (cast.isNotEmpty()) {
                         Label(
                             text = "Cast: " + cast.joinToString(", "),
-                            style = AppType.caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            style = AppType.label,
                             color = colors.textDim,
                             maxLines = 4,
                             modifier = Modifier.width(150.dp),
@@ -522,7 +522,7 @@ private fun EpisodeCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f),
             shape = RoundedCornerShape(8.dp),
-            container = Color(0xFF1B2A4A),
+            container = colors.card,
             outlined = false,
         ) { focused ->
             LaunchedEffect(focused) { if (focused) onFocus() }
@@ -576,7 +576,7 @@ private fun WideButton(
     FocusSurface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().height(38.dp),
-        container = if (selected) colors.glassStrong else Color(0xFF14213D).copy(alpha = 0.78f),
+        container = if (selected) colors.glassStrong else colors.card,
         focusedContainer = colors.accent,
         outlined = false,
         focusScale = 1.03f,

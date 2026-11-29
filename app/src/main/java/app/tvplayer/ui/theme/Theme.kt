@@ -46,6 +46,18 @@ data class AppColors(
     val glassBorder: Color = Color.White.copy(alpha = 0.18f)
     val focusRing: Color = Color.White
     val scrim: Color get() = groundBottom.copy(alpha = 0.95f)
+
+    /** Live, "not working" and stop: the one red. */
+    val live: Color = Color(0xFFFF5A5F)
+
+    /** Working, done. */
+    val success: Color = Color(0xFF4CD08A)
+
+    /** Dark text on light marks (ticks, badges). */
+    val ink: Color = Color(0xFF0A0F1E)
+
+    /** The fill of buttons and cards over pictures: the theme's own dark, so it suits every theme. */
+    val card: Color get() = androidx.compose.ui.graphics.lerp(groundMid, groundBottom, 0.35f).copy(alpha = 0.82f)
     val ground: Brush get() = Brush.linearGradient(listOf(groundTop, groundMid, groundBottom))
 }
 
@@ -115,6 +127,27 @@ object AppType {
     val caption = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 14.sp)
     val menu = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 18.sp, lineHeight = 22.sp)
     val menuSelected = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 23.sp)
+    /** The big heading at the top of a screen ("My list", "Sport"). */
+    val pageTitle = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 38.sp)
+
+    /** The name on a details panel (a programme in the guide or the player). */
+    val detailTitle = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 30.sp)
+
+    /** A list item's name that should stand out a little (a reminder, a sport event). */
+    val titleLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp)
+
+    /** Reading text on detail panels and pages. */
+    val bodyLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 21.sp)
+
+    /** Details lines on detail panels ("BBC One · 21:00–22:00"). */
+    val metaLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp)
+
+    /** Words on choice chips and tabs. */
+    val chip = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 16.sp)
+
+    /** Words on buttons. */
+    val button = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 19.sp)
+
     val clock = TextStyle(fontFamily = family, fontWeight = FontWeight.Medium, fontSize = 20.sp, lineHeight = 24.sp)
     val overline = TextStyle(
         fontFamily = family,

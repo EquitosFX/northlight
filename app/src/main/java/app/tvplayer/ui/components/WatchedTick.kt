@@ -54,7 +54,7 @@ fun WatchedTick(modifier: Modifier = Modifier) {
             val w = size.width
             val h = size.height
             val stroke = w * 0.2f
-            val ink = Color(0xFF0A0F1E)
+            val ink = AppTheme.colors.ink
             drawLine(ink, Offset(w * 0.08f, h * 0.55f), Offset(w * 0.38f, h * 0.85f), strokeWidth = stroke, cap = StrokeCap.Round)
             drawLine(ink, Offset(w * 0.38f, h * 0.85f), Offset(w * 0.92f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
         }
@@ -72,6 +72,6 @@ fun NewEpisodesBadge(modifier: Modifier = Modifier) {
             .background(colors.accent)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Label(text = "NEW EPISODES", style = AppType.overline, color = Color(0xFF0A0F1E))
+        Label(text = "NEW EPISODES", style = AppType.overline, color = AppTheme.colors.ink)
     }
 }

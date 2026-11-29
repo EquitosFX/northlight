@@ -1050,7 +1050,7 @@ fun AppRoot(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 28.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
                     .background(AppTheme.colors.scrim)
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
@@ -1141,80 +1141,36 @@ private fun TopInset(content: @Composable () -> Unit) {
 @Composable
 private fun CrashReport(text: String, onDismiss: () -> Unit) {
     val colors = AppTheme.colors
-    val okFocus = remember { FocusRequester() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier
-                .width(720.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.groundMid)
-                .padding(24.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
-        ) {
-            Label(text = "Skyfall closed unexpectedly last time", style = AppType.headline)
-            Label(text = "A photo of this screen helps get it fixed.", style = AppType.body, color = colors.textDim)
-            Label(text = text, style = AppType.caption, color = colors.text, maxLines = 14)
-            app.tvplayer.ui.components.FocusSurface(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .height(38.dp)
-                    .focusRequester(okFocus),
-            ) {
-                Label(text = "OK", style = AppType.title, modifier = Modifier.padding(horizontal = 24.dp))
-            }
-        }
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            runCatching { okFocus.requestFocus() }
-        }
+    app.tvplayer.ui.components.AppDialog(
+        title = "Skyfall closed unexpectedly last time",
+        width = 720.dp,
+        onDismiss = onDismiss,
+        buttons = listOf(app.tvplayer.ui.components.DialogButton("OK", primary = true, onClick = onDismiss)),
+    ) {
+        Label(text = "A photo of this screen helps get it fixed.", style = AppType.body, color = colors.textDim)
+        Label(text = text, style = AppType.caption, color = colors.text, maxLines = 14)
     }
 }
 
 /** "Build N is ready": offered when Skyfall opens and finds a newer build. */
 @Composable
 private fun UpdatePopup(build: Int, onUpdate: () -> Unit, onLater: () -> Unit) {
-    val colors = AppTheme.colors
-    val update = remember { FocusRequester() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onLater) {
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier
-                .width(520.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.groundMid)
-                .padding(24.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
-        ) {
-            Label(text = "UPDATE", style = AppType.label, color = colors.accent)
-            Label(text = "Skyfall build $build is ready", style = AppType.headline)
-            Label(
-                text = "Update now downloads and installs it (a minute or so); Skyfall opens again afterwards. " +
-                    "Later leaves it in Settings › Updates.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 3,
-            )
-            androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-                app.tvplayer.ui.components.FocusSurface(
-                    onClick = onUpdate,
-                    modifier = Modifier.height(42.dp).focusRequester(update),
-                    focusedContainer = colors.accent,
-                ) { focused ->
-                    Label(
-                        text = "Update now",
-                        style = AppType.title,
-                        color = if (focused) colors.onAccent else colors.text,
-                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp),
-                    )
-                }
-                app.tvplayer.ui.components.FocusSurface(onClick = onLater, modifier = Modifier.height(42.dp)) {
-                    Label(text = "Later", style = AppType.title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp))
-                }
-            }
-        }
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            runCatching { update.requestFocus() }
-        }
+    app.tvplayer.ui.components.AppDialog(
+        overline = "UPDATE",
+        title = "Skyfall build $build is ready",
+        onDismiss = onLater,
+        buttons = listOf(
+            app.tvplayer.ui.components.DialogButton("Update now", primary = true, onClick = onUpdate),
+            app.tvplayer.ui.components.DialogButton("Later", onClick = onLater),
+        ),
+    ) {
+        Label(
+            text = "Update now downloads and installs it (a minute or so); Skyfall opens again afterwards. " +
+                "Later leaves it in Settings › Updates.",
+            style = AppType.body,
+            color = AppTheme.colors.textDim,
+            maxLines = 3,
+        )
     }
 }
 
@@ -1222,55 +1178,24 @@ private fun UpdatePopup(build: Int, onUpdate: () -> Unit, onLater: () -> Unit) {
 @Composable
 private fun ReminderPopup(reminder: Reminder, onWatch: () -> Unit, onDismiss: () -> Unit) {
     val colors = AppTheme.colors
-    val watch = remember { FocusRequester() }
     val now = System.currentTimeMillis()
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier
-                .width(560.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.groundMid)
-                .padding(24.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+    app.tvplayer.ui.components.AppDialog(
+        overline = if (now >= reminder.start) "REMINDER · STARTED AT ${clockTime(reminder.start)}" else "REMINDER · STARTS AT ${clockTime(reminder.start)}",
+        title = reminder.title,
+        onDismiss = onDismiss,
+        buttons = listOf(
+            app.tvplayer.ui.components.DialogButton("Watch now", primary = true, onClick = onWatch),
+            app.tvplayer.ui.components.DialogButton("Dismiss", onClick = onDismiss),
+        ),
+    ) {
+        androidx.compose.foundation.layout.Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label(
-                text = if (now >= reminder.start) "REMINDER · STARTED AT ${clockTime(reminder.start)}" else "REMINDER · STARTS AT ${clockTime(reminder.start)}",
-                style = AppType.label,
-                color = colors.accent,
-            )
-            androidx.compose.foundation.layout.Row(
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                app.tvplayer.ui.components.Logo(url = reminder.channelLogo, modifier = Modifier.size(width = 72.dp, height = 48.dp))
-                androidx.compose.foundation.layout.Column {
-                    Label(text = reminder.title, style = AppType.headline, maxLines = 2)
-                    Label(text = reminder.channelName, style = AppType.title, color = colors.textDim)
-                }
-            }
-            reminder.description?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 2) }
-            androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-                app.tvplayer.ui.components.FocusSurface(
-                    onClick = onWatch,
-                    modifier = Modifier.height(42.dp).focusRequester(watch),
-                    focusedContainer = colors.accent,
-                ) { focused ->
-                    Label(
-                        text = "Watch now",
-                        style = AppType.title,
-                        color = if (focused) colors.onAccent else colors.text,
-                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp),
-                    )
-                }
-                app.tvplayer.ui.components.FocusSurface(onClick = onDismiss, modifier = Modifier.height(42.dp)) {
-                    Label(text = "Dismiss", style = AppType.title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp))
-                }
-            }
+            app.tvplayer.ui.components.Logo(url = reminder.channelLogo, modifier = Modifier.size(width = 72.dp, height = 48.dp))
+            Label(text = reminder.channelName, style = AppType.title, color = colors.textDim)
         }
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            runCatching { watch.requestFocus() }
-        }
+        reminder.description?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 2) }
     }
 }
 

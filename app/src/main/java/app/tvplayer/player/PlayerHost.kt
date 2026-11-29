@@ -981,9 +981,9 @@ private fun SkipPill(label: String, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .background(colors.scrim)
-            .border(2.dp, colors.accent, RoundedCornerShape(10.dp))
+            .border(2.dp, colors.accent, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1000,9 +1000,9 @@ private fun UpNextCard(title: String, seconds: Int, modifier: Modifier = Modifie
     Column(
         modifier = modifier
             .width(380.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .background(colors.scrim)
-            .border(2.dp, colors.accent, RoundedCornerShape(12.dp))
+            .border(2.dp, colors.accent, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

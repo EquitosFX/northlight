@@ -1,5 +1,7 @@
 package app.tvplayer.ui.vod
 
+import app.tvplayer.ui.components.ButtonStyle
+import app.tvplayer.ui.components.AppButton
 import app.tvplayer.ui.components.LocalWatched
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
@@ -128,16 +130,16 @@ internal fun FilmPane(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 10.dp)) {
-                PageButton(
+                AppButton(
                     text = if (resumeMinutes != null) "Resume from $resumeMinutes min" else "Play",
-                    accent = true,
+                    style = ButtonStyle.PRIMARY,
                     modifier = Modifier.focusRequester(firstButton),
                 ) { onPlay(item, listOf(item)) }
                 if (resumeMinutes != null) {
-                    PageButton(text = "Start over") { onPlay(item.copy(fromStart = true), listOf(item)) }
+                    AppButton(text = "Start over") { onPlay(item.copy(fromStart = true), listOf(item)) }
                 }
                 if (myList != null) {
-                    PageButton(text = if (saved) "✓ In My list" else "+ My list") {
+                    AppButton(text = if (saved) "✓ In My list" else "+ My list") {
                         myList.toggleWatch(WatchItem("movie", film.name, info?.poster ?: film.logo, film.url, System.currentTimeMillis()))
                     }
                 }
@@ -145,13 +147,13 @@ internal fun FilmPane(
                     val playTrailer = LocalPlayTrailer.current
                     val trailerButton = remember { FocusRequester() }
                     val entry = app.tvplayer.ui.components.LocalEntryFocus.current
-                    PageButton(text = "Trailer", modifier = Modifier.focusRequester(trailerButton)) {
+                    AppButton(text = "Trailer", modifier = Modifier.focusRequester(trailerButton)) {
                         playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
                     }
                 }
                 val watched = LocalWatched.current
                 val seen = film.url in watched
-                PageButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
+                AppButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
             }
             // Down from the buttons reaches the director and cast; selecting one shows their other titles.
             // The row runs to the screen edge and scrolls, so no name is cut short.
@@ -160,21 +162,3 @@ internal fun FilmPane(
     }
 }
 
-@Composable
-internal fun PageButton(text: String, modifier: Modifier = Modifier, accent: Boolean = false, onClick: () -> Unit) {
-    val colors = AppTheme.colors
-    FocusSurface(
-        onClick = onClick,
-        modifier = modifier.height(38.dp),
-        container = if (accent) colors.accent else null,
-        focusedContainer = if (accent) colors.accent else null,
-        outlined = !accent,
-    ) {
-        Label(
-            text = text,
-            style = AppType.title,
-            color = if (accent) colors.onAccent else colors.text,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-    }
-}
