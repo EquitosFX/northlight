@@ -1,5 +1,6 @@
 package app.tvplayer.ui.settings
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.layout.Arrangement
@@ -51,10 +52,9 @@ fun BackupPane(backup: BackupRepository) {
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Label(text = "Backup and restore", style = AppType.headline)
         Label(
             text = "A backup holds your playlists (with their sign-in details), favourites, settings, watchlist and reminders.",
             style = AppType.body,
@@ -90,7 +90,7 @@ fun BackupPane(backup: BackupRepository) {
         }
         status?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
 
-        Label(text = "With your phone or computer", style = AppType.headline, modifier = Modifier.padding(top = 16.dp))
+        Label(text = "With your phone or computer", style = AppType.titleLarge, modifier = Modifier.padding(top = 16.dp))
         val url = address
         if (url == null) {
             Label(text = "This TV box isn't on a network, so this isn't available.", style = AppType.body, color = colors.textDim)

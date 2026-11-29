@@ -1,5 +1,9 @@
 package app.tvplayer.ui.settings
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.onFocusChanged
 import app.tvplayer.data.ChannelCheckRepository
 import app.tvplayer.data.ChannelsRepository
 import app.tvplayer.data.BackupRepository
@@ -41,12 +45,13 @@ import app.tvplayer.ui.theme.ThemeId
 
 enum class SettingsSection(val label: String) {
     PLAYLISTS("Playlists"),
-    FILM_INFO("Film info (TMDB)"),
-    APPEARANCE("Appearance"),
+    GUIDE("TV guide"),
     PLAYER("Player"),
-    MAINTENANCE("Refresh and check"),
+    SUBTITLES("Subtitles"),
+    ONLINE("Online services"),
+    APPEARANCE("Appearance"),
     BACKUP("Backup and restore"),
-    UPDATES("Updates"),
+    UPDATES("Updates and diagnostics"),
 }
 
 /** Settings: a list of sections on the left, the chosen section on the right. */
@@ -81,10 +86,10 @@ fun SettingsScreen(
             .padding(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        Column(modifier = Modifier.width(180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.width(214.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Label(
                 text = "Settings",
-                style = AppType.headline,
+                style = AppType.pageTitle,
                 modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
             )
             SettingsSection.entries.forEach { item ->
@@ -94,14 +99,19 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(36.dp)
+                        // Like the side menu: moving onto a section shows it straight away.
+                        .onFocusChanged { if (it.isFocused) section = item }
                         .then(if (current) Modifier.focusRequester(firstFocus) else Modifier),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner),
                     container = if (current) colors.glassStrong else Color.Transparent,
+                    focusedContainer = colors.accent,
                     outlined = false,
                     focusScale = 1.02f,
-                ) {
+                ) { focused ->
                     Label(
                         text = item.label,
                         style = AppType.title,
+                        color = if (focused) colors.onAccent else colors.text,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(horizontal = 12.dp),
@@ -115,14 +125,44 @@ fun SettingsScreen(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
-            when (section) {
-                SettingsSection.PLAYLISTS -> PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide)
-                SettingsSection.FILM_INFO -> TmdbPane(settings = settings, metadata = metadata)
-                SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings)
-                SettingsSection.PLAYER -> PlayerPane(settings = settings, subtitles = subtitles)
-                SettingsSection.MAINTENANCE -> if (channels != null && check != null) MaintenancePane(settings, channels, check, playlists)
-                SettingsSection.BACKUP -> backup?.let { BackupPane(it) }
-                SettingsSection.UPDATES -> UpdatesPane(updates = updates)
+            // Each section scrolls as one page, with its name at the top.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Label(text = section.label, style = AppType.headline, modifier = Modifier.padding(start = 6.dp))
+                when (section) {
+                    SettingsSection.PLAYLISTS -> {
+                        PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide)
+                        if (channels != null && check != null) {
+                            MaintenancePane(settings, channels, check, playlists, refresh = true, channelCheck = false, speed = false)
+                        }
+                    }
+                    SettingsSection.GUIDE -> {
+                        AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = false, guide = true)
+                        PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.CATCHUP))
+                        if (channels != null && check != null) {
+                            MaintenancePane(settings, channels, check, playlists, refresh = false, channelCheck = true, speed = false)
+                        }
+                    }
+                    SettingsSection.PLAYER -> PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.PLAYER))
+                    SettingsSection.SUBTITLES -> PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.SUBTITLES))
+                    SettingsSection.ONLINE -> {
+                        TmdbPane(settings = settings, metadata = metadata)
+                        PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.SUBTITLE_KEY))
+                    }
+                    SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = true, guide = false)
+                    SettingsSection.BACKUP -> backup?.let { BackupPane(it) }
+                    SettingsSection.UPDATES -> {
+                        UpdatesPane(updates = updates)
+                        if (channels != null && check != null) {
+                            MaintenancePane(settings, channels, check, playlists, refresh = false, channelCheck = false, speed = true)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

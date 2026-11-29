@@ -59,6 +59,8 @@ fun MyListScreen(
     myList: MyListRepository,
     onOpenTitle: (WatchItem) -> Unit,
     onWatchChannel: (String) -> Unit,
+    /** From an empty list: off to Films to find something. */
+    onBrowse: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     val watchlist by myList.watchlist.collectAsStateWithLifecycle()
@@ -84,15 +86,15 @@ fun MyListScreen(
             PageTitle("My list")
         }
         item {
-            Label(text = "Watchlist", style = AppType.headline, modifier = Modifier.padding(top = 6.dp))
+            Label(text = "Saved films and series", style = AppType.headline, modifier = Modifier.padding(top = 6.dp))
         }
         item {
             if (watchlist.isEmpty()) {
-                Label(
+                app.tvplayer.ui.components.EmptyState(
                     text = "Nothing saved yet. On a film or series page, choose “+ My list”.",
-                    style = AppType.body,
-                    color = colors.textDim,
-                    modifier = Modifier.then(if (upcoming.isEmpty()) Modifier.focusRequester(first) else Modifier),
+                    action = "Browse films",
+                    onAction = onBrowse,
+                    actionModifier = Modifier.then(if (upcoming.isEmpty()) Modifier.focusRequester(first) else Modifier),
                 )
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp)) {

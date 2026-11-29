@@ -1,5 +1,6 @@
 package app.tvplayer.ui.settings
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.AppButton
 import androidx.compose.foundation.verticalScroll
@@ -42,12 +43,11 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Label(text = "Film and series information", style = AppType.headline)
+        Label(text = "TMDB: posters, plots, ratings and cast", style = AppType.titleLarge)
         Label(
             text = "Posters, plots, ratings and cast come from TMDB, using your own free key. " +
                 "Sign up at themoviedb.org, then open Settings › API there and copy the API key or read access token.",
@@ -93,7 +93,7 @@ fun TmdbPane(settings: SettingsRepository, metadata: MetadataRepository) {
         status?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 2) }
 
         // OMDb: IMDb, Rotten Tomatoes and Metacritic scores beside TMDB's.
-        Label(text = "More ratings", style = AppType.title, modifier = Modifier.padding(top = 14.dp))
+        Label(text = "OMDb: more ratings", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
         Label(
             text = "Add a free OMDb key to show IMDb, Rotten Tomatoes and Metacritic scores beside TMDB's. " +
                 "Get one at omdbapi.com (API Key, Free); it arrives by email. Needs the TMDB key above too.",

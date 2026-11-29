@@ -212,3 +212,18 @@ fun AppDialog(
         }
     }
 }
+
+/** What an empty screen or list says, and a button that does something about it. */
+@Composable
+fun EmptyState(
+    text: String,
+    modifier: Modifier = Modifier,
+    action: String? = null,
+    actionModifier: Modifier = Modifier,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(Dimens.gap)) {
+        Label(text = text, style = AppType.body, color = AppTheme.colors.textDim, maxLines = 3)
+        if (action != null && onAction != null) AppButton(text = action, modifier = actionModifier, onClick = onAction)
+    }
+}

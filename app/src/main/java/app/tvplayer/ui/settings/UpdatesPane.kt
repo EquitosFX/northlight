@@ -38,11 +38,11 @@ fun UpdatesPane(updates: UpdateRepository) {
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Label(text = "Updates", style = AppType.headline)
+        Label(text = "Updates", style = AppType.titleLarge)
         Label(text = "You have build ${updates.currentBuild}.", style = AppType.body, color = colors.textDim)
 
         when (val s = state) {

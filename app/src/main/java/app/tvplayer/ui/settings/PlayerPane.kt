@@ -1,5 +1,6 @@
 package app.tvplayer.ui.settings
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import app.tvplayer.ui.components.ChoiceChip
 import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.AppButton
@@ -49,9 +50,17 @@ import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
 import kotlinx.coroutines.launch
 
-/** Settings › Player: pausing live TV, and subtitles from OpenSubtitles. */
+/** The parts of the player's settings, each shown in its own Settings section. */
+enum class PlayerPart { PLAYER, CATCHUP, SUBTITLES, SUBTITLE_KEY }
+
+/** Settings › Player, Subtitles, TV guide (catch-up timing) and Online services (the OpenSubtitles key). */
 @Composable
-fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
+fun PlayerPane(
+    settings: SettingsRepository,
+    subtitles: SubtitlesRepository,
+    /** Which parts to show: Settings puts them in different sections. */
+    parts: Set<PlayerPart> = PlayerPart.entries.toSet(),
+) {
     val colors = AppTheme.colors
     val scope = rememberCoroutineScope()
     val minutes by settings.timeshiftMinutes.collectAsStateWithLifecycle(initialValue = SettingsRepository.DEFAULT_TIMESHIFT_MINUTES)
@@ -73,236 +82,252 @@ fun PlayerPane(settings: SettingsRepository, subtitles: SubtitlesRepository) {
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Label(text = "Pause and rewind live TV", style = AppType.headline)
-        Label(
-            text = "Keeps the channel you're watching on this TV box's storage, so you can pause, rewind and catch up to live. " +
-                "It uses at most half the free space, and is cleared when you change channel.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 3,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour", 120 to "2 hours").forEach { (value, label) ->
-                ChoiceChip(label = label, selected = minutes == value) { scope.launch { settings.setTimeshiftMinutes(value) } }
+        if (PlayerPart.PLAYER in parts) {
+            Label(text = "Pause and rewind live TV", style = AppType.titleLarge)
+            Label(
+                text = "Keeps the channel you're watching on this TV box's storage, so you can pause, rewind and catch up to live. " +
+                    "It uses at most half the free space, and is cleared when you change channel.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour", 120 to "2 hours").forEach { (value, label) ->
+                    ChoiceChip(label = label, selected = minutes == value) { scope.launch { settings.setTimeshiftMinutes(value) } }
+                }
+            }
+
+            Label(text = "Backup player", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "When a channel or film won't play, Skyfall tries it again with a second player (VLC's engine), " +
+                    "which copes with more unusual streams.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
+                ChoiceChip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
+            }
+
+            Label(text = "Picture", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "If the screen flashes black when the picture shrinks, grows or slides (often with 4K channels), " +
+                    "try Smooth resizing. It draws the video as part of the screen: no flashes, but no HDR, and more work for the box.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "Standard", selected = !smoothResizing) { scope.launch { settings.setSmoothResizing(false) } }
+                ChoiceChip(label = "Smooth resizing", selected = smoothResizing) { scope.launch { settings.setSmoothResizing(true) } }
+            }
+
+            Label(text = "Buffer", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var buffer by remember { mutableStateOf(app.tvplayer.player.BufferSize.saved(context)) }
+            val bufferChanged = remember { mutableStateOf(false) }
+            Label(
+                text = "How much of a channel or film is loaded ahead. More rides out a slow or patchy connection, " +
+                    "but channels take longer to start. " + buffer.detail + "." +
+                    if (bufferChanged.value) " Takes effect the next time Skyfall opens." else "",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (size in app.tvplayer.player.BufferSize.entries) {
+                    ChoiceChip(label = size.label, selected = buffer == size) {
+                        app.tvplayer.player.BufferSize.save(context, size)
+                        buffer = size
+                        bufferChanged.value = true
+                    }
+                }
+            }
+
+            Label(text = "When the picture stops", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            var stall by remember { mutableStateOf(app.tvplayer.player.StallWait.saved(context)) }
+            Label(
+                text = "How long a stopped picture waits before Skyfall reconnects, then tries the channel's other copies. " +
+                    "Shorter gets going again sooner; longer rides out short breaks in the stream.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (wait in app.tvplayer.player.StallWait.entries) {
+                    ChoiceChip(label = "${wait.seconds} seconds", selected = stall == wait) {
+                        app.tvplayer.player.StallWait.save(context, wait)
+                        stall = wait
+                    }
+                }
+            }
+
+            Label(text = "Match frame rate", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Switches the TV to 50 Hz for UK channels (and 24 Hz for films) while watching, for smooth movement. " +
+                    "Most noticeable on Google TV, which runs at 60 Hz. The screen may go dark for a second as it switches.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
+                ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
+            }
+
+            Label(text = "Sound in sync", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "If voices don't match lips (common with soundbars and some TVs), move the sound. " +
+                    "This is the usual setting; in the player (OK › Audio) it can be set for one channel or film.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppButton("Earlier") { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
+                androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
+                    Label(
+                        text = when {
+                            audioDelay == 0 -> "In step"
+                            audioDelay > 0 -> "$audioDelay ms later"
+                            else -> "${-audioDelay} ms earlier"
+                        },
+                        style = AppType.title,
+                        color = if (audioDelay == 0) colors.text else colors.accent,
+                    )
+                }
+                AppButton("Later") { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
+                if (audioDelay != 0) AppButton("Reset") { scope.launch { settings.setAudioDelayMs(0) } }
             }
         }
 
-        Label(text = "Backup player", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "When a channel or film won't play, Skyfall tries it again with a second player (VLC's engine), " +
-                "which copes with more unusual streams.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 2,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
-            ChoiceChip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
+        if (PlayerPart.CATCHUP in parts) {
+            Label(text = "Catch-up timing", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "If catch-up from the TV guide starts on the wrong programme, your provider's clock is out. " +
+                    "Starts on the programme before? Move it later (+). The one after? Move it earlier (−).",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppButton("− 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset - 30) } }
+                androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
+                    Label(text = offsetText(offset), style = AppType.title, color = if (offset == 0) colors.text else colors.accent)
+                }
+                AppButton("+ 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset + 30) } }
+                if (offset != 0) AppButton("Reset") { scope.launch { settings.setCatchupOffsetMinutes(0) } }
+            }
         }
 
-        Label(text = "Picture", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "If the screen flashes black when the picture shrinks, grows or slides (often with 4K channels), " +
-                "try Smooth resizing. It draws the video as part of the screen: no flashes, but no HDR, and more work for the box.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 3,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip(label = "Standard", selected = !smoothResizing) { scope.launch { settings.setSmoothResizing(false) } }
-            ChoiceChip(label = "Smooth resizing", selected = smoothResizing) { scope.launch { settings.setSmoothResizing(true) } }
-        }
-
-        Label(text = "Buffer", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        val context = androidx.compose.ui.platform.LocalContext.current
-        var buffer by remember { mutableStateOf(app.tvplayer.player.BufferSize.saved(context)) }
-        val bufferChanged = remember { mutableStateOf(false) }
-        Label(
-            text = "How much of a channel or film is loaded ahead. More rides out a slow or patchy connection, " +
-                "but channels take longer to start. " + buffer.detail + "." +
-                if (bufferChanged.value) " Takes effect the next time Skyfall opens." else "",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 3,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (size in app.tvplayer.player.BufferSize.entries) {
-                ChoiceChip(label = size.label, selected = buffer == size) {
-                    app.tvplayer.player.BufferSize.save(context, size)
-                    buffer = size
-                    bufferChanged.value = true
+        if (PlayerPart.SUBTITLES in parts) {
+            Label(text = "How subtitles look", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Live channels show the subtitles they send. For films and series, Skyfall can also find subtitles on " +
+                    "OpenSubtitles once its key is added in Settings › Online services. Choose how they look here.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 4,
+            )
+            SubtitlePreview(look)
+            Label(text = "Style", style = AppType.caption, color = colors.textDim)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { ChoiceChip(label = "Netflix style", selected = look == SubtitleLook.NETFLIX) { setLook(SubtitleLook.NETFLIX) } }
+                items(listOf("netflix" to "Soft shadow", "box" to "Dark box", "shadow" to "Drop shadow", "outline" to "Outline", "plain" to "Plain")) { (key, label) ->
+                    ChoiceChip(label = label, selected = look.style == key && look != SubtitleLook.NETFLIX) { setLook(look.copy(style = key)) }
+                }
+            }
+            Label(text = "Font", style = AppType.caption, color = colors.textDim)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(SubtitleLook.FONTS) { (key, label) ->
+                    ChoiceChip(label = label, selected = look.font == key) { setLook(look.copy(font = key)) }
+                }
+            }
+            Label(text = "Size and colour", style = AppType.caption, color = colors.textDim)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(75 to "Small", 90 to "Medium-small", 100 to "Medium", 115 to "Medium-large", 130 to "Large", 150 to "Extra large")) { (size, label) ->
+                    ChoiceChip(label = label, selected = look.size == size) { setLook(look.copy(size = size)) }
+                }
+                items(listOf("white" to "White", "grey" to "Soft white", "yellow" to "Yellow")) { (key, label) ->
+                    ChoiceChip(label = label, selected = look.colour == key) { setLook(look.copy(colour = key)) }
+                }
+            }
+            Label(text = "Shadow or outline strength, box darkness and height on screen", style = AppType.caption, color = colors.textDim)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(1 to "Soft edge", 2 to "Normal edge", 3 to "Strong edge")) { (edge, label) ->
+                    ChoiceChip(label = label, selected = look.edge == edge) { setLook(look.copy(edge = edge)) }
+                }
+                items(listOf(40 to "Light box", 60 to "Box", 80 to "Dark box", 100 to "Solid box")) { (opacity, label) ->
+                    ChoiceChip(label = label, selected = look.style == "box" && look.boxOpacity == opacity) { setLook(look.copy(style = "box", boxOpacity = opacity)) }
+                }
+                items(listOf(0 to "Low", 1 to "Normal height", 2 to "Higher", 3 to "Highest")) { (lift, label) ->
+                    ChoiceChip(label = label, selected = look.lift == lift) { setLook(look.copy(lift = lift)) }
+                }
+            }
+            Label(text = "Language", style = AppType.caption, color = colors.textDim)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(OpenSubtitles.LANGUAGES) { (code, name) ->
+                    ChoiceChip(label = name, selected = language == code) { scope.launch { settings.setSubtitleLanguage(code) } }
                 }
             }
         }
 
-        Label(text = "When the picture stops", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        var stall by remember { mutableStateOf(app.tvplayer.player.StallWait.saved(context)) }
-        Label(
-            text = "How long a stopped picture waits before Skyfall reconnects, then tries the channel's other copies. " +
-                "Shorter gets going again sooner; longer rides out short breaks in the stream.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 2,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (wait in app.tvplayer.player.StallWait.entries) {
-                ChoiceChip(label = "${wait.seconds} seconds", selected = stall == wait) {
-                    app.tvplayer.player.StallWait.save(context, wait)
-                    stall = wait
-                }
-            }
-        }
-
-        Label(text = "Match frame rate", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "Switches the TV to 50 Hz for UK channels (and 24 Hz for films) while watching, for smooth movement. " +
-                "Most noticeable on Google TV, which runs at 60 Hz. The screen may go dark for a second as it switches.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 3,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
-            ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
-        }
-
-        Label(text = "Sound in sync", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "If voices don't match lips (common with soundbars and some TVs), move the sound. " +
-                "This is the usual setting; in the player (OK › Audio) it can be set for one channel or film.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 2,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppButton("Earlier") { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
-            androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
-                Label(
-                    text = when {
-                        audioDelay == 0 -> "In step"
-                        audioDelay > 0 -> "$audioDelay ms later"
-                        else -> "${-audioDelay} ms earlier"
-                    },
-                    style = AppType.title,
-                    color = if (audioDelay == 0) colors.text else colors.accent,
+        if (PlayerPart.SUBTITLE_KEY in parts) {
+            Label(text = "OpenSubtitles", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Subtitles for films and series. Get a free API key at opensubtitles.com › Profile › API consumers. " +
+                    "Signing in with a free account raises the daily download limit.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            TvTextField(
+                value = key,
+                onValueChange = { key = it },
+                label = "OpenSubtitles API key",
+                placeholder = "Press OK to type or paste",
+                modifier = Modifier.width(460.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = "Username (optional)",
+                    modifier = Modifier.width(224.dp),
+                )
+                TvTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = "Password (optional)",
+                    isPassword = true,
+                    modifier = Modifier.width(224.dp),
                 )
             }
-            AppButton("Later") { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
-            if (audioDelay != 0) AppButton("Reset") { scope.launch { settings.setAudioDelayMs(0) } }
-        }
-
-        Label(text = "Catch-up timing", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "If catch-up from the TV guide starts on the wrong programme, your provider's clock is out. " +
-                "Starts on the programme before? Move it later (+). The one after? Move it earlier (−).",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 3,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppButton("− 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset - 30) } }
-            androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
-                Label(text = offsetText(offset), style = AppType.title, color = if (offset == 0) colors.text else colors.accent)
-            }
-            AppButton("+ 30 min") { scope.launch { settings.setCatchupOffsetMinutes(offset + 30) } }
-            if (offset != 0) AppButton("Reset") { scope.launch { settings.setCatchupOffsetMinutes(0) } }
-        }
-
-        Label(text = "Subtitles", style = AppType.headline, modifier = Modifier.padding(top = 14.dp))
-        Label(
-            text = "Live channels show the subtitles they send. For films and series, Skyfall can also find subtitles on " +
-                "OpenSubtitles.com: get a free API key at opensubtitles.com › Profile › API consumers. Signing in with a free " +
-                "account raises the daily download limit.",
-            style = AppType.body,
-            color = colors.textDim,
-            maxLines = 4,
-        )
-        SubtitlePreview(look)
-        Label(text = "Style", style = AppType.caption, color = colors.textDim)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { ChoiceChip(label = "Netflix style", selected = look == SubtitleLook.NETFLIX) { setLook(SubtitleLook.NETFLIX) } }
-            items(listOf("netflix" to "Soft shadow", "box" to "Dark box", "shadow" to "Drop shadow", "outline" to "Outline", "plain" to "Plain")) { (key, label) ->
-                ChoiceChip(label = label, selected = look.style == key && look != SubtitleLook.NETFLIX) { setLook(look.copy(style = key)) }
-            }
-        }
-        Label(text = "Font", style = AppType.caption, color = colors.textDim)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(SubtitleLook.FONTS) { (key, label) ->
-                ChoiceChip(label = label, selected = look.font == key) { setLook(look.copy(font = key)) }
-            }
-        }
-        Label(text = "Size and colour", style = AppType.caption, color = colors.textDim)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(75 to "Small", 90 to "Medium-small", 100 to "Medium", 115 to "Medium-large", 130 to "Large", 150 to "Extra large")) { (size, label) ->
-                ChoiceChip(label = label, selected = look.size == size) { setLook(look.copy(size = size)) }
-            }
-            items(listOf("white" to "White", "grey" to "Soft white", "yellow" to "Yellow")) { (key, label) ->
-                ChoiceChip(label = label, selected = look.colour == key) { setLook(look.copy(colour = key)) }
-            }
-        }
-        Label(text = "Shadow or outline strength, box darkness and height on screen", style = AppType.caption, color = colors.textDim)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(1 to "Soft edge", 2 to "Normal edge", 3 to "Strong edge")) { (edge, label) ->
-                ChoiceChip(label = label, selected = look.edge == edge) { setLook(look.copy(edge = edge)) }
-            }
-            items(listOf(40 to "Light box", 60 to "Box", 80 to "Dark box", 100 to "Solid box")) { (opacity, label) ->
-                ChoiceChip(label = label, selected = look.style == "box" && look.boxOpacity == opacity) { setLook(look.copy(style = "box", boxOpacity = opacity)) }
-            }
-            items(listOf(0 to "Low", 1 to "Normal height", 2 to "Higher", 3 to "Highest")) { (lift, label) ->
-                ChoiceChip(label = label, selected = look.lift == lift) { setLook(look.copy(lift = lift)) }
-            }
-        }
-        Label(text = "Language", style = AppType.caption, color = colors.textDim)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(OpenSubtitles.LANGUAGES) { (code, name) ->
-                ChoiceChip(label = name, selected = language == code) { scope.launch { settings.setSubtitleLanguage(code) } }
-            }
-        }
-        TvTextField(
-            value = key,
-            onValueChange = { key = it },
-            label = "OpenSubtitles API key",
-            placeholder = "Press OK to type or paste",
-            modifier = Modifier.width(460.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvTextField(
-                value = user,
-                onValueChange = { user = it },
-                label = "Username (optional)",
-                modifier = Modifier.width(224.dp),
-            )
-            TvTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = "Password (optional)",
-                isPassword = true,
-                modifier = Modifier.width(224.dp),
-            )
-        }
-        status?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 2) }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 24.dp)) {
-            AppButton("Save and check", style = ButtonStyle.PRIMARY) {
-                status = "Checking…"
-                scope.launch {
-                    settings.setOpenSubtitles(OpenSubtitlesAccount(key, user, password))
-                    status = if (key.isBlank()) "Saved. Subtitles from OpenSubtitles are off until a key is added." else subtitles.check()
-                }
-            }
-            if (saved.apiKey.isNotEmpty()) {
-                AppButton("Remove") {
+            status?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 2) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 24.dp)) {
+                AppButton("Save and check", style = ButtonStyle.PRIMARY) {
+                    status = "Checking…"
                     scope.launch {
-                        settings.setOpenSubtitles(OpenSubtitlesAccount("", "", ""))
-                        status = "Removed."
+                        settings.setOpenSubtitles(OpenSubtitlesAccount(key, user, password))
+                        status = if (key.isBlank()) "Saved. Subtitles from OpenSubtitles are off until a key is added." else subtitles.check()
+                    }
+                }
+                if (saved.apiKey.isNotEmpty()) {
+                    AppButton("Remove") {
+                        scope.launch {
+                            settings.setOpenSubtitles(OpenSubtitlesAccount("", "", ""))
+                            status = "Removed."
+                        }
                     }
                 }
             }
         }
+
     }
 }
 

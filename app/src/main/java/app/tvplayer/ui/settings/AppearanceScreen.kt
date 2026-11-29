@@ -32,20 +32,26 @@ import app.tvplayer.ui.theme.paletteFor
 
 /** Settings › Appearance: pick one of the colour themes. The whole app re-colours as soon as one is chosen. */
 @Composable
-fun AppearancePane(themeId: ThemeId, onThemeChange: (ThemeId) -> Unit, settings: app.tvplayer.data.SettingsRepository? = null) {
+fun AppearancePane(
+    themeId: ThemeId,
+    onThemeChange: (ThemeId) -> Unit,
+    settings: app.tvplayer.data.SettingsRepository? = null,
+    /** The colour themes (Settings › Appearance). */
+    themes: Boolean = true,
+    /** How the TV guide looks (Settings › TV guide). */
+    guide: Boolean = true,
+) {
     val colors = AppTheme.colors
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Label(text = "Appearance", style = AppType.headline)
-        Label(text = "Theme", style = AppType.body, color = colors.textDim)
+        if (themes) Label(text = "Theme", style = AppType.body, color = colors.textDim)
 
-        Row(
+        if (themes) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 6.dp),
@@ -60,7 +66,7 @@ fun AppearancePane(themeId: ThemeId, onThemeChange: (ThemeId) -> Unit, settings:
                 )
             }
         }
-        if (settings != null) GuideLookOptions(settings)
+        if (guide && settings != null) GuideLookOptions(settings)
     }
 }
 
@@ -72,8 +78,8 @@ private fun GuideLookOptions(settings: app.tvplayer.data.SettingsRepository) {
     val size by settings.guideTextSize.collectAsStateWithLifecycle(initialValue = 1)
     val logos by settings.guideLogos.collectAsStateWithLifecycle(initialValue = true)
     val details by settings.guideDetails.collectAsStateWithLifecycle(initialValue = true)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp, bottom = 24.dp)) {
-        Label(text = "TV guide", style = AppType.headline)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 24.dp)) {
+        Label(text = "How the guide looks", style = AppType.titleLarge)
         Label(text = "Text size (smaller fits more channels)", style = AppType.body, color = colors.textDim)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((value, name) in listOf(0 to "Smaller", 1 to "Standard", 2 to "Larger")) {

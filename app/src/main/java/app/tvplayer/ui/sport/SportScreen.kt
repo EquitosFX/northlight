@@ -66,6 +66,8 @@ fun SportScreen(
     scores: app.tvplayer.data.ScoresRepository? = null,
     /** Channels the channel check found not working: left off the Sport tab (they stay in the guide). */
     dead: Set<String> = emptySet(),
+    /** From an empty Sport tab: off to Settings › Playlists, where a TV guide comes from. */
+    onPlaylists: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     val found by produceState(initialValue = channels.cachedSport()) { value = channels.sport() }
@@ -148,12 +150,11 @@ fun SportScreen(
         }
         if (list.isEmpty()) {
             item {
-                Label(
+                app.tvplayer.ui.components.EmptyState(
                     text = "No sport found in the guide for the next few days. Sport shows up here once your playlists have a TV guide.",
-                    style = AppType.title,
-                    color = colors.textDim,
-                    maxLines = 2,
-                    modifier = Modifier.focusRequester(first),
+                    action = "Check my playlists",
+                    onAction = onPlaylists,
+                    actionModifier = Modifier.focusRequester(first),
                 )
             }
             return@LazyColumn

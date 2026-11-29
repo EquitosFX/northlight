@@ -79,12 +79,10 @@ fun PlaylistsPane(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Label(text = "Playlists", style = AppType.headline)
         StatusLine(importState, onWatch, onGuide)
 
         if (playlists.isEmpty()) {
@@ -249,12 +247,11 @@ private fun AddForm(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Label(text = if (isXtream) "Add Xtream Codes account" else "Add M3U link", style = AppType.headline)
+        Label(text = if (isXtream) "Add Xtream Codes account" else "Add M3U link", style = AppType.titleLarge)
 
         TvTextField(
             value = address,

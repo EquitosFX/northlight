@@ -131,7 +131,7 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 /** "Name · S1 E2" at the end of a saved title marks an episode. */
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
 
-private val shortcuts = listOf("Live TV", "TV Guide", "Films", "Series", "Search")
+private val shortcuts = listOf("Live TV", "TV guide", "Films", "Series", "Search")
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
 @Composable
@@ -264,10 +264,10 @@ fun AppRoot(
     // A short message shown at the bottom of the screen, such as why catch-up didn't start.
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) {
-        if (notice != null) {
-            delay(5_000)
-            notice = null
-        }
+        val shown = notice ?: return@LaunchedEffect
+        // Long enough to read: about a fifth of a second a word, at least 4 seconds and at most 12.
+        delay((2_500L + shown.split(' ').size * 220L).coerceIn(4_000L, 12_000L))
+        notice = null
     }
 
     // Reminders: set from the guide and Sport, listed in My list, popping up as the programme starts.
@@ -561,7 +561,7 @@ fun AppRoot(
             logo = lastWatched.logo,
             primaryLabel = "Watch",
             onPrimary = { playKey(lastWatched.key) },
-            secondaryLabel = "TV Guide",
+            secondaryLabel = "TV guide",
             onSecondary = { goTo(Dest.GUIDE) },
         )
         else -> HomeHero(
@@ -573,7 +573,7 @@ fun AppRoot(
             logo = null,
             primaryLabel = "Watch live TV",
             onPrimary = { play(null) },
-            secondaryLabel = "TV Guide",
+            secondaryLabel = "TV guide",
             onSecondary = { goTo(Dest.GUIDE) },
         )
     }
@@ -815,7 +815,7 @@ fun AppRoot(
                         onShortcut = { label ->
                             when (label) {
                                 "Live TV" -> play(null)
-                                "TV Guide" -> goTo(Dest.GUIDE)
+                                "TV guide" -> goTo(Dest.GUIDE)
                                 "Films" -> goTo(Dest.FILMS)
                                 "Series" -> goTo(Dest.SERIES)
                                 "Search" -> goTo(Dest.SEARCH)
@@ -888,6 +888,7 @@ fun AppRoot(
                                 }
                             },
                             onWatchChannel = { key -> playKey(key) },
+                            onBrowse = { goTo(Dest.FILMS) },
                         )
                     }
                     Dest.SPORT -> TopInset {
@@ -899,6 +900,10 @@ fun AppRoot(
                             onWatch = { channel -> play(channel.variantIds.first()) },
                             onRemind = { event, channel ->
                                 setReminder(Reminder(channel.key, channel.name, channel.logo, event.title, event.start, event.stop, event.description))
+                            },
+                            onPlaylists = {
+                                settingsStart = app.tvplayer.ui.settings.SettingsSection.PLAYLISTS
+                                goTo(Dest.SETTINGS)
                             },
                         )
                     }
