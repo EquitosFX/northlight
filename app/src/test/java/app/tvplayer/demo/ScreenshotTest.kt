@@ -1005,7 +1005,9 @@ class ScreenshotTest {
         expectHidden("CARRY ON WATCHING", "Opening a film shouldn't go Home")
         settle()
         expectShown("TMDB", "The film page shows TMDB's rating")
-        expectShown("IMDb 7.8 · RT 91% · MC 74", "The film page shows IMDb, Rotten Tomatoes and Metacritic beside TMDB")
+        expectShown("IMDb 7.8", "The film page shows IMDb beside TMDB")
+        expectShown("Rotten Tomatoes 91%", "The film page shows Rotten Tomatoes beside TMDB")
+        expectShown("Metacritic 74", "The film page shows Metacritic beside TMDB")
         shot("13-film-page")
 
         press("down")
@@ -1084,9 +1086,8 @@ class ScreenshotTest {
         expectShown("Cold Case", "Episode titles from the server")
         expectShown("Cast:", "The page names the cast")
         shot("17-series-page")
-        // The season picker opens a list of seasons.
-        press("down", "down")
-        expectFocus("Season 1", "Down to the season picker")
+        // The season picker (at the end of the row of buttons, as on a film's page) opens a list of seasons.
+        moveTo("Season 1", "right", step = "Along the buttons to the season picker")
         press("ok")
         expectShown("Season 2", "The season list shows every season")
         shot("17a-series-seasons")
