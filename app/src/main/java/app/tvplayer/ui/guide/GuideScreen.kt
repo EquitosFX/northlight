@@ -1212,7 +1212,7 @@ private fun ProgrammeRow(
                         val live = now in p.start until p.stop
                         val catchup = !live && Catchup.available(channel.catchupDays, p.start, p.stop, now)
                         // The name stays in view at the left edge for a programme that started earlier.
-                        val hidden = (visibleFrom - from).coerceIn(0L, (to - from - 20 * MINUTE).coerceAtLeast(0L))
+                        val hidden = (visibleFrom - from).coerceIn(0f, (to - from - 20 * MINUTE).coerceAtLeast(0L).toFloat())
                         cell(
                             left = left,
                             right = right,
