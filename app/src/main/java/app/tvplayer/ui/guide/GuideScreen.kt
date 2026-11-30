@@ -1,5 +1,8 @@
 package app.tvplayer.ui.guide
 
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.layout
@@ -935,102 +938,334 @@ private fun GuideRow(
             if (notWorking) Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.live))
         }
 
-        // Edge keys slide the grid instead of leaving it.
-        fun edgeKeys(start: Long, stop: Long) = Modifier.onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val w = window()
-            when {
-                event.key == Key.DirectionRight && stop >= w + WINDOW -> {
-                    onShift(HOUR)
-                    true
-                }
-                event.key == Key.DirectionLeft && start <= w && w > earliest -> {
-                    onShift(-HOUR)
-                    true
-                }
-                else -> false
-            }
-        }
-
-        val list = programmes.orEmpty().filter { it.stop > origin && it.start < origin + SPAN }
-        Box(
+        ProgrammeRow(
+            look = look,
+            channel = channel,
+            list = remember(programmes, origin) { programmes?.filter { it.stop > origin && it.start < origin + SPAN } },
+            origin = origin,
+            window = window,
+            slide = slide,
+            now = now,
+            earliest = earliest,
+            reminders = reminders,
+            entry = entry,
+            jumpTime = jumpTime,
+            ready = loadedOrigin == origin,
+            onJumped = onJumped,
+            onFocus = onFocus,
+            onShift = onShift,
+            onPlay = onPlay,
+            onCatchup = onCatchup,
+            onRemind = onRemind,
+            onFavourite = onFavourite,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .clipToBounds(),
-        ) {
-            if (programmes != null && list.isEmpty()) {
-                GuideCell(
-                    textStyle = look.cellText,
-                    title = "No programme information",
-                    past = false,
-                    live = false,
-                    catchup = false,
-                    onFocus = { onFocus(null) },
-                    onClick = onPlay,
-                    refocus = jumpTime != null,
-                    onRefocused = onJumped,
-                    onLongPress = onFavourite,
-                    modifier = edgeKeys(Long.MIN_VALUE / 2, Long.MAX_VALUE / 2)
-                        .fillMaxSize()
-                        .then(if (entry != null) Modifier.focusRequester(entry) else Modifier),
-                )
-            } else if (list.isNotEmpty()) {
-                val focusTarget = list.firstOrNull { now in it.start until it.stop } ?: list.first()
-                // Up or Down landing here: the programme on at the moment being kept to, or the nearest after it.
-                val jumpId = jumpTime?.let { time ->
-                    val w = window()
-                    val inView = list.filter { it.stop > w && it.start < w + WINDOW }
-                    (inView.firstOrNull { time >= it.start && time < it.stop }
-                        ?: inView.firstOrNull { it.stop > time }
-                        ?: inView.lastOrNull() ?: list.last()).id
-                }
-                ProgrammeStrip(spans = list.map { maxOf(it.start, origin) to minOf(it.stop, origin + SPAN) }, origin = origin, window = window, slide = slide) {
-                    for (programme in list) {
-                        val from = maxOf(programme.start, origin)
-                        val to = minOf(programme.stop, origin + SPAN)
-                        val live = now in programme.start until programme.stop
-                        val catchup = !live && Catchup.available(channel.catchupDays, programme.start, programme.stop, now)
-                        key(programme.id) {
-                            GuideCell(
-                                textStyle = look.cellText,
-                                title = programme.title,
-                                past = programme.stop <= now,
-                                live = live,
-                                catchup = catchup,
-                                reminder = "${channel.key}|${programme.start}" in reminders,
-                                onFocus = { onFocus(programme) },
-                                refocus = jumpId != null && programme.id == jumpId && loadedOrigin == origin,
-                                onRefocused = onJumped,
-                                onLongPress = onFavourite,
-                                // The name stays in view at the left edge for a programme that started earlier.
-                                titleShift = { pxPerMilli ->
-                                    val visibleFrom = window() + slide().toLong()
-                                    val hidden = (visibleFrom - from).coerceIn(0L, (to - from - 20 * MINUTE).coerceAtLeast(0L))
-                                    (hidden * pxPerMilli).toInt()
-                                },
-                                onClick = {
-                                    when {
-                                        live -> onPlay()
-                                        catchup -> onCatchup(programme)
-                                        programme.start > now -> onRemind(programme)
-                                    }
-                                },
-                                modifier = edgeKeys(programme.start, programme.stop)
-                                    // Only programmes in view can be highlighted.
-                                    .focusProperties {
-                                        val w = window()
-                                        canFocus = programme.stop > w && programme.start < w + WINDOW
-                                    }
-                                    // The first channel's current programme is where Right from the menu lands.
-                                    .then(if (entry != null && programme.id == focusTarget.id) Modifier.focusRequester(entry) else Modifier),
-                            )
-                        }
-                    }
-                }
-            }
+                .fillMaxHeight(),
+        )
+    }
+}
+
+/**
+ * A channel's programmes, drawn as one picture rather than built from a box per programme (the way
+ * TiviMate does it): moving along the guide or down the channels only redraws, with nothing to build.
+ * The row is one thing for the remote to land on; Left and Right move the highlight between its
+ * programmes (and slide the guide at the edges), OK acts on the highlighted one, and holding OK
+ * makes the channel a favourite. It looks exactly like the boxes it replaces: the same fills, the
+ * theme-colour highlight with a white ring, replay and reminder marks, and names kept in view at the
+ * left edge.
+ */
+@Composable
+private fun ProgrammeRow(
+    look: GuideLook,
+    channel: LineupChannel,
+    /** The programmes laid out from [origin]; null while they load. */
+    list: List<ProgrammeEntity>?,
+    origin: Long,
+    window: () -> Long,
+    slide: () -> Float,
+    now: Long,
+    earliest: Long,
+    reminders: Set<String>,
+    entry: FocusRequester?,
+    /** Moved to from the row above or below: highlight what's on at this time. */
+    jumpTime: Long?,
+    /** The programmes shown are the ones for [origin] (not the last place's, still loading). */
+    ready: Boolean,
+    onJumped: () -> Unit,
+    onFocus: (ProgrammeEntity?) -> Unit,
+    onShift: (Long) -> Unit,
+    onPlay: () -> Unit,
+    onCatchup: (ProgrammeEntity) -> Unit,
+    onRemind: (ProgrammeEntity) -> Unit,
+    onFavourite: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AppTheme.colors
+    val requester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var selectedId by remember(channel.key) { mutableStateOf<Long?>(null) }
+    // A hold that's been acted on: letting go mustn't also count as a press.
+    val held = remember { booleanArrayOf(false) }
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 48)
+    val latestList by androidx.compose.runtime.rememberUpdatedState(list)
+    val latestOnFocus by androidx.compose.runtime.rememberUpdatedState(onFocus)
+    val empty = list != null && list.isEmpty()
+
+    fun inView(p: ProgrammeEntity): Boolean {
+        val w = window()
+        return p.stop > w && p.start < w + WINDOW
+    }
+    fun selected(): ProgrammeEntity? = latestList?.firstOrNull { it.id == selectedId }
+    fun select(p: ProgrammeEntity?) {
+        selectedId = p?.id
+        if (focused) latestOnFocus(p)
+    }
+    // What's on at [time] among the programmes in view (or the nearest after it).
+    fun at(time: Long): ProgrammeEntity? {
+        val all = latestList.orEmpty()
+        val shown = all.filter(::inView)
+        return shown.firstOrNull { time >= it.start && time < it.stop } ?: shown.firstOrNull { it.stop > time } ?: shown.lastOrNull() ?: all.lastOrNull()
+    }
+    fun act() {
+        if (empty) return onPlay()
+        val p = selected() ?: return
+        when {
+            now in p.start until p.stop -> onPlay()
+            Catchup.available(channel.catchupDays, p.start, p.stop, now) -> onCatchup(p)
+            p.start > now -> onRemind(p)
         }
     }
+
+    // Up or Down landing here: the programme at the moment being kept to.
+    if (jumpTime != null && list != null && ready) {
+        LaunchedEffect(jumpTime) {
+            withFrameNanos { }
+            selectedId = if (empty) null else at(jumpTime)?.id
+            // Already here (moved in time on the same channel): the details at the top follow.
+            if (focused) latestOnFocus(if (empty) null else selected())
+            runCatching { requester.requestFocus() }
+            onJumped()
+        }
+    }
+
+    val pad = 8.dp
+    val markSize = 13.dp
+    val title = when {
+        empty -> "No programme information"
+        else -> list?.firstOrNull { it.id == selectedId }?.title.orEmpty()
+    }
+    Box(modifier = modifier.clipToBounds()) {
+        // Every programme name in the row, for the walkthrough's checks (not part of the highlight).
+        if (list != null) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .semantics {
+                        text = androidx.compose.ui.text.AnnotatedString(
+                            if (empty) "No programme information" else list.joinToString("  ·  ") { it.title },
+                        )
+                    },
+            )
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .focusRequester(requester)
+                .then(if (entry != null) Modifier.focusRequester(entry) else Modifier)
+                // Nothing to land on until the programmes are there.
+                .focusProperties { canFocus = list != null }
+                .onFocusChanged { state ->
+                    if (state.isFocused == focused) return@onFocusChanged
+                    focused = state.isFocused
+                    if (state.isFocused) {
+                        // Arriving without a time to keep to: what's on now, or the first programme in view.
+                        val current = selected()
+                        if (!empty && (current == null || !inView(current))) {
+                            val all = latestList.orEmpty()
+                            selectedId = (all.firstOrNull { now in it.start until it.stop && inView(it) } ?: all.firstOrNull(::inView) ?: all.firstOrNull())?.id
+                        }
+                        latestOnFocus(if (empty) null else selected())
+                    }
+                }
+                .onPreviewKeyEvent { event ->
+                    val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                    if (ok) {
+                        when (event.type) {
+                            KeyEventType.KeyDown -> {
+                                if (event.nativeKeyEvent.repeatCount == 0) {
+                                    held[0] = false
+                                } else if (!held[0] && onFavourite != null) {
+                                    held[0] = true
+                                    onFavourite()
+                                }
+                            }
+                            KeyEventType.KeyUp -> if (held[0]) held[0] = false else act()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val w = window()
+                    val all = latestList.orEmpty()
+                    val current = selected()
+                    when (event.key) {
+                        Key.DirectionRight -> {
+                            when {
+                                current == null || current.stop >= w + WINDOW -> onShift(HOUR)
+                                else -> {
+                                    val next = all.firstOrNull { it.start >= current.stop }
+                                    if (next != null && next.start < w + WINDOW) select(next) else onShift(HOUR)
+                                }
+                            }
+                            true
+                        }
+                        Key.DirectionLeft -> {
+                            when {
+                                (current == null || current.start <= w) && w > earliest -> {
+                                    onShift(-HOUR)
+                                    true
+                                }
+                                current == null -> false
+                                else -> {
+                                    val previous = all.lastOrNull { it.stop <= current.start }
+                                    if (previous != null && previous.stop > w) {
+                                        select(previous)
+                                        true
+                                    } else {
+                                        // The first programme with nowhere earlier to go: on to the side menu.
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                        else -> false
+                    }
+                }
+                .focusable()
+                .semantics { text = androidx.compose.ui.text.AnnotatedString(title) }
+                .drawBehind {
+                    val shown = list ?: return@drawBehind
+                    val visibleFrom = window() + slide()
+                    val perMilli = size.width / WINDOW
+                    val gap = 3.dp.toPx()
+                    val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
+                    val padPx = pad.toPx()
+                    val markPx = markSize.toPx()
+                    val ring = 2.dp.toPx()
+                    fun cell(left: Float, right: Float, name: String, past: Boolean, live: Boolean, catchup: Boolean, reminder: Boolean, highlighted: Boolean, textFrom: Float) {
+                        val fill = when {
+                            highlighted -> colors.accent
+                            live -> colors.glassStrong
+                            else -> colors.glass
+                        }
+                        val width = right - left
+                        if (width <= 0f) return
+                        drawRoundRect(fill, topLeft = Offset(left, 0f), size = androidx.compose.ui.geometry.Size(width, size.height), cornerRadius = corner)
+                        if (highlighted) {
+                            drawRoundRect(
+                                colors.focusRing,
+                                topLeft = Offset(left + ring / 2, ring / 2),
+                                size = androidx.compose.ui.geometry.Size(width - ring, size.height - ring),
+                                cornerRadius = corner,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(ring),
+                            )
+                        }
+                        val tint = when {
+                            highlighted -> colors.onAccent
+                            past && !catchup -> colors.textFaint
+                            else -> colors.text
+                        }
+                        val markTint = if (highlighted) colors.onAccent else colors.accent
+                        var x = textFrom + padPx
+                        val end = right - padPx
+                        if (end - x < 30.dp.toPx() - 2 * padPx) return
+                        val markTop = (size.height - markPx) / 2
+                        if (catchup && end - x > markPx) {
+                            drawReplayMark(markTint, Offset(x, markTop), markPx)
+                            x += markPx + 6.dp.toPx()
+                        }
+                        if (reminder && end - x > markPx) {
+                            drawBellMark(markTint, Offset(x, markTop), markPx)
+                            x += markPx + 6.dp.toPx()
+                        }
+                        val room = (end - x).toInt()
+                        if (room <= 4) return
+                        val text = measurer.measure(
+                            text = name,
+                            style = look.cellText.copy(color = tint),
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            maxLines = 1,
+                            softWrap = false,
+                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = room),
+                        )
+                        drawText(text, topLeft = Offset(x, (size.height - text.size.height) / 2))
+                    }
+                    if (shown.isEmpty()) {
+                        cell(0f, size.width, "No programme information", past = false, live = false, catchup = false, reminder = false, highlighted = focused, textFrom = 0f)
+                        return@drawBehind
+                    }
+                    for (p in shown) {
+                        val from = maxOf(p.start, origin)
+                        val to = minOf(p.stop, origin + SPAN)
+                        val left = (from - visibleFrom) * perMilli
+                        val right = (to - visibleFrom) * perMilli - gap
+                        if (right <= 0f || left >= size.width) continue
+                        val live = now in p.start until p.stop
+                        val catchup = !live && Catchup.available(channel.catchupDays, p.start, p.stop, now)
+                        // The name stays in view at the left edge for a programme that started earlier.
+                        val hidden = (visibleFrom - from).coerceIn(0L, (to - from - 20 * MINUTE).coerceAtLeast(0L))
+                        cell(
+                            left = left,
+                            right = right,
+                            name = p.title,
+                            past = p.stop <= now,
+                            live = live,
+                            catchup = catchup,
+                            reminder = "${channel.key}|${p.start}" in reminders,
+                            highlighted = focused && p.id == selectedId,
+                            textFrom = left + hidden * perMilli,
+                        )
+                    }
+                },
+        )
+    }
+}
+
+/** The replay mark (a circling arrow), drawn into a guide row. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawReplayMark(tint: Color, at: Offset, side: Float) {
+    val stroke = side * 0.16f
+    drawArc(
+        color = tint,
+        startAngle = -60f,
+        sweepAngle = 290f,
+        useCenter = false,
+        topLeft = Offset(at.x + stroke, at.y + stroke),
+        size = androidx.compose.ui.geometry.Size(side - 2 * stroke, side - 2 * stroke),
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+    )
+    val head = androidx.compose.ui.graphics.Path().apply {
+        moveTo(at.x + side * 0.62f, at.y)
+        lineTo(at.x + side * 0.98f, at.y + side * 0.12f)
+        lineTo(at.x + side * 0.72f, at.y + side * 0.4f)
+        close()
+    }
+    drawPath(head, tint)
+}
+
+/** The reminder bell, drawn into a guide row. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBellMark(tint: Color, at: Offset, side: Float) {
+    val w = side
+    val h = side
+    val bell = androidx.compose.ui.graphics.Path().apply {
+        moveTo(at.x + w * 0.5f, at.y + h * 0.08f)
+        cubicTo(at.x + w * 0.82f, at.y + h * 0.08f, at.x + w * 0.82f, at.y + h * 0.45f, at.x + w * 0.84f, at.y + h * 0.62f)
+        lineTo(at.x + w * 0.96f, at.y + h * 0.78f)
+        lineTo(at.x + w * 0.04f, at.y + h * 0.78f)
+        lineTo(at.x + w * 0.16f, at.y + h * 0.62f)
+        cubicTo(at.x + w * 0.18f, at.y + h * 0.45f, at.x + w * 0.18f, at.y + h * 0.08f, at.x + w * 0.5f, at.y + h * 0.08f)
+        close()
+    }
+    drawPath(bell, tint)
+    drawCircle(tint, radius = w * 0.11f, center = Offset(at.x + w * 0.5f, at.y + h * 0.88f))
 }
 
 /** How wide a millisecond is, shared with the cells so their names can stay in view. */
@@ -1097,123 +1332,6 @@ private fun StripCells(
                     placeable.place(((from - origin) * perMilli).toInt(), 0)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun GuideCell(
-    textStyle: androidx.compose.ui.text.TextStyle = GuideCellText,
-    title: String,
-    past: Boolean,
-    live: Boolean,
-    catchup: Boolean,
-    reminder: Boolean = false,
-    onFocus: () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    refocus: Boolean = false,
-    onRefocused: () -> Unit = {},
-    /** How far to move the name along (in pixels, given pixels per millisecond) to keep it in view. */
-    titleShift: ((Float) -> Int)? = null,
-    /** Holding OK down (the remote repeats the press after about half a second). */
-    onLongPress: (() -> Unit)? = null,
-) {
-    val colors = AppTheme.colors
-    val requester = remember { FocusRequester() }
-    // A hold that's been acted on: letting go mustn't also count as a press.
-    val held = remember { booleanArrayOf(false) }
-    val pxPerMilli = LocalPxPerMilli.current
-    if (refocus) {
-        LaunchedEffect(Unit) {
-            withFrameNanos { }
-            runCatching { requester.requestFocus() }
-            onRefocused()
-        }
-    }
-    // A guide has hundreds of these on screen, so each is kept as light as it can be: its fill and
-    // highlight ring are drawn straight onto the row (no drawing layer, clip or animation of its own),
-    // and its name is narrowed rather than clipped when it's kept in view at the left edge. It looks
-    // and behaves exactly like the shared highlight (theme colour and a white ring).
-    var focused by remember { mutableStateOf(false) }
-    val fill = when {
-        focused -> colors.accent
-        live -> colors.glassStrong
-        else -> colors.glass
-    }
-    val ring = colors.focusRing
-    Box(
-        modifier = modifier
-            .onPreviewKeyEvent { event ->
-                val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
-                if (onLongPress == null || !ok || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (event.nativeKeyEvent.repeatCount == 0) {
-                    held[0] = false
-                    return@onPreviewKeyEvent false
-                }
-                if (!held[0]) {
-                    held[0] = true
-                    onLongPress()
-                }
-                true
-            }
-            .focusRequester(requester)
-            .fillMaxHeight()
-            .onFocusChanged { state ->
-                if (state.isFocused != focused) {
-                    focused = state.isFocused
-                    if (state.isFocused) onFocus()
-                }
-            }
-            .drawBehind {
-                val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
-                drawRoundRect(color = fill, cornerRadius = corner)
-                if (focused) {
-                    val stroke = 2.dp.toPx()
-                    drawRoundRect(
-                        color = ring,
-                        topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = corner,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
-                    )
-                }
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { if (held[0]) held[0] = false else onClick() },
-            ),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val tint = when {
-            focused -> colors.onAccent
-            past && !catchup -> colors.textFaint
-            else -> colors.text
-        }
-        Row(
-            modifier = Modifier
-                // Moved along to stay in view, and narrowed by the same amount so it never spills into
-                // the next programme (read while laying out, so sliding redraws nothing else). A sliver
-                // too narrow for a name shows none.
-                .layout { measurable, constraints ->
-                    val shift = (titleShift?.invoke(pxPerMilli[0]) ?: 0).coerceIn(0, constraints.maxWidth)
-                    val room = constraints.maxWidth - shift
-                    if (room < 30.dp.roundToPx()) {
-                        layout(constraints.maxWidth, 0) {}
-                    } else {
-                        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = room))
-                        layout(constraints.maxWidth, placeable.height) { placeable.place(shift, 0) }
-                    }
-                }
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            // Past programmes that can be watched again carry a replay mark.
-            if (catchup) ReplayMark(tint = if (focused) colors.onAccent else colors.accent, modifier = Modifier.size(13.dp))
-            if (reminder) BellMark(tint = if (focused) colors.onAccent else colors.accent, modifier = Modifier.size(13.dp))
-            Label(text = title, style = textStyle, color = tint)
         }
     }
 }
