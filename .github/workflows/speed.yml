@@ -48,7 +48,7 @@ jobs:
     # Run by hand only for now: driving the screens to add the playlist isn't reliable yet.
     if: github.event_name == 'workflow_dispatch' && inputs.big == 'yes'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -61,6 +61,9 @@ jobs:
 
       - name: Build
         run: ./gradlew assembleRelease --stacktrace && cp app/build/outputs/apk/release/app-release.apk after.apk
+
+      - name: Fetch the published build, to compare against
+        run: curl -sSL -o before.apk https://github.com/EquitosFX/northlight/releases/latest/download/northlight.apk || rm -f before.apk
 
       - name: Let the emulator use the processor's virtualisation
         run: |

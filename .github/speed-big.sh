@@ -21,12 +21,16 @@ sleep 2
 mkdir -p big/img
 posters=(app/src/test/resources/demo/*.png); for i in $(seq 0 49); do cp "${posters[$((i % ${#posters[@]}))]}" big/img/m$i.png; done
 
-for variant in after; do
+for variant in before after; do
+  [ -f "$variant.apk" ] || { echo "$variant: no build to test"; continue; }
   adb uninstall $PKG >/dev/null 2>&1
   adb install -r "$variant.apk" >/dev/null || { echo "$variant: install failed"; continue; }
   adb shell cmd package compile -f -m speed-profile $PKG >/dev/null 2>&1
   timeout 60 adb shell am start -W -n $ACT >/dev/null
   sleep 6
+  # A newer build on GitHub is offered when Skyfall opens: put it off.
+  tap_text "Later" >/dev/null 2>&1 || true
+  sleep 1
   # Settings › Backup and restore, by tapping their names on screen.
   tap_text "Settings"
   sleep 3
@@ -53,6 +57,8 @@ for variant in after; do
     adb logcat -c
     adb shell am start -W -n $ACT >/dev/null
     sleep 5
+    tap_text "Later" >/dev/null 2>&1 || true
+    sleep 1
     adb shell dumpsys gfxinfo $PKG reset >/dev/null
     "$@"
     sleep 3
