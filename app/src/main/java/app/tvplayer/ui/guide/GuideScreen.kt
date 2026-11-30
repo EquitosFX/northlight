@@ -1,5 +1,9 @@
 package app.tvplayer.ui.guide
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.drawBehind
 import app.tvplayer.ui.components.fadeBottomEdge
 import app.tvplayer.ui.components.MeasureOpen
 import androidx.compose.ui.text.drawText
@@ -912,8 +916,8 @@ private fun GuideRow(
             modifier = Modifier
                 .width(ChannelColumn)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.glass)
+                // Drawn as a rounded shape rather than clipped: no extra drawing layer per row.
+                .background(colors.glass, RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1127,8 +1131,18 @@ private fun GuideCell(
             onRefocused()
         }
     }
-    FocusSurface(
-        onClick = { if (held[0]) held[0] = false else onClick() },
+    // A guide has hundreds of these on screen, so each is kept as light as it can be: its fill and
+    // highlight ring are drawn straight onto the row (no drawing layer, clip or animation of its own),
+    // and its name is narrowed rather than clipped when it's kept in view at the left edge. It looks
+    // and behaves exactly like the shared highlight (theme colour and a white ring).
+    var focused by remember { mutableStateOf(false) }
+    val fill = when {
+        focused -> colors.accent
+        live -> colors.glassStrong
+        else -> colors.glass
+    }
+    val ring = colors.focusRing
+    Box(
         modifier = modifier
             .onPreviewKeyEvent { event ->
                 val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
@@ -1144,14 +1158,34 @@ private fun GuideCell(
                 true
             }
             .focusRequester(requester)
-            .fillMaxHeight(),
-        shape = RoundedCornerShape(6.dp),
-        container = if (live) colors.glassStrong else colors.glass,
-        focusedContainer = colors.accent,
-        outlined = false,
-        focusScale = 1f,
-    ) { focused ->
-        LaunchedEffect(focused) { if (focused) onFocus() }
+            .fillMaxHeight()
+            .onFocusChanged { state ->
+                if (state.isFocused != focused) {
+                    focused = state.isFocused
+                    if (state.isFocused) onFocus()
+                }
+            }
+            .drawBehind {
+                val corner = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
+                drawRoundRect(color = fill, cornerRadius = corner)
+                if (focused) {
+                    val stroke = 2.dp.toPx()
+                    drawRoundRect(
+                        color = ring,
+                        topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
+                        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = corner,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (held[0]) held[0] = false else onClick() },
+            ),
+        contentAlignment = Alignment.CenterStart,
+    ) {
         val tint = when {
             focused -> colors.onAccent
             past && !catchup -> colors.textFaint
@@ -1159,8 +1193,19 @@ private fun GuideCell(
         }
         Row(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .then(if (titleShift != null) Modifier.offset { IntOffset(titleShift(pxPerMilli[0]), 0) } else Modifier)
+                // Moved along to stay in view, and narrowed by the same amount so it never spills into
+                // the next programme (read while laying out, so sliding redraws nothing else). A sliver
+                // too narrow for a name shows none.
+                .layout { measurable, constraints ->
+                    val shift = (titleShift?.invoke(pxPerMilli[0]) ?: 0).coerceIn(0, constraints.maxWidth)
+                    val room = constraints.maxWidth - shift
+                    if (room < 30.dp.roundToPx()) {
+                        layout(constraints.maxWidth, 0) {}
+                    } else {
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = room))
+                        layout(constraints.maxWidth, placeable.height) { placeable.place(shift, 0) }
+                    }
+                }
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),

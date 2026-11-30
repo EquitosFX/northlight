@@ -152,6 +152,23 @@ class TsSegmenterTest {
     }
 
     @Test
+    fun marksAClockJumpWithinTheStreamAsAFreshStart() {
+        // The provider restarts its encoder mid-stream: same connection, but the clock starts again.
+        val store = MemoryStore()
+        val seg = TsSegmenter(store, windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, minSeconds = 2.0, maxSeconds = 5.0, clock = { 0L })
+        seg.feed(stream(6, startPcr = 500_000_000_000L))
+        seg.feed(stream(6, startPcr = 1_000_000L))
+        seg.finish()
+        assertEquals(1, seg.clockJumps)
+        assertEquals(1, Regex("#EXT-X-DISCONTINUITY\n").findAll(store.playlist).count())
+        assertTrue(durations(store.playlist).all { it < 5.1 })
+        // A smooth stream has no jumps.
+        val calm = TsSegmenter(MemoryStore(), windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, clock = { 0L })
+        calm.feed(stream(12))
+        assertEquals(0, calm.clockJumps)
+    }
+
+    @Test
     fun marksReconnectsAsDiscontinuities() {
         val store = MemoryStore()
         val seg = TsSegmenter(store, windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, minSeconds = 2.0, maxSeconds = 5.0, clock = { 0L })

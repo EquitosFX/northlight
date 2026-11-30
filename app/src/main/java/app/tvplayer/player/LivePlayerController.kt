@@ -41,6 +41,7 @@ import app.tvplayer.data.db.ProgressEntity
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -1329,6 +1330,64 @@ class LivePlayerController(
     private fun cancelRecovery() {
         retryJob?.cancel()
         stallJob?.cancel()
+        freezeJob?.cancel()
+    }
+
+    private var freezeJob: Job? = null
+
+    /**
+     * Watches for a picture that has stopped moving while it should be playing (the player says it's
+     * playing, but no new frames come). It's moved on a fraction of a second, which resets the
+     * decoders, as pressing Go live did by hand; if that doesn't free it twice running, the channel is
+     * started again. Each time is noted in the speed notes.
+     */
+    private fun watchForFreeze() {
+        if (freezeJob?.isActive == true) return
+        freezeJob = scope.launch {
+            var lastFrames = -1
+            var stuckSeconds = 0
+            var nudges = 0
+            while (isActive) {
+                delay(1_000)
+                val counters = player.videoDecoderCounters
+                val shouldMove = player.playbackState == Player.STATE_READY && player.playWhenReady &&
+                    status == PlaybackStatus.Playing && player.videoFormat != null
+                if (counters == null || !shouldMove) {
+                    lastFrames = -1
+                    stuckSeconds = 0
+                    continue
+                }
+                counters.ensureUpdated()
+                val frames = counters.renderedOutputBufferCount + counters.skippedOutputBufferCount + counters.droppedBufferCount
+                if (frames == lastFrames) stuckSeconds++ else {
+                    stuckSeconds = 0
+                    if (frames - lastFrames > 50) nudges = 0
+                }
+                lastFrames = frames
+                if (stuckSeconds < FREEZE_SECONDS) continue
+                stuckSeconds = 0
+                lastFrames = -1
+                nudges++
+                val how: String
+                if (nudges <= 2 && player.isCurrentMediaItemSeekable) {
+                    if (vod != null || behindLiveMillis() > 3_000) {
+                        player.seekTo(player.currentPosition + 200)
+                        how = "moved on"
+                    } else {
+                        player.seekToDefaultPosition()
+                        how = "back to live"
+                    }
+                } else {
+                    nudges = 0
+                    how = "started again"
+                    retry()
+                }
+                app.tvplayer.ui.components.Timing.note(
+                    "Picture froze",
+                    "${app.tvplayer.ui.components.clockTime(System.currentTimeMillis())} · fixed automatically ($how)",
+                )
+            }
+        }
     }
 
     private fun sourceFor(
@@ -1411,6 +1470,7 @@ class LivePlayerController(
             when (playbackState) {
                 Player.STATE_READY -> {
                     stallJob?.cancel()
+                    watchForFreeze()
                     attempt = 0
                     quietRetries = 0
                     status = PlaybackStatus.Playing
@@ -1492,6 +1552,9 @@ class LivePlayerController(
     }
 
     private companion object {
+        /** Seconds without a new frame, while playing, before the picture counts as frozen. */
+        const val FREEZE_SECONDS = 4
+
         const val DELAY = "delay|"
         const val BOOST = "boost|"
         const val AUDIO = "audio|"

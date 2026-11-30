@@ -58,6 +58,10 @@ class TsSegmenter(
     private var outDiscontinuity = false
     private var pendingDiscontinuity = false
 
+    /** How many times the stream's clock jumped (each marked as a fresh start). */
+    var clockJumps = 0
+        private set
+
     // Stream structure.
     private var pcrPid = -1
     private var pmtPid = -1
@@ -157,6 +161,18 @@ class TsSegmenter(
 
         if (pcr >= 0 && pcrPid < 0) pcrPid = pid
         val clockPcr = if (pid == pcrPid) pcr else -1L
+
+        // The stream's clock jumped (the provider restarted or switched its source, or the clock wrapped
+        // round): what follows is timed afresh, so it goes in a new slice marked as a fresh start.
+        // Without the mark the player keeps waiting for the old timing and the picture freezes.
+        if (clockPcr >= 0 && outLastPcr >= 0 && out != null &&
+            (clockPcr < outLastPcr - PCR_HZ / 2 || clockPcr - outLastPcr > PCR_HZ * 10)
+        ) {
+            closeSlice()
+            pendingDiscontinuity = true
+            outLastPcr = -1
+            clockJumps++
+        }
 
         // Decide whether this packet starts a new slice.
         val current = out
