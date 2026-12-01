@@ -1421,7 +1421,10 @@ class ScreenshotTest {
         expectFocus("Updates and diagnostics", "Down to Updates and diagnostics")
         expectShown("Run speed test", "Updates and diagnostics offers the speed test")
         press("right")
-        moveTo("Check for updates", "down", max = 4, step = "Down to Check for updates")
+        // The button sits above the speed test: whichever way it is from where Right landed.
+        repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("up") }
+        repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("down") }
+        expectFocus("Check for updates", "Along to Check for updates")
         press("ok")
         expectShown("Build 999 is ready", "Updates finds the newer build")
         expectShown("Download and install", "Updates offers to install it")
