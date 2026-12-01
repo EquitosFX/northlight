@@ -54,8 +54,12 @@ class FrameWatch(private val name: String) {
     /** Something moved: watch the frames for the next half second. */
     fun poke() {
         lastPoke = SystemClock.uptimeMillis()
+        pokes++
         poked.trySend(Unit)
     }
+
+    /** How many times it's been poked, so the watching stops a set number of frames after the last one. */
+    @Volatile internal var pokes = 0L
 
     internal fun report() {
         if (frames < 30) return
@@ -74,7 +78,16 @@ fun WatchFrames(watch: FrameWatch) {
             val hz = (view.display?.refreshRate ?: 60f).coerceIn(20f, 144f)
             val lateAfter = (1000f / hz * 1.5f).toLong()
             var previous = withFrameNanos { it }
-            while (SystemClock.uptimeMillis() - watch.lastPoke < 500) {
+            var seen = watch.pokes
+            var framesSince = 0
+            // Half a second after the last key, counted in frames too (about 40 at 60 a second), so the
+            // watching always ends even where the clock stands still (the automatic walkthrough).
+            while (SystemClock.uptimeMillis() - watch.lastPoke < 500 && framesSince < 40) {
+                if (watch.pokes != seen) {
+                    seen = watch.pokes
+                    framesSince = 0
+                }
+                framesSince++
                 val time = withFrameNanos { it }
                 val millis = (time - previous) / 1_000_000
                 previous = time
