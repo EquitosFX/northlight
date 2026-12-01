@@ -114,8 +114,8 @@ fun UpdatesPane(updates: UpdateRepository) {
         }
 
         Label(
-            text = "Updates come from the same GitHub release as the Downloader link and install over this copy. " +
-                "Some updates reset the app's data, so you may need to add your playlist again.",
+            text = "Updates come from the same GitHub release as the Downloader link and install over this copy, " +
+                "keeping your playlists and settings.",
             style = AppType.caption,
             color = colors.textFaint,
             maxLines = 2,

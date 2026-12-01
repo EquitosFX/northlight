@@ -1,5 +1,6 @@
 package app.tvplayer.ui.settings
 
+import app.tvplayer.ui.components.entersAt
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -89,7 +90,14 @@ fun SettingsScreen(
             .padding(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        Column(modifier = Modifier.width(214.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Left from a section always comes back to that section's name, not whichever name is level with
+        // the button (which would open another section).
+        val sectionEntry = remember { app.tvplayer.ui.components.EntryFocus() }
+        app.tvplayer.ui.components.EntryPoint(firstFocus, sectionEntry)
+        Column(
+            modifier = Modifier.width(214.dp).entersAt(sectionEntry),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Label(
                 text = "Settings",
                 style = AppType.pageTitle,

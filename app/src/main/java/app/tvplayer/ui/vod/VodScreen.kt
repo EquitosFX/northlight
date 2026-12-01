@@ -241,12 +241,16 @@ fun VodScreen(
                         .height(36.dp)
                         .then(if (selected) Modifier.focusRequester(groupFocus) else Modifier),
                     container = if (selected) colors.glassStrong else Color.Transparent,
+                    focusedContainer = colors.accent,
                     outlined = false,
                     focusScale = 1.02f,
                 ) { focused ->
-                    // Moving through the groups shows each one's posters straight away.
+                    // Moving through the groups shows a group's posters once the highlight pauses on it
+                    // (a quarter of a second), so holding Down doesn't build every group's posters on the way.
+                    // OK shows them at once.
                     LaunchedEffect(focused) {
                         if (focused && state.group != group.groupName) {
+                            delay(CATEGORY_PAUSE_MILLIS)
                             state.group = group.groupName
                             state.lastIndex = 0
                         }
@@ -262,8 +266,8 @@ fun VodScreen(
                             null -> "Other"
                             else -> group.groupName
                         }
-                        Label(text = label, style = AppType.label, modifier = Modifier.weight(1f))
-                        Label(text = group.count.toString(), style = AppType.caption, color = colors.textDim)
+                        Label(text = label, style = AppType.label, color = if (focused) colors.onAccent else colors.text, modifier = Modifier.weight(1f))
+                        Label(text = group.count.toString(), style = AppType.caption, color = if (focused) colors.onAccent else colors.textDim)
                     }
                 }
             }
@@ -420,3 +424,5 @@ internal fun PosterCard(
     }
 }
 
+/** How long the highlight rests on a category before its posters are shown. */
+private const val CATEGORY_PAUSE_MILLIS = 250L

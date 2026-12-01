@@ -1435,6 +1435,12 @@ class ScreenshotTest {
         repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("up") }
         repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("down") }
         expectFocus("Check for updates", "Along to Check for updates")
+        // Left from a button low on the page comes back to this section, not whichever name is level with it.
+        repeat(8) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("down") }
+        press("left")
+        expectFocus("Updates and diagnostics", "Left from Run speed test returns to Updates and diagnostics")
+        press("right")
+        repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("up") }
         press("ok")
         expectShown("Build 999 is ready", "Updates finds the newer build")
         expectShown("Download and install", "Updates offers to install it")

@@ -515,13 +515,21 @@ fun AppRoot(
                     goTo(section)
                     speedTest.found("$name opened: " + ms(SpeedTest.waitForTiming(name, since)))
                     delay(1_500)
-                    speedTest.doing("$name: moving through")
+                    // It opens on the categories: down through them, then into the posters and down through those.
                     val watch = screenWatches.getOrPut(section) { app.tvplayer.ui.components.FrameWatch("${section.label} moving") }
+                    speedTest.doing("$name: down the categories")
+                    SpeedTest.reset(watch)
+                    SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
+                    delay(800)
+                    speedTest.found("$name, down the categories: " + SpeedTest.smoothness(watch))
+                    speedTest.doing("$name: down the posters")
+                    SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+                    delay(1_200)
                     SpeedTest.reset(watch)
                     SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
                     repeat(4) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); delay(250) }
                     delay(600)
-                    speedTest.found("$name, moving through: " + SpeedTest.smoothness(watch))
+                    speedTest.found("$name, down the posters: " + SpeedTest.smoothness(watch))
                 }
 
                 // Three channels watched recently (most likely to be working): how long each takes to show a picture.
