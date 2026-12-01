@@ -1,5 +1,7 @@
 package app.tvplayer.demo
 
+import app.tvplayer.player.BoxMemory
+import app.tvplayer.ui.components.Quiet
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
@@ -778,8 +780,8 @@ class ScreenshotTest {
     @Test fun quietWhileBrowsing() {
         open(Dest.HOME)
         press("down")
-        if (!app.tvplayer.ui.components.Quiet.busy()) problems += "Background work should hold off just after a key is pressed"
-        app.tvplayer.player.BoxMemory.isSmall(app)
+        if (!Quiet.busy()) problems += "Background work should hold off just after a key is pressed"
+        BoxMemory.isSmall(app)
     }
 
     @Test fun copiesShowTags() {
