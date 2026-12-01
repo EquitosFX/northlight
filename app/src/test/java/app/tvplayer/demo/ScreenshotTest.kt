@@ -1419,6 +1419,7 @@ class ScreenshotTest {
         DemoData.offerUpdate = true
         press("down")
         expectFocus("Updates and diagnostics", "Down to Updates and diagnostics")
+        expectShown("Run speed test", "Updates and diagnostics offers the speed test")
         press("right")
         moveTo("Check for updates", "down", max = 4, step = "Down to Check for updates")
         press("ok")

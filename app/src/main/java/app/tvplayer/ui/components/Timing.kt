@@ -21,8 +21,12 @@ object Timing {
     @Volatile var activityCreatedAt = 0L
     val first = mutableStateMapOf<String, Long>()
 
+    /** When each was last timed (uptime), so the speed test can wait for a fresh time. */
+    val stamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun record(name: String, millis: Long) {
         Log.i("SkyfallTiming", "$name $millis ms")
+        stamps[name] = SystemClock.uptimeMillis()
         if (name !in first) first[name] = millis
         latest[name] = millis
     }

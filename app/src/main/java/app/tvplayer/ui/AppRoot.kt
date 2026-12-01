@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -453,6 +454,94 @@ fun AppRoot(
 
     val lists = playlistList
     val lastWatched = history.firstOrNull()
+
+    // The speed test (Settings › Updates and diagnostics): Skyfall drives itself along a fixed route
+    // and notes how long each step took and how smoothly it moved.
+    val speedTest = remember { SpeedTest(context) }
+    val speedScope = rememberCoroutineScope()
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    // How smoothly each screen moves while keys are pressed, for the speed test.
+    val screenWatches = remember { mutableMapOf<Dest, app.tvplayer.ui.components.FrameWatch>() }
+    val screenWatch = screenWatches.getOrPut(dest) { app.tvplayer.ui.components.FrameWatch("${dest.label} moving") }
+    app.tvplayer.ui.components.WatchFrames(screenWatch)
+    fun runSpeedTest() {
+        if (speedTest.running) return
+        speedScope.launch {
+            speedTest.begin()
+            val ms: (Long?) -> String = { t -> t?.let { "$it ms" } ?: "didn't finish within 20 seconds" }
+            try {
+                speedTest.doing("Getting ready")
+                controller.close()
+                mode = PlayerMode.NONE
+                goTo(Dest.HOME)
+                delay(2_500)
+
+                // The TV guide: opening, holding Down and Up through the channels, then along the programmes.
+                speedTest.doing("TV guide: opening")
+                var since = android.os.SystemClock.uptimeMillis()
+                goTo(Dest.GUIDE)
+                speedTest.found("TV guide opened: " + ms(SpeedTest.waitForTiming("TV guide", since)))
+                delay(1_500)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+                delay(1_500)
+                speedTest.doing("TV guide: holding Down, then Up")
+                SpeedTest.reset(guideMemory.frames)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 3_000)
+                delay(600)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_UP, holdMillis = 3_000)
+                delay(600)
+                speedTest.found("TV guide, holding Down and Up: " + SpeedTest.smoothness(guideMemory.frames))
+                speedTest.doing("TV guide: moving along the programmes")
+                SpeedTest.reset(guideMemory.frames)
+                repeat(6) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); delay(250) }
+                repeat(6) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_LEFT); delay(250) }
+                delay(600)
+                speedTest.found("TV guide, moving along: " + SpeedTest.smoothness(guideMemory.frames))
+
+                // Films and Series: opening, then moving through them.
+                for ((section, name) in listOf(Dest.FILMS to "Films", Dest.SERIES to "Series")) {
+                    speedTest.doing("$name: opening")
+                    since = android.os.SystemClock.uptimeMillis()
+                    goTo(section)
+                    speedTest.found("$name opened: " + ms(SpeedTest.waitForTiming(name, since)))
+                    delay(1_500)
+                    speedTest.doing("$name: moving through")
+                    val watch = screenWatches.getOrPut(section) { app.tvplayer.ui.components.FrameWatch("${section.label} moving") }
+                    SpeedTest.reset(watch)
+                    SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
+                    repeat(4) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); delay(250) }
+                    delay(600)
+                    speedTest.found("$name, moving through: " + SpeedTest.smoothness(watch))
+                }
+
+                // Three channels watched recently (most likely to be working): how long each takes to show a picture.
+                val picks = history.take(3).map { it.key to it.name }.ifEmpty {
+                    container.channels.lineup().channels.take(3).map { it.key to it.name }
+                }
+                val starts = mutableListOf<Long>()
+                picks.forEachIndexed { index, (key, name) ->
+                    speedTest.doing("Channel ${index + 1} of ${picks.size}: $name")
+                    since = android.os.SystemClock.uptimeMillis()
+                    playKey(key)
+                    val took = SpeedTest.waitForTiming("Channel start", since)
+                    took?.let { starts += it }
+                    speedTest.found("$name started: " + ms(took))
+                    delay(3_000)
+                }
+                if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")
+                controller.close()
+                mode = PlayerMode.NONE
+                speedTest.end()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                speedTest.end("Skyfall was closed")
+                throw e
+            } catch (e: Exception) {
+                speedTest.end(e.message ?: "something went wrong")
+            }
+            settingsStart = app.tvplayer.ui.settings.SettingsSection.UPDATES
+            goTo(Dest.SETTINGS)
+        }
+    }
     // A film or episode in progress leads Home, with its TMDB artwork when a key is set.
     val firstProgress = progress.firstOrNull()
     val heroInfo by produceState<MetadataEntity?>(initialValue = null, firstProgress?.url) {
@@ -641,6 +730,7 @@ fun AppRoot(
             .fillMaxSize()
             .background(AppTheme.colors.ground)
             .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) screenWatch.poke()
                 // The remote's search or voice key opens Search and starts listening.
                 if ((event.key == Key.Search || event.key == Key.VoiceAssist) && mode != PlayerMode.FULL) {
                     if (event.type == KeyEventType.KeyDown) {
@@ -669,6 +759,20 @@ fun AppRoot(
                 }
             },
     ) {
+        // While the speed test runs: what it's doing, and to leave the remote alone.
+        if (speedTest.running) {
+            Box(Modifier.fillMaxSize().zIndex(10f), contentAlignment = Alignment.TopCenter) {
+                Label(
+                    text = "Speed test: ${speedTest.step}  ·  please leave the remote for about a minute",
+                    style = AppType.title,
+                    modifier = Modifier
+                        .padding(top = 18.dp)
+                        .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
+                        .background(AppTheme.colors.scrim)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+            }
+        }
         // The Christmas theme's snow, behind everything (and paused while a video fills the screen).
         // The snow keeps still in the guide (mostly hidden behind the grid there), leaving the box's
         // full power for moving through the listings.
@@ -913,6 +1017,8 @@ fun AppRoot(
                             check = container.channelCheck,
                             onWatch = { play(null) },
                             onGuide = { goTo(Dest.GUIDE) },
+                            speedTest = speedTest,
+                            onRunSpeedTest = { runSpeedTest() },
                         )
                     }
                 }

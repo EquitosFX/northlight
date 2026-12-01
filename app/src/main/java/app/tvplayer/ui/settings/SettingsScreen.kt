@@ -72,6 +72,9 @@ fun SettingsScreen(
     /** After adding a playlist: start live TV, or open the guide. */
     onWatch: (() -> Unit)? = null,
     onGuide: (() -> Unit)? = null,
+    /** The speed test in Updates and diagnostics. */
+    speedTest: app.tvplayer.ui.SpeedTest? = null,
+    onRunSpeedTest: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     var section by rememberSaveable { mutableStateOf(startSection ?: SettingsSection.PLAYLISTS) }
@@ -157,6 +160,7 @@ fun SettingsScreen(
                     SettingsSection.BACKUP -> backup?.let { BackupPane(it) }
                     SettingsSection.UPDATES -> {
                         UpdatesPane(updates = updates)
+                        if (speedTest != null && onRunSpeedTest != null) SpeedTestPart(speedTest, onRunSpeedTest)
                         if (channels != null && check != null) {
                             MaintenancePane(settings, channels, check, playlists, refresh = false, channelCheck = false, speed = true)
                         }
@@ -164,6 +168,43 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(24.dp))
             }
+        }
+    }
+}
+
+/** Settings › Updates and diagnostics › Speed test: run it, and the last two results side by side. */
+@Composable
+private fun SpeedTestPart(test: app.tvplayer.ui.SpeedTest, onRun: () -> Unit) {
+    val colors = AppTheme.colors
+    Column(modifier = Modifier.padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label(text = "Speed test", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+        Label(
+            text = "Skyfall drives itself through the TV guide, Films, Series and three of your recent channels " +
+                "(about a minute) and notes how long each took and how smoothly it moved. Run it before and after an " +
+                "update to compare. Leave the remote alone while it runs.",
+            style = AppType.body,
+            color = colors.textDim,
+            maxLines = 4,
+        )
+        app.tvplayer.ui.components.AppButton(
+            text = if (test.running) "Running…" else "Run speed test",
+            style = app.tvplayer.ui.components.ButtonStyle.PRIMARY,
+            onClick = { if (!test.running) onRun() },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(top = 4.dp)) {
+            test.latest?.let { ResultColumn("Latest", it, Modifier.weight(1f)) }
+            test.previous?.let { ResultColumn("Before that", it, Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun ResultColumn(heading: String, text: String, modifier: Modifier) {
+    val colors = AppTheme.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Label(text = heading, style = AppType.label, color = colors.accent)
+        text.lines().forEachIndexed { index, line ->
+            Label(text = line, style = if (index == 0) AppType.label else AppType.caption, color = if (index == 0) colors.textDim else colors.text, maxLines = 2)
         }
     }
 }
