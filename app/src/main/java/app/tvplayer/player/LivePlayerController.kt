@@ -936,6 +936,8 @@ class LivePlayerController(
     /** Channel up (+1) or down (-1) within the chosen group, wrapping round at the ends. */
     /** The channel [delta] places from [from] (or the one playing) in the channel list, for browsing without switching. */
     fun neighbour(from: LineupChannel?, delta: Int): LineupChannel? {
+        // Looking at the next channel: the provider's servers made ready, so choosing it starts sooner.
+        ConnectAhead.soon(http)
         val list = visibleChannels
         if (list.isEmpty()) return null
         val index = list.indexOfFirst { it.key == (from ?: current)?.key }
@@ -1107,6 +1109,7 @@ class LivePlayerController(
             } else {
                 player.setMediaSource(sourceFor(row.url, row.userAgent, row.referrer))
             }
+            ConnectAhead.started(row.url, http)
             player.prepare()
             player.play()
             watchForStall()
@@ -1589,6 +1592,10 @@ private const val MINUTE = 60_000L
  */
 private fun bufferFor(context: Context): DefaultLoadControl {
     val builder = DefaultLoadControl.Builder()
+    // How much video is held in memory at most, by the box: leaner on boxes with little memory, so a 4K
+    // channel doesn't squeeze everything else (about 13 seconds of 4K, or a minute of HD, on a Chromecast).
+    builder.setTargetBufferBytes(if (BoxMemory.isSmall(context)) 40 * 1024 * 1024 else 96 * 1024 * 1024)
+    builder.setPrioritizeTimeOverSizeThresholds(false)
     when (BufferSize.saved(context)) {
         BufferSize.LARGER -> builder.setBufferDurationsMs(30_000, 90_000, 2_000, 4_000)
         BufferSize.LARGEST -> builder.setBufferDurationsMs(50_000, 150_000, 3_000, 6_000)
@@ -1635,5 +1642,17 @@ enum class BufferSize(val label: String, val detail: String) {
         fun save(context: Context, size: BufferSize) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("size", size.ordinal).apply()
         }
+    }
+}
+
+/** How much memory this box has, for sizing buffers and caches to suit it. */
+object BoxMemory {
+    @Volatile private var small: Boolean? = null
+
+    /** A box with under 2.5 GB (a Chromecast with Google TV HD, say), or one Android calls low on memory. */
+    fun isSmall(context: Context): Boolean = small ?: run {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        (manager.isLowRamDevice || memory.totalMem < 2_500L * 1024 * 1024).also { small = it }
     }
 }

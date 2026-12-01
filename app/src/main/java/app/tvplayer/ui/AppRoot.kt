@@ -455,6 +455,16 @@ fun AppRoot(
     val lists = playlistList
     val lastWatched = history.firstOrNull()
 
+    // Background work also holds off while a channel is starting.
+    LaunchedEffect(controller) {
+        androidx.compose.runtime.snapshotFlow { controller.status }.collect { status ->
+            app.tvplayer.ui.components.Quiet.channelStarting =
+                status == app.tvplayer.player.PlaybackStatus.Loading ||
+                    status == app.tvplayer.player.PlaybackStatus.TryingBackup ||
+                    status is app.tvplayer.player.PlaybackStatus.Reconnecting
+        }
+    }
+
     // The speed test (Settings › Updates and diagnostics): Skyfall drives itself along a fixed route
     // and notes how long each step took and how smoothly it moved.
     val speedTest = remember { SpeedTest(context) }
@@ -525,7 +535,10 @@ fun AppRoot(
                     playKey(key)
                     val took = SpeedTest.waitForTiming("Channel start", since)
                     took?.let { starts += it }
-                    speedTest.found("$name started: " + ms(took))
+                    // How much of that was the provider answering (connection and any hand-over).
+                    val answered = app.tvplayer.ui.components.Timing.stamps["Channel start: connected"]
+                        ?.takeIf { it >= since }?.let { app.tvplayer.ui.components.Timing.latest["Channel start: connected"] }
+                    speedTest.found("$name started: " + ms(took) + (answered?.let { " (provider answered in $it ms)" } ?: ""))
                     delay(3_000)
                 }
                 if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")
@@ -730,7 +743,13 @@ fun AppRoot(
             .fillMaxSize()
             .background(AppTheme.colors.ground)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) screenWatch.poke()
+                if (event.type == KeyEventType.KeyDown) {
+                    screenWatch.poke()
+                    // Background work holds off while keys are pressed.
+                    app.tvplayer.ui.components.Quiet.lastKeyAt = android.os.SystemClock.uptimeMillis()
+                    // Browsing the guide: the provider's servers made ready for whichever channel is chosen.
+                    if (dest == Dest.GUIDE) app.tvplayer.player.ConnectAhead.soon(container.http)
+                }
                 // The remote's search or voice key opens Search and starts listening.
                 if ((event.key == Key.Search || event.key == Key.VoiceAssist) && mode != PlayerMode.FULL) {
                     if (event.type == KeyEventType.KeyDown) {

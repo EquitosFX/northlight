@@ -774,6 +774,14 @@ class ScreenshotTest {
         shot("28a-new-episode-tonight")
     }
 
+    /** Background work holds off while keys are pressed, and the box's memory decides the buffer size. */
+    @Test fun quietWhileBrowsing() {
+        open(Dest.HOME)
+        press("down")
+        if (!app.tvplayer.ui.components.Quiet.busy()) problems += "Background work should hold off just after a key is pressed"
+        app.tvplayer.player.BoxMemory.isSmall(app)
+    }
+
     @Test fun copiesShowTags() {
         runBlocking(Dispatchers.IO) {
             val db = app.container.database

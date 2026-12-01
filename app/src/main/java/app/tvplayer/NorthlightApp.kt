@@ -40,7 +40,8 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
     override fun newImageLoader(): coil.ImageLoader =
         coil.ImageLoader.Builder(this)
             .respectCacheHeaders(false)
-            .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            // A smaller picture memory on boxes with little memory (the Chromecast), so it isn't squeezed.
+            .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(if (app.tvplayer.player.BoxMemory.isSmall(this)) 0.15 else 0.25).build() }
             .diskCache {
                 coil.disk.DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
@@ -80,6 +81,12 @@ class AppContainer(context: Context) {
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .addInterceptor { chain -> testResponder?.intercept(chain) ?: chain.proceed(chain.request()) }
+            // Addresses kept for ten minutes, and where providers hand streams over to noted, so
+            // channels can be connected to ahead of time (ConnectAhead).
+            .dns(app.tvplayer.player.ConnectAhead.dns)
+            .addNetworkInterceptor(app.tvplayer.player.ConnectAhead.noteHandOvers)
+            // Connections left waiting are kept a little longer than usual, ready for the next channel.
+            .connectionPool(okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()

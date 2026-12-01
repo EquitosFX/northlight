@@ -22,6 +22,7 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
     // screens have the box to themselves while they appear.
     LaunchedEffect(Unit) {
         delay(6_000)
+        app.tvplayer.ui.components.Quiet.await()
         container.playlists.refreshStaleGuides()
     }
     // Get Series, Films and Sport ready in the background shortly after opening, and again as soon as
@@ -32,19 +33,27 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
         while (true) {
             val warmed = runCatching { container.channels.changeStamp() }.getOrNull()
             val warmedLogos = container.channels.logoVersion
+            // Each step waits for a quiet moment: never while keys are being pressed or a channel is starting.
             runCatching {
                 // The TV guide first: its channel list and first screenful of programmes.
+                app.tvplayer.ui.components.Quiet.await()
                 guideMemory.warmUp(container.channels)
+                app.tvplayer.ui.components.Quiet.await()
                 container.channels.groups(ChannelEntity.KIND_SERIES)
                 container.channels.groups(ChannelEntity.KIND_MOVIE)
                 // Recently added, where Films and Series open.
+                app.tvplayer.ui.components.Quiet.await()
                 container.channels.inGroup(ChannelEntity.KIND_MOVIE, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
+                app.tvplayer.ui.components.Quiet.await()
                 container.channels.inGroup(ChannelEntity.KIND_SERIES, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
+                app.tvplayer.ui.components.Quiet.await()
                 container.channels.sport()
                 // Every name, ready for searching.
+                app.tvplayer.ui.components.Quiet.await()
                 container.channels.prepareSearch()
             }
             // Logos for channels without one, looked up last so nothing waits for them.
+            app.tvplayer.ui.components.Quiet.await()
             runCatching { container.channels.findMissingLogos() }
             // How much memory Skyfall uses, and how much the box has left (shown in Settings' speed notes).
             runCatching {
@@ -70,6 +79,7 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
     LaunchedEffect(Unit) {
         while (true) {
             delay(90_000)
+            app.tvplayer.ui.components.Quiet.await()
             container.playlists.refreshStale(container.settings.autoRefreshHours.first())
             delay(3_600_000)
         }
