@@ -1,5 +1,7 @@
 package app.tvplayer.demo
 
+import app.tvplayer.ui.SpeedTest
+import app.tvplayer.ui.components.FrameWatch
 import app.tvplayer.ui.components.PictureStats
 import app.tvplayer.ui.components.SmallerPictures
 import app.tvplayer.player.BoxMemory
@@ -800,6 +802,26 @@ class ScreenshotTest {
         val loader = app.newImageLoader()
         if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
         loader.shutdown()
+    }
+
+    /** The speed test names the box and says where the time went in slow frames. */
+    @Test fun speedTestExplainsSlowFrames() {
+        open(Dest.FILMS)
+        val box = SpeedTest.box(rule.activity.window.decorView)
+        if (!box.startsWith("Box: ") || " Hz" !in box) problems += "Speed test should name the box: $box"
+        val watch = FrameWatch("test")
+        watch.slow = 2
+        watch.waitNs = 4_000_000
+        watch.appNs = 28_000_000
+        watch.handNs = 12_000_000
+        watch.chipNs = 20_000_000
+        watch.chipKnown = true
+        val split = watch.split()
+        if (split != "slow frames spent 2 ms waiting, 14 ms on Skyfall's work, 6 ms handing over, 10 ms in the graphics chip") {
+            problems += "Slow frames should be split into where the time went: $split"
+        }
+        watch.clearSplit()
+        if (watch.split() != null) problems += "A fresh count should have no slow frames"
     }
 
     @Test fun copiesShowTags() {

@@ -480,6 +480,7 @@ fun AppRoot(
             speedTest.begin()
             val ms: (Long?) -> String = { t -> t?.let { "$it ms" } ?: "didn't finish within 20 seconds" }
             try {
+                speedTest.found(SpeedTest.box(rootView))
                 speedTest.doing("Getting ready")
                 controller.close()
                 mode = PlayerMode.NONE
@@ -549,7 +550,19 @@ fun AppRoot(
                     // How much of that was the provider answering (connection and any hand-over).
                     val answered = app.tvplayer.ui.components.Timing.stamps["Channel start: connected"]
                         ?.takeIf { it >= since }?.let { app.tvplayer.ui.components.Timing.latest["Channel start: connected"] }
-                    speedTest.found("$name started: " + ms(took) + (answered?.let { " (provider answered in $it ms)" } ?: ""))
+                    // And how long the recording behind it took to gather its first couple of seconds.
+                    val recorded = app.tvplayer.ui.components.Timing.stamps["Channel start: recording ready"]
+                        ?.takeIf { it >= since }?.let { app.tvplayer.ui.components.Timing.latest["Channel start: recording ready"] }
+                    val parts = listOfNotNull(
+                        answered?.let { "provider answered in $it ms" },
+                        recorded?.let { "recording ready in $it ms" },
+                        // When it never showed a picture, what the screen said instead.
+                        if (took == null) "screen showed: " + when (val s = controller.status) {
+                            is app.tvplayer.player.PlaybackStatus.Reconnecting -> "reconnecting (try ${s.attempt})"
+                            else -> s.toString().substringBefore('(').lowercase()
+                        } + (controller.problem?.let { " - ${it.headline}" } ?: "") else null,
+                    )
+                    speedTest.found("$name started: " + ms(took) + parts.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty())
                     delay(3_000)
                 }
                 if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")

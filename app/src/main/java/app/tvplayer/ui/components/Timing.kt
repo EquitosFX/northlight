@@ -61,6 +61,28 @@ class FrameWatch(private val name: String) {
     /** How many times it's been poked, so the watching stops a set number of frames after the last one. */
     @Volatile internal var pokes = 0L
 
+    // Where the time went in frames that missed the screen's refresh, from Android's own frame
+    // measurements (nanoseconds, added up): waiting for Skyfall to be free, Skyfall's own work (keys,
+    // animation, laying out, drawing), handing the frame to the graphics chip, and the chip itself.
+    internal var slow = 0L
+    internal var waitNs = 0L
+    internal var appNs = 0L
+    internal var handNs = 0L
+    internal var chipNs = 0L
+    internal var chipKnown = false
+
+    /** "slow frames spent 3 ms waiting, 14 ms on Skyfall's work, 6 ms handing over, 11 ms in the graphics chip". */
+    fun split(): String? = synchronized(this) {
+        if (slow == 0L) return null
+        fun ms(ns: Long) = "${ns / slow / 1_000_000} ms"
+        "slow frames spent ${ms(waitNs)} waiting, ${ms(appNs)} on Skyfall's work, ${ms(handNs)} handing over" +
+            if (chipKnown) ", ${ms(chipNs)} in the graphics chip" else ""
+    }
+
+    internal fun clearSplit() = synchronized(this) {
+        slow = 0; waitNs = 0; appNs = 0; handNs = 0; chipNs = 0
+    }
+
     internal fun report() {
         if (frames < 30) return
         Timing.note(name, "${late * 100 / frames}% of frames late, worst ${worst} ms (${frames} frames)")
@@ -77,6 +99,10 @@ fun WatchFrames(watch: FrameWatch) {
             // A frame is late when it takes half as long again as the screen's refresh (50 or 60 times a second).
             val hz = (view.display?.refreshRate ?: 60f).coerceIn(20f, 144f)
             val lateAfter = (1000f / hz * 1.5f).toLong()
+            val window = view.context.findWindow()
+            val splitter = FrameSplitter(watch, (1_000_000_000f / hz).toLong())
+            runCatching { window?.addOnFrameMetricsAvailableListener(splitter, FrameSplitter.handler) }
+            try {
             var previous = withFrameNanos { it }
             var seen = watch.pokes
             var framesSince = 0
@@ -95,6 +121,9 @@ fun WatchFrames(watch: FrameWatch) {
                 if (millis > lateAfter) watch.late++
                 if (millis > watch.worst) watch.worst = millis
             }
+            } finally {
+                runCatching { window?.removeOnFrameMetricsAvailableListener(splitter) }
+            }
             watch.report()
         }
     }
@@ -111,5 +140,45 @@ fun MeasureOpen(name: String, ready: Boolean) {
         withFrameNanos { }
         done[0] = true
         Timing.record(name, SystemClock.uptimeMillis() - start)
+    }
+}
+
+private fun android.content.Context.findWindow(): android.view.Window? {
+    var context: android.content.Context? = this
+    while (context is android.content.ContextWrapper) {
+        if (context is android.app.Activity) return context.window
+        context = context.baseContext
+    }
+    return null
+}
+
+/** Adds up Android's measurements of each frame that missed the refresh, into [watch]. */
+private class FrameSplitter(private val watch: FrameWatch, private val budgetNs: Long) : android.view.Window.OnFrameMetricsAvailableListener {
+    override fun onFrameMetricsAvailable(window: android.view.Window, metrics: android.view.FrameMetrics, dropped: Int) {
+        if (metrics.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME) == 1L) return
+        if (metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION) <= budgetNs) return
+        fun m(id: Int) = metrics.getMetric(id)
+        val app = m(android.view.FrameMetrics.INPUT_HANDLING_DURATION) + m(android.view.FrameMetrics.ANIMATION_DURATION) +
+            m(android.view.FrameMetrics.LAYOUT_MEASURE_DURATION) + m(android.view.FrameMetrics.DRAW_DURATION)
+        val hand = m(android.view.FrameMetrics.SYNC_DURATION) + m(android.view.FrameMetrics.COMMAND_ISSUE_DURATION) +
+            m(android.view.FrameMetrics.SWAP_BUFFERS_DURATION)
+        val chip = if (android.os.Build.VERSION.SDK_INT >= 31) m(android.view.FrameMetrics.GPU_DURATION) else -1L
+        synchronized(watch) {
+            watch.slow++
+            watch.waitNs += m(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION)
+            watch.appNs += app
+            watch.handNs += hand
+            if (chip >= 0) {
+                watch.chipNs += chip
+                watch.chipKnown = true
+            }
+        }
+    }
+
+    companion object {
+        /** Android delivers the measurements on this thread, away from the screen's own. */
+        val handler: android.os.Handler by lazy {
+            android.os.Handler(android.os.HandlerThread("frame-split").apply { start() }.looper)
+        }
     }
 }

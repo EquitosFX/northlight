@@ -90,10 +90,23 @@ class SpeedTest(context: Context) {
             watch.frames = 0
             watch.late = 0
             watch.worst = 0
+            watch.clearSplit()
         }
 
         /** "3% of frames late, worst 48 ms" for what [watch] has counted since [reset]. */
         fun smoothness(watch: FrameWatch): String =
-            if (watch.frames < 10) "too few frames to judge" else "${watch.late * 100 / watch.frames}% of frames late, worst ${watch.worst} ms"
+            if (watch.frames < 10) "too few frames to judge" else "${watch.late * 100 / watch.frames}% of frames late, worst ${watch.worst} ms" +
+                (watch.split()?.let { "; $it" } ?: "")
+
+        /** "Box: Chromecast HD, Android 14, 1920 x 1080 at 60 Hz, 2 GB": what the results were measured on. */
+        fun box(view: View): String {
+            val display = view.display
+            val metrics = android.util.DisplayMetrics().also { display?.getRealMetrics(it) }
+            val manager = view.context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+            val gb = "%.1f".format(java.util.Locale.UK, memory.totalMem / 1_073_741_824.0)
+            return "Box: ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}, " +
+                "${metrics.widthPixels} x ${metrics.heightPixels} at ${display?.refreshRate?.toInt() ?: "?"} Hz, $gb GB"
+        }
     }
 }
