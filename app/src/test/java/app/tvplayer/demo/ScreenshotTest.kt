@@ -796,8 +796,10 @@ class ScreenshotTest {
         if ("3 TMDB pictures, 2 fetched smaller" !in line) problems += "Posters line should count smaller TMDB pictures: $line"
         PictureStats.reset()
         if ("none hosted by TMDB" !in PictureStats.summary()) problems += "Posters line should say when no pictures come from TMDB"
-        val loader = coil.Coil.imageLoader(app)
+        // The walkthrough swaps in a plain picture loader, so check the one Skyfall itself builds.
+        val loader = app.newImageLoader()
         if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
+        loader.shutdown()
     }
 
     @Test fun copiesShowTags() {
