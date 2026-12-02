@@ -29,6 +29,10 @@ object PictureStats : EventListener {
     /** Posters whose own picture was missing or broken, so TMDB's was looked up instead. */
     val lookedUp = AtomicInteger()
 
+    /** Pictures hosted by TMDB, and how many of those were fetched at a smaller size (see SmallerPictures). */
+    val fromTmdb = AtomicInteger()
+    val madeSmaller = AtomicInteger()
+
     private val started: MutableMap<ImageRequest, Long> = Collections.synchronizedMap(IdentityHashMap())
 
     fun reset() {
@@ -37,6 +41,8 @@ object PictureStats : EventListener {
         unpackMillis.set(0)
         longest.set(0)
         lookedUp.set(0)
+        fromTmdb.set(0)
+        madeSmaller.set(0)
     }
 
     /** "18 pictures (12 downloaded), 41 ms each to unpack on average, longest 160 ms; 3 looked up on TMDB". */
@@ -47,7 +53,9 @@ object PictureStats : EventListener {
             "longest ${longest.get()} ms" + lookups()
     }
 
-    private fun lookups(): String = lookedUp.get().takeIf { it > 0 }?.let { "; $it looked up on TMDB" }.orEmpty()
+    private fun lookups(): String =
+        lookedUp.get().takeIf { it > 0 }?.let { "; $it looked up on TMDB" }.orEmpty() +
+            if (fromTmdb.get() > 0) "; ${fromTmdb.get()} TMDB pictures, ${madeSmaller.get()} fetched smaller" else "; none hosted by TMDB"
 
     override fun fetchEnd(request: ImageRequest, fetcher: Fetcher, options: Options, result: FetchResult?) {
         if ((result as? SourceResult)?.dataSource == DataSource.NETWORK) downloaded.incrementAndGet()

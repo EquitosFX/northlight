@@ -113,6 +113,33 @@ object TmdbUrls {
 
     fun image(path: String?, size: String): String? = path?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/$size$it" }
 
+    /**
+     * The same TMDB picture at the smallest size that still fills a [width] x [height] pixel space,
+     * or null when [url] isn't a TMDB picture or is already that small. Playlists often point at
+     * TMDB's full-size originals (thousands of pixels across) for a poster shown a few hundred
+     * pixels wide; the smaller copy looks the same on screen but downloads and unpacks far faster.
+     */
+    fun smaller(url: String, width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0) return null
+        val marker = "image.tmdb.org/t/p/"
+        val at = url.indexOf(marker)
+        if (at < 0) return null
+        val start = at + marker.length
+        val end = url.indexOf('/', start)
+        if (end < 0) return null
+        val size = url.substring(start, end)
+        val current = if (size == "original") Int.MAX_VALUE else SIZE_WIDTH.find(size)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        // Pictures are cropped to fill their space, so a tall space needs a poster (2:3) wide enough for
+        // its height, and a wide space a backdrop (16:9) wide enough for its height.
+        val needed = maxOf(width, if (height > width) (height * 2 + 2) / 3 else (height * 16 + 8) / 9)
+        val pick = WIDTHS.firstOrNull { it >= needed } ?: return null
+        if (pick >= current) return null
+        return url.substring(0, start) + "w$pick" + url.substring(end)
+    }
+
+    private val SIZE_WIDTH = Regex("^w(\\d+)")
+    private val WIDTHS = intArrayOf(92, 154, 185, 342, 500, 780, 1280)
+
     /** TMDB issues two kinds of credential; the long read-access token goes in a header, the short key in the address. */
     fun usesBearer(key: String): Boolean = key.trim().startsWith("eyJ")
 

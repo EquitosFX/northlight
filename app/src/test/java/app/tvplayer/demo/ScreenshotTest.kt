@@ -1,5 +1,7 @@
 package app.tvplayer.demo
 
+import app.tvplayer.ui.components.PictureStats
+import app.tvplayer.ui.components.SmallerPictures
 import app.tvplayer.player.BoxMemory
 import app.tvplayer.ui.components.Quiet
 import androidx.compose.ui.test.performScrollToNode
@@ -782,6 +784,20 @@ class ScreenshotTest {
         press("down")
         if (!Quiet.busy()) problems += "Background work should hold off just after a key is pressed"
         BoxMemory.isSmall(app)
+    }
+
+    /** TMDB pictures are fetched at the size shown, and the speed test's posters line says how many. */
+    @Test fun smallerTmdbPictures() {
+        open(Dest.FILMS)
+        PictureStats.reset()
+        PictureStats.fromTmdb.set(3)
+        PictureStats.madeSmaller.set(2)
+        val line = PictureStats.summary()
+        if ("3 TMDB pictures, 2 fetched smaller" !in line) problems += "Posters line should count smaller TMDB pictures: $line"
+        PictureStats.reset()
+        if ("none hosted by TMDB" !in PictureStats.summary()) problems += "Posters line should say when no pictures come from TMDB"
+        val loader = coil.Coil.imageLoader(app)
+        if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
     }
 
     @Test fun copiesShowTags() {

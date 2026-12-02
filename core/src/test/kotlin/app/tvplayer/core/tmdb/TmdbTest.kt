@@ -25,6 +25,24 @@ class TmdbTest {
     }
 
     @Test
+    fun picksSmallerTmdbPicturesThatStillFillTheSpace() {
+        val original = "https://image.tmdb.org/t/p/original/abc.jpg"
+        // A poster card about 260 x 390 pixels: w342 is the smallest that fills it.
+        assertEquals("https://image.tmdb.org/t/p/w342/abc.jpg", TmdbUrls.smaller(original, 260, 390))
+        assertEquals("https://image.tmdb.org/t/p/w342/abc.jpg", TmdbUrls.smaller("https://image.tmdb.org/t/p/w600_and_h900_bestv2/abc.jpg", 260, 390))
+        // A wide backdrop space 1380 x 500: needs 1380 wide, bigger than w1280, so left alone.
+        assertNull(TmdbUrls.smaller(original, 1380, 500))
+        // A wide space 600 x 250 needs a 16:9 picture at least 600 across: w780.
+        assertEquals("http://image.tmdb.org/t/p/w780/x.jpg", TmdbUrls.smaller("http://image.tmdb.org/t/p/w1280/x.jpg", 600, 250))
+        // Already small enough, not TMDB, unknown size, or no size known: unchanged.
+        assertNull(TmdbUrls.smaller("https://image.tmdb.org/t/p/w342/abc.jpg", 260, 390))
+        assertNull(TmdbUrls.smaller("https://image.tmdb.org/t/p/w185/abc.jpg", 260, 390))
+        assertNull(TmdbUrls.smaller("http://provider.example/images/abc.jpg", 260, 390))
+        assertNull(TmdbUrls.smaller("https://image.tmdb.org/t/p/h632/abc.jpg", 260, 390))
+        assertNull(TmdbUrls.smaller(original, 0, 390))
+    }
+
+    @Test
     fun buildsAddressesAndHandlesBothKindsOfKey() {
         assertEquals(
             "https://api.themoviedb.org/3/search/movie?query=Low+Tide&year=2019&language=en-GB&include_adult=false",
