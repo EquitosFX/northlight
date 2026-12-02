@@ -523,6 +523,25 @@ fun AppRoot(
                     SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
                     delay(800)
                     speedTest.found("$name, down the categories: " + SpeedTest.smoothness(watch))
+                    // In Films, the same again with one part of the screen left out at a time, to find
+                    // which part costs the graphics chip the most (each for a couple of seconds).
+                    if (section == Dest.FILMS) {
+                        val compare = mutableListOf("as normal: " + SpeedTest.lateAndChip(watch))
+                        var up = true
+                        for (part in app.tvplayer.ui.components.GpuProbe.Part.entries) {
+                            speedTest.doing("Films: categories ${part.label}")
+                            app.tvplayer.ui.components.GpuProbe.hide = part
+                            delay(600)
+                            SpeedTest.reset(watch)
+                            SpeedTest.press(rootView, if (up) android.view.KeyEvent.KEYCODE_DPAD_UP else android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
+                            up = !up
+                            delay(800)
+                            compare += part.label + ": " + SpeedTest.lateAndChip(watch)
+                            app.tvplayer.ui.components.GpuProbe.hide = null
+                        }
+                        delay(600)
+                        speedTest.found("Films categories compared: " + compare.joinToString("; "))
+                    }
                     speedTest.doing("$name: down the posters")
                     SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
                     delay(1_200)
@@ -570,9 +589,11 @@ fun AppRoot(
                 mode = PlayerMode.NONE
                 speedTest.end()
             } catch (e: kotlinx.coroutines.CancellationException) {
+                app.tvplayer.ui.components.GpuProbe.hide = null
                 speedTest.end("Skyfall was closed")
                 throw e
             } catch (e: Exception) {
+                app.tvplayer.ui.components.GpuProbe.hide = null
                 speedTest.end(e.message ?: "something went wrong")
             }
             settingsStart = app.tvplayer.ui.settings.SettingsSection.UPDATES
@@ -765,7 +786,13 @@ fun AppRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AppTheme.colors.ground)
+            .background(
+                if (app.tvplayer.ui.components.GpuProbe.hide == app.tvplayer.ui.components.GpuProbe.Part.BACKGROUND) {
+                    androidx.compose.ui.graphics.SolidColor(AppTheme.colors.groundMid)
+                } else {
+                    AppTheme.colors.ground
+                },
+            )
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     app.tvplayer.ui.components.KeyTrace.reachedScreen()

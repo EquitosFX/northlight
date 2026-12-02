@@ -7,6 +7,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 /**
  * How long screens take to open, measured on this box: from the screen starting to build until its
@@ -71,6 +73,17 @@ class FrameWatch(private val name: String) {
     internal var chipNs = 0L
     internal var chipKnown = false
 
+    // Every frame, not just slow ones: how long the graphics chip (or, on boxes that don't report it,
+    // the handing over) took on average, to compare the speed test's with-and-without runs.
+    internal var allFrames = 0L
+    internal var allChipNs = 0L
+
+    /** "graphics chip 14 ms a frame" (or "handing over 9 ms a frame" where the chip isn't reported). */
+    fun chipPerFrame(): String? = synchronized(this) {
+        if (allFrames == 0L) return null
+        (if (chipKnown) "graphics chip " else "handing over ") + "${allChipNs / allFrames / 1_000_000} ms a frame"
+    }
+
     /** "slow frames spent 3 ms waiting, 14 ms on Skyfall's work, 6 ms handing over, 11 ms in the graphics chip". */
     fun split(): String? = synchronized(this) {
         if (slow == 0L) return null
@@ -80,7 +93,7 @@ class FrameWatch(private val name: String) {
     }
 
     internal fun clearSplit() = synchronized(this) {
-        slow = 0; waitNs = 0; appNs = 0; handNs = 0; chipNs = 0
+        slow = 0; waitNs = 0; appNs = 0; handNs = 0; chipNs = 0; allFrames = 0; allChipNs = 0
     }
 
     internal fun report() {
@@ -156,8 +169,15 @@ private fun android.content.Context.findWindow(): android.view.Window? {
 private class FrameSplitter(private val watch: FrameWatch, private val budgetNs: Long) : android.view.Window.OnFrameMetricsAvailableListener {
     override fun onFrameMetricsAvailable(window: android.view.Window, metrics: android.view.FrameMetrics, dropped: Int) {
         if (metrics.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME) == 1L) return
-        if (metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION) <= budgetNs) return
         fun m(id: Int) = metrics.getMetric(id)
+        val gpu = if (android.os.Build.VERSION.SDK_INT >= 31) m(android.view.FrameMetrics.GPU_DURATION) else -1L
+        synchronized(watch) {
+            watch.allFrames++
+            watch.allChipNs += if (gpu >= 0) gpu else m(android.view.FrameMetrics.SYNC_DURATION) +
+                m(android.view.FrameMetrics.COMMAND_ISSUE_DURATION) + m(android.view.FrameMetrics.SWAP_BUFFERS_DURATION)
+            if (gpu >= 0) watch.chipKnown = true
+        }
+        if (metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION) <= budgetNs) return
         val app = m(android.view.FrameMetrics.INPUT_HANDLING_DURATION) + m(android.view.FrameMetrics.ANIMATION_DURATION) +
             m(android.view.FrameMetrics.LAYOUT_MEASURE_DURATION) + m(android.view.FrameMetrics.DRAW_DURATION)
         val hand = m(android.view.FrameMetrics.SYNC_DURATION) + m(android.view.FrameMetrics.COMMAND_ISSUE_DURATION) +
@@ -242,4 +262,19 @@ object KeyTrace {
         val each = "each key took ${total / count / 1_000_000} ms to handle (longest ${longest / 1_000_000} ms)"
         return if (moves == 0) each else "$each: ${finding / moves / 1_000_000} ms finding the next item, ${after / moves / 1_000_000} ms once it moved"
     }
+}
+
+/**
+ * For the speed test only: one part of the Films screen left out for a few seconds, to measure how
+ * much of the graphics chip's work each part costs. Null the rest of the time (everything shown).
+ */
+object GpuProbe {
+    enum class Part(val label: String) {
+        BACKDROP("without the backdrop picture"),
+        POSTER_PICTURES("without poster pictures"),
+        BACKGROUND("with a plain background"),
+        GROW("without the highlight growing"),
+    }
+
+    var hide by androidx.compose.runtime.mutableStateOf<Part?>(null)
 }

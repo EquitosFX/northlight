@@ -40,7 +40,7 @@ fun FocusSurface(
 ) {
     val colors = AppTheme.colors
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (focused) focusScale else 1f, label = "focusScale")
+    val scale by animateFloatAsState(targetValue = if (focused && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f, label = "focusScale")
 
     val fill = if (focused) focusedContainer ?: colors.glassStrong else container ?: colors.glass
     val ringWidth = if (focused) 2.dp else 1.dp

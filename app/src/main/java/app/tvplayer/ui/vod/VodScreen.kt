@@ -201,7 +201,7 @@ fun VodScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    val backdrop = highlightInfo?.backdrop?.takeIf { shown != null }
+    val backdrop = highlightInfo?.backdrop?.takeIf { shown != null && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.BACKDROP }
     if (backdrop != null) {
         Box(
             modifier = Modifier
@@ -410,7 +410,7 @@ internal fun PosterCard(
                 }
             }
             val picture = if (ownFailed) fallback else row.logo
-            if (!picture.isNullOrBlank()) {
+            if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
                 AsyncImage(
                     model = picture,
                     contentDescription = null,

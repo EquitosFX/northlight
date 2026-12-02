@@ -108,6 +108,10 @@ class SpeedTest(context: Context) {
             if (watch.frames < 10) "too few frames to judge" else "${watch.late * 100 / watch.frames}% of frames late, worst ${watch.worst} ms" +
                 (watch.split()?.let { "; $it" } ?: "") + (KeyTrace.summary()?.let { "; $it" } ?: "")
 
+        /** "12% late, graphics chip 14 ms a frame": for comparing the same movement with parts left out. */
+        fun lateAndChip(watch: FrameWatch): String =
+            if (watch.frames < 10) "too few frames" else "${watch.late * 100 / watch.frames}% late" + (watch.chipPerFrame()?.let { ", $it" } ?: "")
+
         /** "Box: Chromecast HD, Android 14, 1920 x 1080 at 60 Hz, 2 GB": what the results were measured on. */
         fun box(view: View): String {
             val display = view.display

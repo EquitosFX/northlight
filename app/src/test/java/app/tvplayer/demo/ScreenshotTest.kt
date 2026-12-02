@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.ui.components.GpuProbe
 import app.tvplayer.ui.components.KeyTrace
 import app.tvplayer.ui.SpeedTest
 import app.tvplayer.ui.components.FrameWatch
@@ -833,6 +834,20 @@ class ScreenshotTest {
             rule.activity.window.decorView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
         }
         KeyTrace.active = false
+        // The with-and-without comparison: each part can be left out and put back without trouble.
+        if (GpuProbe.hide != null) problems += "Nothing should be left out of the screen outside the speed test"
+        for (part in GpuProbe.Part.entries) {
+            GpuProbe.hide = part
+            rule.waitForIdle()
+        }
+        GpuProbe.hide = null
+        rule.waitForIdle()
+        watch.allFrames = 4
+        watch.allChipNs = 40_000_000
+        watch.frames = 20
+        watch.late = 5
+        val compared = SpeedTest.lateAndChip(watch)
+        if (compared != "25% late, graphics chip 10 ms a frame") problems += "Comparison line should read plainly: $compared"
         val keys = KeyTrace.summary()
         if (keys == null || !keys.startsWith("each key took ")) problems += "Speed test should time each key: $keys"
         if (keys != null && "finding the next item" !in keys) problems += "Speed test should split a key into finding and after moving: $keys"
