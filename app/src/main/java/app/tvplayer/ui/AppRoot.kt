@@ -526,10 +526,13 @@ fun AppRoot(
                     SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
                     delay(1_200)
                     SpeedTest.reset(watch)
+                    app.tvplayer.ui.components.PictureStats.reset()
                     SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
                     repeat(4) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); delay(250) }
                     delay(600)
                     speedTest.found("$name, down the posters: " + SpeedTest.smoothness(watch))
+                    // Whether the pictures themselves are heavy: how many loaded and how long each took to unpack.
+                    speedTest.found("$name posters: " + app.tvplayer.ui.components.PictureStats.summary())
                 }
 
                 // Three channels watched recently (most likely to be working): how long each takes to show a picture.

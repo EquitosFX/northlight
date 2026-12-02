@@ -40,6 +40,21 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
     override fun newImageLoader(): coil.ImageLoader =
         coil.ImageLoader.Builder(this)
             .respectCacheHeaders(false)
+            // How many pictures load and how long they take to unpack, for the speed test.
+            .eventListener(app.tvplayer.ui.components.PictureStats)
+            // Pictures are unpacked two at a time, at low priority, so they never take the processor
+            // away from moving the screen (before, up to four at once at normal priority).
+            .bitmapFactoryMaxParallelism(2)
+            .decoderDispatcher(
+                kotlinx.coroutines.asCoroutineDispatcher(
+                    java.util.concurrent.Executors.newFixedThreadPool(2) { work ->
+                        Thread({
+                            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                            work.run()
+                        }, "picture-unpack")
+                    },
+                ),
+            )
             // A smaller picture memory on boxes with little memory (the Chromecast), so it isn't squeezed.
             .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(if (app.tvplayer.player.BoxMemory.isSmall(this)) 0.15 else 0.25).build() }
             .diskCache {

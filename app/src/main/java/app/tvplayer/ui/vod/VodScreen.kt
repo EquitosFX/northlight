@@ -404,7 +404,10 @@ internal fun PosterCard(
             val lookup = LocalPosterLookup.current
             var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
             val fallback by produceState<String?>(initialValue = null, ownFailed, row.id) {
-                if (ownFailed) value = runCatching { lookup(row) }.getOrNull()
+                if (ownFailed) {
+                    app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
+                    value = runCatching { lookup(row) }.getOrNull()
+                }
             }
             val picture = if (ownFailed) fallback else row.logo
             if (!picture.isNullOrBlank()) {
