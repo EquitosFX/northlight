@@ -211,8 +211,25 @@ private fun ResultColumn(heading: String, text: String, modifier: Modifier) {
     val colors = AppTheme.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Label(text = heading, style = AppType.label, color = colors.accent)
+        // Each line can take the highlight, so Down walks through the results and the page scrolls
+        // with it (the results are longer than the screen).
         text.lines().forEachIndexed { index, line ->
-            Label(text = line, style = if (index == 0) AppType.label else AppType.caption, color = if (index == 0) colors.textDim else colors.text, maxLines = 6)
+            app.tvplayer.ui.components.FocusSurface(
+                onClick = {},
+                modifier = Modifier.fillMaxWidth(),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
+                container = androidx.compose.ui.graphics.Color.Transparent,
+                outlined = false,
+                focusScale = 1f,
+            ) {
+                Label(
+                    text = line,
+                    style = if (index == 0) AppType.label else AppType.caption,
+                    color = if (index == 0) colors.textDim else colors.text,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

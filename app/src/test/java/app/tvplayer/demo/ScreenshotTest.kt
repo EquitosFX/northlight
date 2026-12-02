@@ -854,6 +854,28 @@ class ScreenshotTest {
         KeyTrace.reset()
     }
 
+    /** The speed test's results run off the bottom of the screen: Down walks through them, scrolling. */
+    @Test fun speedTestResultsScroll() {
+        val lines = listOf("Run Wed 2 Dec 21:18", "Box: Test box, Android 14, 1920 x 1080 at 59 Hz, 1.4 GB") +
+            (1..14).map { "Step $it: 40% of frames late, worst 33 ms" } + "Films categories compared: as normal: 40% late"
+        app.getSharedPreferences("speed_test", android.content.Context.MODE_PRIVATE).edit()
+            .putString("latest", lines.joinToString("\n")).commit()
+        open(Dest.SETTINGS)
+        repeat(10) { if (!focusedText().contains("Updates and diagnostics", ignoreCase = true)) press("down") }
+        expectFocus("Updates and diagnostics", "Down to Updates and diagnostics")
+        press("right")
+        repeat(10) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("down") }
+        expectFocus("Run speed test", "Down to Run speed test")
+        repeat(3) { if (!focusedText().contains("Box: Test box", ignoreCase = true)) press("down") }
+        expectFocus("Box: Test box", "Down from Run speed test goes into the results")
+        repeat(20) { if (!focusedText().contains("Films categories compared", ignoreCase = true)) press("down") }
+        expectFocus("Films categories compared", "Down reaches the last result line")
+        expectShown("Films categories compared", "The last result line scrolls into view")
+        shot("22f-speed-test-results")
+        press("left")
+        expectFocus("Updates and diagnostics", "Left from the results returns to Updates and diagnostics")
+    }
+
     @Test fun copiesShowTags() {
         runBlocking(Dispatchers.IO) {
             val db = app.container.database
