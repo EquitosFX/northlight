@@ -1,5 +1,6 @@
 package app.tvplayer
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import app.tvplayer.data.NewEpisodes
 import app.tvplayer.data.AiringToday
 import app.tvplayer.data.LogoLibrary
@@ -46,14 +47,12 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             // away from moving the screen (before, up to four at once at normal priority).
             .bitmapFactoryMaxParallelism(2)
             .decoderDispatcher(
-                kotlinx.coroutines.asCoroutineDispatcher(
-                    java.util.concurrent.Executors.newFixedThreadPool(2) { work ->
-                        Thread({
-                            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                            work.run()
-                        }, "picture-unpack")
-                    },
-                ),
+                java.util.concurrent.Executors.newFixedThreadPool(2) { work ->
+                    Thread({
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        work.run()
+                    }, "picture-unpack")
+                }.asCoroutineDispatcher(),
             )
             // A smaller picture memory on boxes with little memory (the Chromecast), so it isn't squeezed.
             .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(if (app.tvplayer.player.BoxMemory.isSmall(this)) 0.15 else 0.25).build() }
