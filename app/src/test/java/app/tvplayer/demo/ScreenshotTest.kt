@@ -861,9 +861,12 @@ class ScreenshotTest {
         app.getSharedPreferences("speed_test", android.content.Context.MODE_PRIVATE).edit()
             .putString("latest", lines.joinToString("\n")).commit()
         open(Dest.SETTINGS)
+        press("right")
         repeat(10) { if (!focusedText().contains("Updates and diagnostics", ignoreCase = true)) press("down") }
         expectFocus("Updates and diagnostics", "Down to Updates and diagnostics")
         press("right")
+        // Right lands level with the section name, which may be above or below the button.
+        repeat(20) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("up") }
         repeat(10) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("down") }
         expectFocus("Run speed test", "Down to Run speed test")
         repeat(3) { if (!focusedText().contains("Box: Test box", ignoreCase = true)) press("down") }
