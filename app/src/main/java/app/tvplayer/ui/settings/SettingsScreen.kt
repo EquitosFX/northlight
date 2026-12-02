@@ -212,7 +212,7 @@ private fun ResultColumn(heading: String, text: String, modifier: Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Label(text = heading, style = AppType.label, color = colors.accent)
         text.lines().forEachIndexed { index, line ->
-            Label(text = line, style = if (index == 0) AppType.label else AppType.caption, color = if (index == 0) colors.textDim else colors.text, maxLines = 2)
+            Label(text = line, style = if (index == 0) AppType.label else AppType.caption, color = if (index == 0) colors.textDim else colors.text, maxLines = 6)
         }
     }
 }

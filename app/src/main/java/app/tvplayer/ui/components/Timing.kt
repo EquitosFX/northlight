@@ -182,3 +182,64 @@ private class FrameSplitter(private val watch: FrameWatch, private val budgetNs:
         }
     }
 }
+
+/**
+ * While the speed test presses keys: how long Skyfall takes to handle each one, split into finding
+ * where the highlight goes next and everything that happens once it has moved. (The speed test
+ * presses keys from outside a frame, so this time shows up as "waiting" in the frame split.)
+ */
+object KeyTrace {
+    @Volatile var active = false
+    private var started = 0L
+    private var rootAt = 0L
+    private var focusAt = 0L
+    private var count = 0
+    private var total = 0L
+    private var longest = 0L
+    private var moves = 0
+    private var finding = 0L
+    private var after = 0L
+
+    fun reset() {
+        count = 0; total = 0; longest = 0; moves = 0; finding = 0; after = 0
+    }
+
+    fun begin() {
+        if (!active) return
+        started = System.nanoTime()
+        rootAt = 0
+        focusAt = 0
+    }
+
+    /** The key reached Skyfall's own screen. */
+    fun reachedScreen() {
+        if (active && started != 0L && rootAt == 0L) rootAt = System.nanoTime()
+    }
+
+    /** The highlight landed on something new. */
+    fun focusMoved() {
+        if (active && started != 0L && focusAt == 0L) focusAt = System.nanoTime()
+    }
+
+    fun end() {
+        if (!active || started == 0L) return
+        val now = System.nanoTime()
+        val took = now - started
+        count++
+        total += took
+        if (took > longest) longest = took
+        if (rootAt != 0L && focusAt >= rootAt) {
+            moves++
+            finding += focusAt - rootAt
+            after += now - focusAt
+        }
+        started = 0
+    }
+
+    /** "each key took 18 ms to handle (longest 40 ms): 12 ms finding the next item, 5 ms once it moved". */
+    fun summary(): String? {
+        if (count == 0) return null
+        val each = "each key took ${total / count / 1_000_000} ms to handle (longest ${longest / 1_000_000} ms)"
+        return if (moves == 0) each else "$each: ${finding / moves / 1_000_000} ms finding the next item, ${after / moves / 1_000_000} ms once it moved"
+    }
+}

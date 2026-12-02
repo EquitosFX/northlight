@@ -56,7 +56,10 @@ fun FocusSurface(
                 scaleX = scale
                 scaleY = scale
             }
-            .onFocusChanged { state -> focused = state.isFocused }
+            .onFocusChanged { state ->
+                if (state.isFocused) KeyTrace.focusMoved()
+                focused = state.isFocused
+            }
             .clip(shape)
             .background(fill)
             .border(width = ringWidth, color = ringColor, shape = shape)

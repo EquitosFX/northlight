@@ -768,6 +768,7 @@ fun AppRoot(
             .background(AppTheme.colors.ground)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
+                    app.tvplayer.ui.components.KeyTrace.reachedScreen()
                     screenWatch.poke()
                     // Background work holds off while keys are pressed.
                     app.tvplayer.ui.components.Quiet.lastKeyAt = android.os.SystemClock.uptimeMillis()

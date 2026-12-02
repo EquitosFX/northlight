@@ -1,5 +1,6 @@
 package app.tvplayer.ui
 
+import app.tvplayer.ui.components.KeyTrace
 import android.content.Context
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -35,6 +36,7 @@ class SpeedTest(context: Context) {
     private val lines = mutableListOf<String>()
 
     fun begin() {
+        KeyTrace.active = true
         running = true
         lines.clear()
         lines += "Run " + java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale.UK).format(java.util.Date())
@@ -56,6 +58,7 @@ class SpeedTest(context: Context) {
         previous = latest
         latest = text
         running = false
+        KeyTrace.active = false
         step = ""
     }
 
@@ -63,15 +66,21 @@ class SpeedTest(context: Context) {
         /** Presses a remote key on Skyfall's own screen, held for [holdMillis] (repeats every 50 ms, as a remote sends). */
         suspend fun press(view: View, code: Int, holdMillis: Long = 0) {
             val down = SystemClock.uptimeMillis()
-            view.dispatchKeyEvent(KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0))
+            fun send(event: KeyEvent) {
+                val timed = event.action == KeyEvent.ACTION_DOWN
+                if (timed) KeyTrace.begin()
+                view.dispatchKeyEvent(event)
+                if (timed) KeyTrace.end()
+            }
+            send(KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0))
             var repeat = 1
             while (SystemClock.uptimeMillis() - down < holdMillis) {
                 delay(50)
                 val now = SystemClock.uptimeMillis()
-                view.dispatchKeyEvent(KeyEvent(down, now, KeyEvent.ACTION_DOWN, code, repeat++))
+                send(KeyEvent(down, now, KeyEvent.ACTION_DOWN, code, repeat++))
             }
             val up = SystemClock.uptimeMillis()
-            view.dispatchKeyEvent(KeyEvent(down, up, KeyEvent.ACTION_UP, code, 0))
+            send(KeyEvent(down, up, KeyEvent.ACTION_UP, code, 0))
         }
 
         /** Waits until [name] has been timed since [since] (uptime); its time in ms, or null after [timeoutMillis]. */
@@ -91,12 +100,13 @@ class SpeedTest(context: Context) {
             watch.late = 0
             watch.worst = 0
             watch.clearSplit()
+            KeyTrace.reset()
         }
 
         /** "3% of frames late, worst 48 ms" for what [watch] has counted since [reset]. */
         fun smoothness(watch: FrameWatch): String =
             if (watch.frames < 10) "too few frames to judge" else "${watch.late * 100 / watch.frames}% of frames late, worst ${watch.worst} ms" +
-                (watch.split()?.let { "; $it" } ?: "")
+                (watch.split()?.let { "; $it" } ?: "") + (KeyTrace.summary()?.let { "; $it" } ?: "")
 
         /** "Box: Chromecast HD, Android 14, 1920 x 1080 at 60 Hz, 2 GB": what the results were measured on. */
         fun box(view: View): String {

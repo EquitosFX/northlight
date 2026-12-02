@@ -1078,6 +1078,7 @@ private fun ProgrammeRow(
                     if (state.isFocused == focused) return@onFocusChanged
                     focused = state.isFocused
                     if (state.isFocused) {
+                        app.tvplayer.ui.components.KeyTrace.focusMoved()
                         // Arriving without a time to keep to: what's on now, or the first programme in view.
                         val current = selected()
                         if (!empty && (current == null || !inView(current))) {

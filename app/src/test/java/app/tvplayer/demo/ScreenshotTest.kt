@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.ui.components.KeyTrace
 import app.tvplayer.ui.SpeedTest
 import app.tvplayer.ui.components.FrameWatch
 import app.tvplayer.ui.components.PictureStats
@@ -822,6 +823,20 @@ class ScreenshotTest {
         }
         watch.clearSplit()
         if (watch.split() != null) problems += "A fresh count should have no slow frames"
+        // Pressing Down on Films while the speed test listens: each key's handling is timed and split.
+        KeyTrace.active = true
+        KeyTrace.reset()
+        rule.runOnUiThread {
+            KeyTrace.begin()
+            rule.activity.window.decorView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+            KeyTrace.end()
+            rule.activity.window.decorView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        }
+        KeyTrace.active = false
+        val keys = KeyTrace.summary()
+        if (keys == null || !keys.startsWith("each key took ")) problems += "Speed test should time each key: $keys"
+        if (keys != null && "finding the next item" !in keys) problems += "Speed test should split a key into finding and after moving: $keys"
+        KeyTrace.reset()
     }
 
     @Test fun copiesShowTags() {
