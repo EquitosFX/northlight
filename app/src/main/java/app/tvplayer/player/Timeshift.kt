@@ -90,6 +90,7 @@ class TimeshiftSession(
                     // How long the provider took to answer (address, connection and any hand-over to another server).
                     if (failures == 0 && !ready.isCompleted) {
                         app.tvplayer.ui.components.Timing.record("Channel start: connected", android.os.SystemClock.uptimeMillis() - asked)
+                        CallSteps.of(next)?.let { CallSteps.latest = android.os.SystemClock.uptimeMillis() to it.describe() }
                     }
                     val input = response.body?.byteStream() ?: throw IOException("Empty stream")
                     val buffer = ByteArray(64 * 1024)

@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.player.CallSteps
 import app.tvplayer.ui.components.GpuProbe
 import app.tvplayer.ui.components.KeyTrace
 import app.tvplayer.ui.SpeedTest
@@ -848,6 +849,13 @@ class ScreenshotTest {
         watch.late = 5
         val compared = SpeedTest.lateAndChip(watch)
         if (compared != "25% late, graphics chip 10 ms a frame") problems += "Comparison line should read plainly: $compared"
+        // Where a provider's answer time went, in plain words.
+        val steps = CallSteps.Steps().apply {
+            addressMillis = 120; connectMillis = 300; newConnections = 2; answerMillis = 1500; requests = 2
+        }.describe()
+        if (steps != "address 120 ms, connecting 300 ms (2 new), provider working 1500 ms, handed over once") {
+            problems += "Provider's answer should be split into steps: $steps"
+        }
         val keys = KeyTrace.summary()
         if (keys == null || !keys.startsWith("each key took ")) problems += "Speed test should time each key: $keys"
         if (keys != null && "finding the next item" !in keys) problems += "Speed test should split a key into finding and after moving: $keys"

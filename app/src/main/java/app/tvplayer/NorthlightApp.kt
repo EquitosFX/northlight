@@ -103,6 +103,8 @@ class AppContainer(context: Context) {
             .addNetworkInterceptor(app.tvplayer.player.ConnectAhead.noteHandOvers)
             // Connections left waiting are kept a little longer than usual, ready for the next channel.
             .connectionPool(okhttp3.ConnectionPool(8, 2, TimeUnit.MINUTES))
+            // Where the time goes while a provider answers (for the speed test).
+            .eventListenerFactory(app.tvplayer.player.CallSteps)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()

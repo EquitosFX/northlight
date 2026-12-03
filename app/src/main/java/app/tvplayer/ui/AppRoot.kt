@@ -2,6 +2,7 @@
 
 package app.tvplayer.ui
 
+import app.tvplayer.ui.components.paintedFade
 import androidx.compose.ui.graphics.CompositingStrategy
 import app.tvplayer.data.SubtitleLook
 import androidx.compose.ui.graphics.graphicsLayer
@@ -582,6 +583,8 @@ fun AppRoot(
                         } + (controller.problem?.let { " - ${it.headline}" } ?: "") else null,
                     )
                     speedTest.found("$name started: " + ms(took) + parts.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty())
+                    // And where the provider's answer time went.
+                    app.tvplayer.player.CallSteps.latest?.takeIf { it.first >= since }?.let { speedTest.found("$name, provider's answer: ${it.second}") }
                     delay(3_000)
                 }
                 if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")
@@ -786,11 +789,12 @@ fun AppRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
+            .then(
                 if (app.tvplayer.ui.components.GpuProbe.hide == app.tvplayer.ui.components.GpuProbe.Part.BACKGROUND) {
-                    androidx.compose.ui.graphics.SolidColor(AppTheme.colors.groundMid)
+                    Modifier.background(AppTheme.colors.groundMid)
                 } else {
-                    AppTheme.colors.ground
+                    // The colour fade, painted once and reused (far lighter on the graphics chip).
+                    Modifier.paintedFade(listOf(AppTheme.colors.groundTop, AppTheme.colors.groundMid, AppTheme.colors.groundBottom))
                 },
             )
             .onPreviewKeyEvent { event ->
