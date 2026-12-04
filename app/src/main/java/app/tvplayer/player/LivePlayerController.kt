@@ -147,7 +147,7 @@ class LivePlayerController(
     private var lastHttp: Int? = null
 
     /** Gives up, saying why: [trouble], or what the player last saw go wrong. */
-    private fun fail(trouble: app.tvplayer.core.player.Trouble? = null) {
+    private fun fail(trouble: app.tvplayer.core.player.Trouble? = null, picture: String? = null) {
         val why = trouble ?: lastTrouble
         val item = vod
         problem = app.tvplayer.core.player.Problems.explain(
@@ -155,6 +155,7 @@ class LivePlayerController(
             http = lastHttp.takeIf { why == app.tvplayer.core.player.Trouble.HTTP },
             catchup = item?.catchupPlan != null,
             film = item != null && item.catchupPlan == null,
+            picture = picture,
         )
         status = PlaybackStatus.Failed
     }
@@ -182,6 +183,9 @@ class LivePlayerController(
 
     /** For example "1080p · 50fps · 5.1", once the stream has started. */
     var streamInfo by mutableStateOf<String?>(null)
+
+    /** Whether the sound playing goes to the TV or soundbar undecoded (passthrough). */
+    @Volatile private var soundPassedThrough = false
         private set
 
     /** What's on the current channel now and next, when the TV guide knows. */
@@ -488,6 +492,20 @@ class LivePlayerController(
             }
             exo.playWhenReady = true
             exo.addListener(Listener())
+            // Notes whether the sound goes to the TV or soundbar undecoded (passthrough), for the info line.
+            exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onAudioTrackInitialized(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig,
+                ) {
+                    soundPassedThrough = audioTrackConfig.encoding != C.ENCODING_PCM_16BIT &&
+                        audioTrackConfig.encoding != C.ENCODING_PCM_FLOAT &&
+                        audioTrackConfig.encoding != C.ENCODING_PCM_24BIT &&
+                        audioTrackConfig.encoding != C.ENCODING_PCM_32BIT &&
+                        audioTrackConfig.encoding != C.ENCODING_PCM_8BIT
+                    updateStreamInfo()
+                }
+            })
             exo.setVideoFrameMetadataListener(frameProbe)
         }
 
@@ -818,6 +836,8 @@ class LivePlayerController(
 
     private fun startVod(item: VodItem, from: Long) {
         newStream()
+        pictureJob?.cancel()
+        firstFrameSeen = false
         catchupJob?.cancel()
         pendingCatchup = null
         if (stopped) return
@@ -1318,6 +1338,35 @@ class LivePlayerController(
         }
     }
 
+    /**
+     * A film or episode whose sound plays but whose picture never appears (a black screen): usually
+     * a picture format this box can't decode, such as some 4K Dolby Vision. After eight seconds of
+     * playing it stops and says which format it is, rather than leave the sound going over black.
+     * Titles with no picture at all are left alone.
+     */
+    private fun watchForFilmPicture() {
+        pictureJob?.cancel()
+        pictureJob = scope.launch {
+            var played = 0L
+            while (played < FILM_NO_PICTURE_MILLIS) {
+                delay(500)
+                if (firstFrameSeen || vod == null || stopped) return@launch
+                if (player.isPlaying) played += 500
+            }
+            val video = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            if (video.isEmpty()) return@launch
+            val name = pictureName(video.first().mediaTrackGroup.getFormat(0))
+            app.tvplayer.ui.components.Timing.note("No picture", "${vod?.title}: $name")
+            player.stop()
+            fail(app.tvplayer.core.player.Trouble.NO_PICTURE, picture = name)
+        }
+    }
+
+    private fun pictureName(format: Format): String = app.tvplayer.core.player.PictureName.of(
+        format.sampleMimeType, format.codecs, format.width, format.height,
+        hdr10 = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084,
+    )
+
     private fun watchForStall() {
         stallJob?.cancel()
         // How long a stopped picture waits before Skyfall tries again, then the channel's next copy
@@ -1441,6 +1490,13 @@ class LivePlayerController(
                 audio.channelCount == 1 -> parts.add("Mono")
             }
         }
+        // A picture the box can't show at all: say which format, rather than leave a black screen unexplained.
+        val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
+            parts.add("No picture: ${pictureName(videoGroups.first().mediaTrackGroup.getFormat(0))} isn't supported on this device")
+        }
+        // Surround sound sent to the TV or soundbar to decode itself (passthrough), rather than by this box.
+        if (soundPassedThrough && player.audioFormat != null) parts.add("sent to your TV or soundbar undecoded")
         // Sound the box can't play at all: say so, rather than leave the viewer wondering.
         val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         if (audioGroups.isNotEmpty() && audioGroups.none { it.isSupported }) {
@@ -1479,6 +1535,7 @@ class LivePlayerController(
                     status = PlaybackStatus.Playing
                     updateStreamInfo()
                     if (vod == null && !firstFrameSeen) watchForPicture()
+                    if (vod != null && !firstFrameSeen) watchForFilmPicture()
                     // A catch-up request from a whole minute: move to the exact point if the stream lets us.
                     catchupExact?.let { exact ->
                         catchupExact = null
@@ -1568,6 +1625,9 @@ class LivePlayerController(
         const val PICK = "pick|"
         const val SEEN = "seen|"
         const val NO_PICTURE_MILLIS = 7_000L
+
+        /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
+        const val FILM_NO_PICTURE_MILLIS = 8_000L
         const val CATCHUP_SETTLE_MILLIS = 700L
         const val CATCHUP_GAP_MILLIS = 350L
         const val QUIET_RETRY_WINDOW_MILLIS = 8_000L

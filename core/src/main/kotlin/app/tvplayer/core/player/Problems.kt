@@ -35,7 +35,15 @@ object Problems {
     /** Status codes providers use when an account has too many devices watching at once. */
     private val tooManyCodes = setOf(429, 456, 458, 509)
 
-    fun explain(trouble: Trouble, http: Int? = null, catchup: Boolean = false, film: Boolean = false): Explanation {
+    fun explain(trouble: Trouble, http: Int? = null, catchup: Boolean = false, film: Boolean = false, picture: String? = null): Explanation {
+        // A film or episode whose sound plays but whose picture this box can't decode.
+        if (trouble == Trouble.NO_PICTURE && film && picture != null) {
+            return Explanation(
+                "The sound played, but this box can't show the picture",
+                "It's in $picture, which this box can't decode. Choose another copy if there is one, " +
+                    "or Settings › Player › Backup player can try it with a second player.",
+            )
+        }
         val what = when {
             catchup -> "This programme"
             film -> "This title"
