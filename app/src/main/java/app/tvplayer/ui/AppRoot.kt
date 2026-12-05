@@ -277,9 +277,6 @@ fun AppRoot(
         }
     }
 
-        }
-    }
-
     // Kept here so Films and Series reopen where the viewer left them after watching something.
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
@@ -490,6 +487,8 @@ fun AppRoot(
                 openTitle(series)
                 seriesState.returnTo = Dest.RECENTS
             }
+        }
+    }
 
     val lists = playlistList
     val lastWatched = history.firstOrNull()
