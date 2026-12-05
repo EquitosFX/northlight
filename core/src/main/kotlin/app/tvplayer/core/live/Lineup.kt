@@ -30,6 +30,10 @@ data class LineupChannel(
     val playlistId: Long = 0,
     val guideId: String? = null,
     val catchupDays: Int? = null,
+    /** The keys this channel also has in other playlists, when providers are linked ("2|bbcone"). */
+    val aliases: List<String> = emptyList(),
+    /** How many playlists this channel's copies come from (more than one when providers are linked). */
+    val providers: Int = 1,
 )
 
 /** The live channels across all playlists, in the order the providers list them. */
@@ -48,26 +52,38 @@ class Lineup private constructor(val channels: List<LineupChannel>) {
 
     fun findById(rowId: Long): LineupChannel? = channels.firstOrNull { rowId in it.variantIds }
 
-    fun findByKey(key: String): LineupChannel? = channels.firstOrNull { it.key == key }
+    fun findByKey(key: String): LineupChannel? = channels.firstOrNull { it.key == key } ?: channels.firstOrNull { key in it.aliases }
+
+    /** Every key → the channel's own key (the same, or the linked channel it's now part of). */
+    val canonical: Map<String, String> by lazy {
+        HashMap<String, String>().also { map -> channels.forEach { c -> c.aliases.forEach { map[it] = c.key } } }
+    }
 
     companion object {
         val EMPTY = Lineup(emptyList())
 
-        /** [rows] must already be in display order. Copies are merged only within the same playlist. */
-        fun build(rows: List<LineupRow>): Lineup {
+        /**
+         * [rows] must already be in display order. Copies are merged within a playlist; with [linkProviders],
+         * the same channel from different playlists is merged too (one channel, the copies from every
+         * provider, best quality first), keeping the first playlist's key, number and category.
+         */
+        fun build(rows: List<LineupRow>, linkProviders: Boolean = false): Lineup {
             val merged = LinkedHashMap<String, MutableList<LineupRow>>()
             for (row in rows) {
-                merged.getOrPut("${row.playlistId}|${row.variantKey}") { ArrayList(2) }.add(row)
+                merged.getOrPut(if (linkProviders) row.variantKey else "${row.playlistId}|${row.variantKey}") { ArrayList(2) }.add(row)
             }
             var position = 0
-            val channels = merged.map { (key, members) ->
+            val channels = merged.map { (_, members) ->
                 position++
                 val first = members.first()
+                val key = "${first.playlistId}|${first.variantKey}"
                 val ordered = members.sortedWith(
                     compareBy<LineupRow> { it.isBackup }.thenByDescending { it.quality },
                 )
                 LineupChannel(
                     key = key,
+                    aliases = members.map { "${it.playlistId}|${it.variantKey}" }.distinct().filter { it != key },
+                    providers = members.map { it.playlistId }.distinct().size,
                     name = first.name,
                     logo = members.firstNotNullOfOrNull { it.logo?.takeIf { logo -> logo.isNotBlank() } },
                     group = first.group,

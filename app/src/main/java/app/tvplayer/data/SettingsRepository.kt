@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
     private val guideDetailsKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_details")
     private val matchFrameRateKey = androidx.datastore.preferences.core.booleanPreferencesKey("match_frame_rate")
     private val decodeSurroundKey = androidx.datastore.preferences.core.booleanPreferencesKey("decode_surround")
+    private val linkProvidersKey = androidx.datastore.preferences.core.booleanPreferencesKey("link_providers")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
     private val subtitleLookKey = stringPreferencesKey("subtitle_look")
     private val osKeyKey = stringPreferencesKey("opensubtitles_key")
@@ -105,6 +106,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDecodeSurround(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[decodeSurroundKey] = on }
+    }
+
+    /** The same live channel from different playlists joined into one (on unless turned off). */
+    val linkProviders: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[linkProvidersKey] ?: true }
+
+    suspend fun setLinkProviders(on: Boolean) {
+        context.settingsStore.edit { prefs -> prefs[linkProvidersKey] = on }
     }
 
     suspend fun setMatchFrameRate(on: Boolean) {

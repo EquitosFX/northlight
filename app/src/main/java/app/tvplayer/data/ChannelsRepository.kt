@@ -32,6 +32,23 @@ class ChannelsRepository(
 
     @Volatile private var cached: Pair<LiveStamp, Lineup>? = null
 
+    /**
+     * The same channel from different playlists shown as one, with every provider's copies (Settings ›
+     * Playlists; on unless turned off). If one provider's stream fails, the other's is tried.
+     */
+    @Volatile var linkProviders: Boolean = true
+        private set
+
+    /** Keys of channels joined into another (their other providers' keys) → the joined channel's key. */
+    private val aliasState = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+
+    fun setLinkProviders(on: Boolean) {
+        if (on == linkProviders) return
+        linkProviders = on
+        cached = null
+        if (!on) aliasState.value = emptyMap()
+    }
+
     /** Goes up each time logos are found for channels that had none (the channel list is rebuilt then). */
     @Volatile var logoVersion: Int = 0
         private set
@@ -130,7 +147,9 @@ class ChannelsRepository(
                     catchupDays = it.catchupDays,
                 )
             },
+            linkProviders = linkProviders,
         )
+        aliasState.value = built.canonical
         cached = stamp to built
         built
     }
@@ -411,7 +430,14 @@ class ChannelsRepository(
         val chosen = found.sorted().take(SEARCH_LIMIT).map { index.ids[(it and 0xFFFFFFFFFFL).toInt()] }
         val rows = chosen.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.id }
         chosen.mapNotNull { rows[it] }
-            .distinctBy { if (it.kind == ChannelEntity.KIND_LIVE) "${it.playlistId}|${it.variantKey}" else it.id.toString() }
+            .distinctBy {
+                when {
+                    it.kind != ChannelEntity.KIND_LIVE -> it.id.toString()
+                    // Joined across providers: the same channel once, whichever provider it's from.
+                    linkProviders -> it.variantKey
+                    else -> "${it.playlistId}|${it.variantKey}"
+                }
+            }
             // M3U episodes of one show appear once, as the show.
             .let { showsIn(it) }
             .take(100)
@@ -435,11 +461,16 @@ class ChannelsRepository(
         return anything ?: choices.first()
     }
 
-    val favouriteKeys: Flow<Set<String>> = db.favourites().observeKeys().map { it.toSet() }
+    /** Favourites, by channel key; one saved under another provider's copy counts for the joined channel. */
+    val favouriteKeys: Flow<Set<String>> = kotlinx.coroutines.flow.combine(db.favourites().observeKeys(), aliasState) { keys, alias ->
+        keys.flatMap { listOfNotNull(it, alias[it]) }.toSet()
+    }
 
     suspend fun toggleFavourite(key: String) {
-        if (db.favourites().count(key) > 0) {
-            db.favourites().remove(key)
+        // The channel's key and any other provider's key now joined into it.
+        val keys = listOf(key) + aliasState.value.filterValues { it == key }.keys
+        if (keys.any { db.favourites().count(it) > 0 }) {
+            keys.forEach { db.favourites().remove(it) }
         } else {
             db.favourites().add(FavouriteEntity(key, System.currentTimeMillis()))
         }

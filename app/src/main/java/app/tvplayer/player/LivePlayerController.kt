@@ -1323,7 +1323,17 @@ class LivePlayerController(
         private set
 
     /** One copy of the channel playing, as the Stream list shows it. */
-    data class StreamCopy(val index: Int, val name: String, val seenHeight: Int?, val playing: Boolean, val chosen: Boolean)
+    data class StreamCopy(
+        val index: Int,
+        val name: String,
+        val seenHeight: Int?,
+        val playing: Boolean,
+        val chosen: Boolean,
+        /** "FHD", "4K"…, from the playlist's name for it. */
+        val quality: String? = null,
+        /** Whose copy it is, when the channel's copies come from more than one provider. */
+        val provider: String? = null,
+    )
 
     /** The copies' names, made distinct where a playlist repeats one ("Name", "Name (2)"). */
     private suspend fun copyNames(channel: LineupChannel): List<String> {
@@ -1342,13 +1352,17 @@ class LivePlayerController(
         if (channel.variantIds.size < 2) return emptyList()
         val names = copyNames(channel)
         val chosen = streamChoices.getString(PICK + channel.key, null)
+        val rows = channel.variantIds.map { channels.row(it) }
         return names.mapIndexed { i, name ->
+            val row = rows.getOrNull(i)
             StreamCopy(
                 index = i,
                 name = name,
                 seenHeight = streamChoices.getInt(SEEN + channel.key + "|" + name, 0).takeIf { it > 0 },
                 playing = i == variantIndex && playingRow != null,
                 chosen = name == chosen,
+                quality = row?.quality?.let { q -> app.tvplayer.core.channels.Quality.entries.firstOrNull { it.rank == q }?.label?.takeIf { it.isNotEmpty() } },
+                provider = if (channel.providers > 1) row?.playlistId?.let { app.tvplayer.ui.components.Names.providers[it] } else null,
             )
         }
     }

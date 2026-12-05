@@ -280,10 +280,10 @@ fun VodScreen(
         HighlightHeader(row = shown, info = highlightInfo, addedOn = addedOn)
         // Titles in this list more than once (different languages or qualities) show their tags, worked out
         // away from the screen so a big category doesn't hold up scrolling.
-        val sharedNames by produceState(initialValue = emptySet<String>(), rows) {
+        val sharedNames by produceState(initialValue = emptyMap<String, Set<Long>>(), rows) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 val started = android.os.SystemClock.uptimeMillis()
-                Names.shared(rows.map { it.name }).also {
+                Names.sharedCopies(rows).also {
                     app.tvplayer.ui.components.Timing.note("Copy tags", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
                 }
             }
@@ -304,7 +304,7 @@ fun VodScreen(
             itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
                 PosterCard(
                     row = row,
-                    tags = Names.tagsIfShared(row.name, sharedNames),
+                    tags = Names.copyTags(row, sharedNames),
                     modifier = if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier,
                     onFocus = { highlighted = row },
                     onClick = {

@@ -432,6 +432,11 @@ fun AppRoot(
 
     // Home and Recents are built from the viewer's own playlists, history and favourites.
     val playlistList by container.playlists.playlists.collectAsStateWithLifecycle(initialValue = null)
+    // Playlist names, for telling apart copies of a title from different providers.
+    LaunchedEffect(playlistList) { playlistList?.let { list -> app.tvplayer.ui.components.Names.providers = list.associate { it.id to it.name } } }
+    // The same channel from different providers: joined (the usual) or kept separate (Settings › Playlists).
+    val linkProvidersOn by container.settings.linkProviders.collectAsStateWithLifecycle(initialValue = true)
+    LaunchedEffect(linkProvidersOn) { container.channels.setLinkProviders(linkProvidersOn) }
     val history by container.channels.recentChannels.collectAsStateWithLifecycle(initialValue = emptyList())
     val favouriteKeys by container.channels.favouriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
 
@@ -449,10 +454,10 @@ fun AppRoot(
     }
 
     // Favourites, or the first channels when there are none yet, with what's on each.
-    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList) {
+    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList, linkProvidersOn) {
         val started = android.os.SystemClock.uptimeMillis()
         val lineup = container.channels.lineup()
-        val favourites = favouriteKeys.mapNotNull { lineup.findByKey(it) }
+        val favourites = favouriteKeys.mapNotNull { lineup.findByKey(it) }.distinctBy { it.key }
         val shown = favourites.ifEmpty { lineup.channels.take(30) }
         val now = System.currentTimeMillis()
         suspend fun tileFor(channel: LineupChannel): Tile {

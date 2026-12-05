@@ -727,7 +727,8 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Label(text = "Stream", style = AppType.headline, modifier = Modifier.padding(bottom = 2.dp))
         Label(
-            text = "Your playlist lists this channel more than once. Choose the copy to play first; it's remembered for this channel, and the others are still tried if it stops.",
+            text = (if ((controller.current?.providers ?: 1) > 1) "This channel comes from more than one of your providers. " else "Your playlist lists this channel more than once. ") +
+                "Choose the copy to play first; it's remembered for this channel, and the others are still tried if it stops.",
             style = AppType.caption,
             color = colors.textDim,
             maxLines = 4,
@@ -741,6 +742,9 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
         }
         for (copy in list) {
             val detail = listOfNotNull(
+                // Its quality and whose it is first, so copies are easy to tell apart.
+                copy.quality,
+                copy.provider,
                 when {
                     copy.playing -> listOfNotNull("Playing now", copy.seenHeight?.let { "${it}p" }).joinToString(" · ")
                     copy.seenHeight != null -> "${copy.seenHeight}p when last played"

@@ -236,7 +236,9 @@ fun SearchScreen(
             gridState.scrollToItem(0)
         }
         fun tileFocus(key: String) = if (key == returnKey) Modifier.focusRequester(returnFocus) else Modifier
-        val sharedTitles = remember(titles) { app.tvplayer.ui.components.Names.shared(titles.map { it.name }) }
+        val sharedTitles = remember(titles) { app.tvplayer.ui.components.Names.sharedCopies(titles) }
+        // Channels in the results more than once (from different providers, when kept separate) say whose they are.
+        val sharedChannels = remember(liveChannels) { app.tvplayer.ui.components.Names.sharedCopies(liveChannels) }
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(minSize = 118.dp),
@@ -254,7 +256,7 @@ fun SearchScreen(
                         PosterCard(
                             row = row,
                             // Copies of the same title (languages, qualities) say how they differ.
-                            tags = app.tvplayer.ui.components.Names.tagsIfShared(row.name, sharedTitles),
+                            tags = app.tvplayer.ui.components.Names.copyTags(row, sharedTitles),
                             onClick = {
                                 history.add(text)
                                 opened("t${row.id}")
@@ -281,6 +283,7 @@ fun SearchScreen(
                 items(liveChannels, key = { "c${it.id}" }) { row ->
                     ChannelTile(
                         row = row,
+                        tags = app.tvplayer.ui.components.Names.copyTags(row, sharedChannels),
                         onClick = {
                             history.add(text)
                             opened("c${row.id}")
@@ -423,7 +426,7 @@ private fun PersonTile(person: TmdbPerson, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ChannelTile(row: VodRow, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ChannelTile(row: VodRow, onClick: () -> Unit, modifier: Modifier = Modifier, tags: String? = null) {
     val colors = AppTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FocusSurface(
@@ -437,6 +440,6 @@ private fun ChannelTile(row: VodRow, onClick: () -> Unit, modifier: Modifier = M
             Logo(url = row.logo, modifier = Modifier.align(Alignment.Center).fillMaxSize(0.7f))
         }
         Label(text = row.name, style = AppType.label, maxLines = 2)
-        Label(text = "Live channel", style = AppType.caption, color = colors.textFaint)
+        Label(text = listOfNotNull("Live channel", tags).joinToString(" · "), style = AppType.caption, color = colors.textFaint, maxLines = 2)
     }
 }

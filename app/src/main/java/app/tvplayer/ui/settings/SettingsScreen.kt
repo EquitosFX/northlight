@@ -169,6 +169,7 @@ fun SettingsScreen(
                 when (section) {
                     SettingsSection.PLAYLISTS -> {
                         PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide)
+                        ProvidersPart(settings = settings, playlists = playlists)
                         if (channels != null && check != null) {
                             MaintenancePane(settings, channels, check, playlists, refresh = true, channelCheck = false, speed = false)
                         }

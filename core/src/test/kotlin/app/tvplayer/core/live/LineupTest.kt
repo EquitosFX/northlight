@@ -128,4 +128,32 @@ class LineupTest {
         assertEquals(8000L, Reconnect.delayMillis(10))
         assertEquals(1000L, Reconnect.delayMillis(0))
     }
+
+    @Test
+    fun linksTheSameChannelFromDifferentProviders() {
+        val rows = listOf(
+            row(1, "BBC One", quality = 2, playlist = 1, group = "UK", number = 101),
+            row(2, "ITV", playlist = 1),
+            row(10, "BBC One", quality = 3, playlist = 2, group = "Entertainment"),
+            row(11, "Dave", playlist = 2),
+        )
+        val linked = Lineup.build(rows, linkProviders = true)
+        assertEquals(listOf("BBC One", "ITV", "Dave"), linked.channels.map { it.name })
+        val bbc = linked.channels.first()
+        // The first provider's key, number and category; best quality first across both providers.
+        assertEquals("1|bbcone", bbc.key)
+        assertEquals(101, bbc.number)
+        assertEquals("UK", bbc.group)
+        assertEquals(listOf(10L, 1L), bbc.variantIds)
+        assertEquals(2, bbc.providers)
+        assertEquals(listOf("2|bbcone"), bbc.aliases)
+        // The other provider's key still finds it (favourites, last channel).
+        assertEquals("1|bbcone", linked.findByKey("2|bbcone")?.key)
+        assertEquals(mapOf("2|bbcone" to "1|bbcone"), linked.canonical)
+
+        // Kept separate: each provider's BBC One on its own.
+        val separate = Lineup.build(rows, linkProviders = false)
+        assertEquals(4, separate.channels.size)
+        assertTrue(separate.channels.all { it.providers == 1 && it.aliases.isEmpty() })
+    }
 }
