@@ -953,7 +953,7 @@ class ScreenshotTest {
             val db = app.container.database
             val first = db.playlists().getAllBlocking().first()
             val second = db.playlists().insertBlocking(
-                PlaylistEntity(name = "Second provider", type = PlaylistEntity.TYPE_M3U, address = "http://demo2.invalid/list.m3u"),
+                PlaylistEntity(name = "Second provider", type = PlaylistEntity.TYPE_M3U, address = "http://demo2.invalid/list.m3u", addedAt = System.currentTimeMillis(), refreshedAt = System.currentTimeMillis()),
             )
             db.channels().insertAllBlocking(
                 listOf(
