@@ -61,6 +61,7 @@ enum class SettingsSection(val label: String) {
 }
 
 /** Settings: a list of sections on the left, the chosen section on the right. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsScreen(
     /** The section to open on (Updates, when an update was chosen from the offer on opening). */
