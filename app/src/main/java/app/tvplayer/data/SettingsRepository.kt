@@ -32,6 +32,7 @@ class SettingsRepository(private val context: Context) {
     private val guideLogosKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_logos")
     private val guideDetailsKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_details")
     private val matchFrameRateKey = androidx.datastore.preferences.core.booleanPreferencesKey("match_frame_rate")
+    private val decodeSurroundKey = androidx.datastore.preferences.core.booleanPreferencesKey("decode_surround")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
     private val subtitleLookKey = stringPreferencesKey("subtitle_look")
     private val osKeyKey = stringPreferencesKey("opensubtitles_key")
@@ -98,6 +99,13 @@ class SettingsRepository(private val context: Context) {
 
     /** Whether the TV switches to a refresh rate that suits the video (50 Hz for UK channels). */
     val matchFrameRate: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[matchFrameRateKey] ?: false }
+
+    /** Surround sound (Dolby and the like) decoded by this box rather than sent to the TV or soundbar as it is. */
+    val decodeSurround: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[decodeSurroundKey] ?: false }
+
+    suspend fun setDecodeSurround(on: Boolean) {
+        context.settingsStore.edit { prefs -> prefs[decodeSurroundKey] = on }
+    }
 
     suspend fun setMatchFrameRate(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[matchFrameRateKey] = on }

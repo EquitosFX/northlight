@@ -686,6 +686,11 @@ private fun MatchRefreshRate(fps: Float?, on: Boolean, channelKey: String?) {
     // screen twice. So for the same channel, a different rate must hold for 10 seconds first.
     val switchedFor = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(fps, on, channelKey) {
+        // Turned off while the TV was switched: back to its usual rate straight away.
+        if (!on && window != null && window.attributes.preferredDisplayModeId != 0) {
+            window.attributes = window.attributes.also { it.preferredDisplayModeId = 0 }
+            switchedFor[0] = null
+        }
         if (!on || fps == null || window == null) return@LaunchedEffect
         val display = view.display ?: return@LaunchedEffect
         val current = display.mode

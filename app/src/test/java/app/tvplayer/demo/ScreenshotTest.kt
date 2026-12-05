@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.ui.components.PosterCopies
 import app.tvplayer.player.CallSteps
 import app.tvplayer.ui.components.GpuProbe
 import app.tvplayer.ui.components.KeyTrace
@@ -814,6 +815,7 @@ class ScreenshotTest {
         // The walkthrough swaps in a plain picture loader, so check the one Skyfall itself builds.
         val loader = app.newImageLoader()
         if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
+        if (loader.components.interceptors.none { it === PosterCopies }) problems += "Picture loader should keep small copies of provider pictures"
         loader.shutdown()
     }
 
@@ -1245,6 +1247,15 @@ class ScreenshotTest {
         press("down")
         expectShown("S2 E1", "Highlighting an episode describes it")
         shot("17b-series-episodes")
+        // The highlighted episode can be ticked as watched (and unticked) from the buttons above.
+        expectShown("Mark S2 E1 watched", "The series page offers to mark the highlighted episode as watched")
+        press("up")
+        repeat(8) { if (!focusedText().contains("Mark S2 E1", ignoreCase = true)) press("left") }
+        moveTo("Mark S2 E1", "right", step = "Along the buttons to Mark as watched")
+        press("ok")
+        expectShown("✓ Watched S2 E1", "Marking an episode as watched ticks it")
+        press("ok")
+        expectShown("Mark S2 E1 watched", "Marking it again takes the tick off")
         press("back")
         expectFocus("Cobalt Street", "Back from a series returns to its poster")
 
@@ -1516,6 +1527,7 @@ class ScreenshotTest {
         expectShown("When the picture stops", "Player section has how long a stopped picture waits")
         expectShown("15 seconds", "A stopped picture waits 15 seconds unless changed")
         expectShown("Match frame rate", "Player section has frame-rate matching")
+        expectShown("This box decodes it", "Player section lets the box decode surround sound (for soundbars that pop when paused)")
         expectShown("Buffer", "Player section has the buffer size")
         expectShown("Largest", "Player section offers a bigger buffer")
         shot("22a-settings-player")

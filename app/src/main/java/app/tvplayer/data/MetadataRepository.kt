@@ -20,6 +20,8 @@ import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -227,7 +229,38 @@ class MetadataRepository(
     }
 
     /** Suggestions already worked out this session, by watched title. */
-    private val suggested = HashMap<WatchedTitle, List<VodRow>>()
+    private val suggested = java.util.concurrent.ConcurrentHashMap<WatchedTitle, List<VodRow>>()
+
+    /** The last suggestion rows, kept between runs so Home shows them at once while fresh ones are found. */
+    private val savedSuggestions: java.io.File? = extrasFile?.parentFile?.resolve("home-suggestions.txt")
+
+    /** Where the time went the last time suggestions were worked out (for Settings › Speed). */
+    @Volatile var lastSuggestionSteps: String? = null
+        private set
+
+    /** The suggestion rows from last time (titles still in the playlists), straight away. */
+    suspend fun savedRecommendations(): List<Pair<WatchedTitle, List<VodRow>>> = withContext(Dispatchers.IO) {
+        val file = savedSuggestions?.takeIf { it.exists() } ?: return@withContext emptyList()
+        runCatching {
+            file.readLines().mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size < 3) return@mapNotNull null
+                val ids = parts[2].split(',').mapNotNull { it.toLongOrNull() }
+                val byId = db.channels().vodRows(ids).associateBy { it.id }
+                val rows = ids.mapNotNull { byId[it] }.map { ChannelsRepository.asShow(it) }
+                if (rows.isEmpty()) null else WatchedTitle(parts[1], parts[0] == "S") to rows
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveRecommendations(rails: List<Pair<WatchedTitle, List<VodRow>>>) {
+        val file = savedSuggestions ?: return
+        runCatching {
+            file.writeText(rails.joinToString("\n") { (title, rows) ->
+                (if (title.isSeries) "S" else "F") + "\t" + title.name.replace('\t', ' ').replace('\n', ' ') + "\t" + rows.joinToString(",") { it.id.toString() }
+            })
+        }
+    }
 
     /**
      * Films and series in the viewer's playlists that TMDB recommends for the ones they've watched,
@@ -242,20 +275,29 @@ class MetadataRepository(
                 val k = (if (row.kind == ChannelEntity.KIND_SERIES) "S" else "F") + TitleCleaner.clean(row.name).first.lowercase().filter(Char::isLetterOrDigit)
                 return k in seen
             }
+            val started = android.os.SystemClock.uptimeMillis()
             val index = libraryIndex()
-            val shown = HashSet<Long>()
-            watched.take(titles * 2).mapNotNull { title ->
-                val rows = suggested[title] ?: run {
-                    val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
-                    val id = info?.tmdbId ?: return@mapNotNull null
-                    val type = if (title.isSeries) "tv" else "movie"
-                    val found = try {
-                        index.find(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
-                    } catch (e: Exception) {
-                        return@mapNotNull null
+            val indexed = android.os.SystemClock.uptimeMillis()
+            // Every watched title looked up at once, rather than one after another.
+            val found = kotlinx.coroutines.coroutineScope {
+                watched.take(titles * 2).map { title ->
+                    async {
+                        suggested[title] ?: run {
+                            val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
+                            val id = info?.tmdbId ?: return@async null
+                            val type = if (title.isSeries) "tv" else "movie"
+                            try {
+                                index.find(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
+                            } catch (e: Exception) {
+                                return@async null
+                            }.also { suggested[title] = it }
+                        }
                     }
-                    found.also { suggested[title] = it }
-                }
+                }.awaitAll()
+            }
+            val shown = HashSet<Long>()
+            val rails = watched.take(titles * 2).zip(found).mapNotNull { (title, rows) ->
+                rows ?: return@mapNotNull null
                 // Each suggestion appears once across the lists; M3U episodes collapse to their show.
                 val fresh = rows.map { ChannelsRepository.asShow(it) }
                     .filterNot { watchedAlready(it) }
@@ -263,6 +305,10 @@ class MetadataRepository(
                     .filter { shown.add(it.id) }
                 if (fresh.isEmpty()) null else title to fresh.take(20)
             }.take(titles)
+            val done = android.os.SystemClock.uptimeMillis()
+            lastSuggestionSteps = "library ${indexed - started} ms, TMDB ${done - indexed} ms"
+            saveRecommendations(rails)
+            rails
         }
 
     /**

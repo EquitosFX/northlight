@@ -31,6 +31,33 @@ object ConnectAhead {
     /** The address of the last stream started, warmed again while browsing. */
     @Volatile private var lastUrl: String? = null
 
+    /**
+     * Kept between runs (just the provider's server address and where it hands over to, never the
+     * rest of the stream address), so the first channel after opening Skyfall is warmed too. Measured:
+     * the first channel waited 1–2 s for the provider while later ones waited 0.3–0.6 s.
+     */
+    @Volatile private var saved: android.content.SharedPreferences? = null
+
+    /** Picks up what was kept last time; called once when Skyfall starts. */
+    fun load(context: android.content.Context) {
+        val prefs = context.getSharedPreferences("connect_ahead", android.content.Context.MODE_PRIVATE)
+        saved = prefs
+        if (lastUrl == null) lastUrl = prefs.getString(KEY_SERVER, null)
+        prefs.getString(KEY_HAND_OVERS, null)?.lines()?.forEach { line ->
+            val (from, to) = line.split('\t').takeIf { it.size == 2 } ?: return@forEach
+            handsOver.putIfAbsent(from, to)
+        }
+    }
+
+    private fun keep(url: String) {
+        val prefs = saved ?: return
+        val server = url.toHttpUrlOrNull()?.newBuilder()?.encodedPath("/")?.query(null)?.username("")?.password("")?.build()?.toString() ?: return
+        prefs.edit()
+            .putString(KEY_SERVER, server)
+            .putString(KEY_HAND_OVERS, handsOver.entries.take(20).joinToString("\n") { it.key + "\t" + it.value })
+            .apply()
+    }
+
     /** Looks addresses up once and keeps them for ten minutes (the box would otherwise ask again each time). */
     val dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -57,6 +84,7 @@ object ConnectAhead {
     fun started(url: String, client: OkHttpClient) {
         lastUrl = url
         scope.launch {
+            keep(url)
             kotlinx.coroutines.delay(4_000)
             warm(url, client)
         }
@@ -93,6 +121,8 @@ object ConnectAhead {
     }
 
     private const val ADDRESS_MILLIS = 10 * 60_000L
+    private const val KEY_SERVER = "server"
+    private const val KEY_HAND_OVERS = "hand_overs"
 
     /** A connection left waiting is closed by most servers within a minute or so; it's opened again after this. */
     private const val REWARM_MILLIS = 40_000L

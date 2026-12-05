@@ -352,6 +352,15 @@ internal fun SeriesPane(
                             }
                         }
                         AppButton(text = "Episodes", modifier = toEpisodes) { runCatching { episodeRowFocus.requestFocus() } }
+                        // Ticks the episode in view (the one highlighted below, else the one Play plays) as watched, or untick it.
+                        described?.let { episode ->
+                            val marks = LocalWatched.current
+                            val seen = episode.url in marks
+                            AppButton(
+                                text = if (seen) "✓ Watched S${episode.season} E${episode.number}" else "Mark S${episode.season} E${episode.number} watched",
+                                modifier = toEpisodes,
+                            ) { marks.mark(episode.url, !seen) }
+                        }
                         if (seasons.size > 1 || seasonsOpen) {
                             AppButton(
                                 text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾",

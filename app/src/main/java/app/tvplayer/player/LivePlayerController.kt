@@ -307,7 +307,22 @@ class LivePlayerController(
         boostDb = key?.let { titlePrefs.getInt(BOOST + it, 0) } ?: 0
         applyBoost()
         tracksApplied.clear()
+        // A different film, series or channel starts from the usual track choices: subtitles turned off
+        // (or a downloaded subtitle language) for one title mustn't carry over to the next. Its own
+        // remembered choices are put back as soon as its tracks are known (applyRememberedTracks).
+        if (key != tracksFor) {
+            tracksFor = key
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverrides()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setPreferredTextLanguage(null)
+                .build()
+        }
     }
+
+    /** The title the player's track choices were last set for. */
+    private var tracksFor: String? = null
 
     /** Sound moved against the picture, in milliseconds (positive: later), for lip sync. */
     var audioDelayMs by mutableIntStateOf(0)
@@ -485,6 +500,7 @@ class LivePlayerController(
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
         .also { exo ->
+            scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
             // Follows the setting, whether it's changed here or in Settings › Player.
             scope.launch {
                 settings.audioDelayMs.collect { saved ->

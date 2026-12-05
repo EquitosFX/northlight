@@ -297,6 +297,16 @@ fun AppRoot(
     fun goTo(section: Dest) {
         holdFocus()
         person = null
+        // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
+        // Series should open when chosen from the menu: they open on their own lists again, and Back from
+        // there no longer jumps to that other screen.
+        for (state in listOf(filmsState, seriesState)) {
+            if (state.returnTo != null) {
+                state.returnTo = null
+                state.series = null
+                state.film = null
+            }
+        }
         dest = section
     }
 
@@ -710,7 +720,7 @@ fun AppRoot(
     val watchedTitles by container.watched.recent.collectAsStateWithLifecycle()
     val suggestions by produceState(initialValue = emptyList<HomeRail>(), watchedTitles.take(6), playlistList) {
         val started = android.os.SystemClock.uptimeMillis()
-        value = container.metadata.recommendations(watchedTitles).map { (watchedTitle, rows) ->
+        fun rails(found: List<Pair<app.tvplayer.data.WatchedTitle, List<app.tvplayer.data.db.VodRow>>>) = found.map { (watchedTitle, rows) ->
             HomeRail(
                 "Because you watched ${app.tvplayer.ui.components.Names.title(watchedTitle.name)}",
                 rows.map { row ->
@@ -724,7 +734,15 @@ fun AppRoot(
                 },
             )
         }
-        app.tvplayer.ui.components.Timing.note("Home: suggestions", "${value.size} rows in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        // Last time's rows at once (if Home has none yet), then fresh ones when they're ready.
+        if (value.isEmpty()) value = rails(container.metadata.savedRecommendations())
+        val shownAt = android.os.SystemClock.uptimeMillis()
+        value = rails(container.metadata.recommendations(watchedTitles))
+        app.tvplayer.ui.components.Timing.note(
+            "Home: suggestions",
+            "${value.size} rows; last time's shown in ${shownAt - started} ms, fresh in ${android.os.SystemClock.uptimeMillis() - started} ms" +
+                (container.metadata.lastSuggestionSteps?.let { " ($it)" } ?: ""),
+        )
     }
     // November to Twelfth Night: a row of the Christmas films and series in the playlists.
     val christmasRail by produceState(initialValue = emptyList<Tile>(), playlistList) {
@@ -744,7 +762,13 @@ fun AppRoot(
     }
     // Ticks on films and episodes watched to the end.
     val finishedUrls by container.watched.finishedUrls.collectAsStateWithLifecycle()
-    val watchedMarks = remember(finishedUrls) { WatchedMarks(finishedUrls) { url, on -> container.watched.mark(url, on) } }
+    val watchedMarks = remember(finishedUrls) {
+        WatchedMarks(finishedUrls) { url, on ->
+            container.watched.mark(url, on)
+            // Marked as watched: it leaves Continue watching too.
+            if (on) scope.launch { runCatching { container.channels.clearProgress(url) } }
+        }
+    }
 
     // New episodes of series in My list: checked every few hours, flagged until the series is opened.
     val newEpisodes by container.newEpisodes.flagged.collectAsStateWithLifecycle()
@@ -841,7 +865,9 @@ fun AppRoot(
                     // Background work holds off while keys are pressed.
                     app.tvplayer.ui.components.Quiet.lastKeyAt = android.os.SystemClock.uptimeMillis()
                     // Browsing the guide: the provider's servers made ready for whichever channel is chosen.
-                    if (dest == Dest.GUIDE) app.tvplayer.player.ConnectAhead.soon(container.http)
+                    // Browsing anywhere outside a playing channel: the provider's servers kept warm for the
+                    // next channel (at most every 40 seconds, and only a tiny request).
+                    if (dest == Dest.GUIDE || mode != PlayerMode.FULL) app.tvplayer.player.ConnectAhead.soon(container.http)
                 }
                 // The remote's search or voice key opens Search and starts listening.
                 if ((event.key == Key.Search || event.key == Key.VoiceAssist) && mode != PlayerMode.FULL) {

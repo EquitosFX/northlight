@@ -70,6 +70,7 @@ fun PlayerPane(
     val smoothResizing by settings.smoothResizing.collectAsStateWithLifecycle(initialValue = false)
     val audioDelay by settings.audioDelayMs.collectAsStateWithLifecycle(initialValue = 0)
     val matchFrameRate by settings.matchFrameRate.collectAsStateWithLifecycle(initialValue = false)
+    val decodeSurround by settings.decodeSurround.collectAsStateWithLifecycle(initialValue = false)
     val look by settings.subtitleLook.collectAsStateWithLifecycle(initialValue = SubtitleLook())
     fun setLook(change: SubtitleLook) {
         scope.launch { settings.setSubtitleLook(change) }
@@ -178,6 +179,20 @@ fun PlayerPane(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
                 ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
+            }
+
+            Label(text = "Surround sound", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Dolby and DTS sound is normally sent to your TV or soundbar to decode. Some soundbars pop or crackle " +
+                    "while paused that way; letting this box decode it stops that, but a soundbar on the TV's ARC port then " +
+                    "usually gets stereo rather than surround. Applies from the next thing you play.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 4,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "TV or soundbar decodes it", selected = !decodeSurround) { scope.launch { settings.setDecodeSurround(false) } }
+                ChoiceChip(label = "This box decodes it", selected = decodeSurround) { scope.launch { settings.setDecodeSurround(true) } }
             }
 
             Label(text = "Sound in sync", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))

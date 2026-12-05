@@ -25,6 +25,12 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
         app.tvplayer.ui.components.Quiet.await()
         container.playlists.refreshStaleGuides()
     }
+    // Your provider's servers warmed as Skyfall opens (address looked up, a connection left waiting),
+    // so the first channel starts as quickly as the rest. Tiny, and plays nothing.
+    LaunchedEffect(Unit) {
+        delay(1_500)
+        app.tvplayer.player.ConnectAhead.soon(container.http)
+    }
     // Get Series, Films and Sport ready in the background shortly after opening, and again as soon as
     // a playlist or TV guide has been downloaded again (the channel list is rebuilt then, which takes a
     // second or more on a TV box), so they open straight away rather than loading when first chosen.

@@ -44,7 +44,11 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             // How many pictures load and how long they take to unpack, for the speed test.
             .eventListener(app.tvplayer.ui.components.PictureStats)
             // TMDB pictures are fetched at the size they're shown, not full size.
-            .components { add(app.tvplayer.ui.components.SmallerPictures) }
+            .components {
+                add(app.tvplayer.ui.components.SmallerPictures)
+                // Provider-hosted pictures: a small ready copy kept after the first showing.
+                add(app.tvplayer.ui.components.PosterCopies)
+            }
             // Pictures are unpacked two at a time, at low priority, so they never take the processor
             // away from moving the screen (before, up to four at once at normal priority).
             .bitmapFactoryMaxParallelism(2)
@@ -71,6 +75,8 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         CrashLog.install(this)
         CrashLog.noteExitReason(this)
         container = AppContainer(this)
+        app.tvplayer.player.ConnectAhead.load(this)
+        app.tvplayer.ui.components.PosterCopies.init(cacheDir)
     }
 }
 

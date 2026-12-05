@@ -10,6 +10,12 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 class AudioDelay {
     /** Positive: the sound comes later; negative: earlier. */
     @Volatile var micros: Long = 0
+
+    /**
+     * Surround sound decoded by this box (Settings › Player) rather than passed to the TV or
+     * soundbar as it is. Passed through, some soundbars pop and crackle while paused.
+     */
+    @Volatile var decodeSurround: Boolean = false
 }
 
 /**
@@ -19,6 +25,17 @@ class AudioDelay {
  */
 @UnstableApi
 private class DelayedAudioSink(sink: AudioSink, private val delay: AudioDelay) : ForwardingAudioSink(sink) {
+    // With "this box decodes it" chosen, the TV or soundbar is never sent sound to decode itself, so
+    // the player decodes it first. Applies from the next thing played.
+    override fun getFormatSupport(format: androidx.media3.common.Format): Int =
+        if (delay.decodeSurround && format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) {
+            AudioSink.SINK_FORMAT_UNSUPPORTED
+        } else {
+            super.getFormatSupport(format)
+        }
+
+    override fun supportsFormat(format: androidx.media3.common.Format): Boolean = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
         if (position == AudioSink.CURRENT_POSITION_NOT_SET) return position
