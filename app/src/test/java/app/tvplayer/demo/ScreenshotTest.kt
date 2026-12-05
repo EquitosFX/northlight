@@ -1168,8 +1168,10 @@ class ScreenshotTest {
         press("left", "left")
         expectFocus("Play", "Back to Play")
 
-        // Play the film and open its controls; subtitles offer OpenSubtitles.
+        // Play the film: its banner shows (title, time, and the info line once the stream says what it is).
         press("ok")
+        expectShown("OK for controls", "Playing a film shows its banner")
+        // Open its controls; subtitles offer OpenSubtitles.
         press("ok")
         expectShown("Subtitles", "OK shows the film's controls")
         expectShown("30 s", "The film's controls skip 30 seconds")

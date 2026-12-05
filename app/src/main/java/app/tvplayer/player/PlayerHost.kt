@@ -493,6 +493,8 @@ private fun VodLayer(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Label(text = app.tvplayer.ui.components.Names.withEpisode(item.title), style = AppType.headline)
+                // What's playing: picture size and frame rate, HDR, sound, and any trouble decoding it.
+                controller.streamInfo?.let { info -> Label(text = info, style = AppType.label, color = colors.textDim, maxLines = 3) }
                 val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
                 Box(
                     modifier = Modifier
