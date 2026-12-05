@@ -1,5 +1,10 @@
 package app.tvplayer.ui.settings
 
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.size
+import kotlinx.coroutines.launch
 import app.tvplayer.ui.components.entersAt
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
@@ -136,13 +141,29 @@ fun SettingsScreen(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
-            // Each section scrolls as one page, with its name at the top.
+            // Each section scrolls as one page, with its name at the top. Right from the section names
+            // always lands on the page's first control (not whichever is level with the name), by way of
+            // an invisible spot at the top that passes focus straight on.
+            val pageTop = remember { FocusRequester() }
+            val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+            val pageScope = androidx.compose.runtime.rememberCoroutineScope()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusProperties { enter = { pageTop } }
+                    .focusGroup()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(1.dp)
+                        .focusRequester(pageTop)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) pageScope.launch { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) }
+                        }
+                        .focusable(),
+                )
                 Label(text = section.label, style = AppType.headline, modifier = Modifier.padding(start = 6.dp))
                 when (section) {
                     SettingsSection.PLAYLISTS -> {

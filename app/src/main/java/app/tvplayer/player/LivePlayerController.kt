@@ -592,6 +592,7 @@ class LivePlayerController(
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
         clearTrouble()
+        backupWanted = 0
         leaveVod()
         catchupOffset = 0
         catchupExact = null
@@ -636,6 +637,19 @@ class LivePlayerController(
 
     fun tryBackupPlayer() {
         backupWanted++
+    }
+
+    /** The request was taken up (or what it was for has gone): the next film or channel uses the normal player. */
+    fun backupTaken() {
+        backupWanted = 0
+    }
+
+    /** Back from the backup player to the normal one, at [atMs] into the film or episode. */
+    fun returnFromBackup(atMs: Long) {
+        val item = vod ?: return
+        clearTrouble()
+        status = PlaybackStatus.Loading
+        startVod(item, atMs.coerceAtLeast(0))
     }
 
     /** Whether there's another episode after this one. */

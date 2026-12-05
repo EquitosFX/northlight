@@ -1547,10 +1547,8 @@ class ScreenshotTest {
         expectFocus("Updates and diagnostics", "Down to Updates and diagnostics")
         expectShown("Run speed test", "Updates and diagnostics offers the speed test")
         press("right")
-        // The button sits above the speed test: whichever way it is from where Right landed.
-        repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("up") }
-        repeat(8) { if (!focusedText().contains("Check for updates", ignoreCase = true)) press("down") }
-        expectFocus("Check for updates", "Along to Check for updates")
+        // Right from a section name lands on the page's first control: here, Check for updates.
+        expectFocus("Check for updates", "Right from Updates and diagnostics lands on Check for updates")
         // Left from a button low on the page comes back to this section, not whichever name is level with it.
         repeat(8) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("down") }
         press("left")

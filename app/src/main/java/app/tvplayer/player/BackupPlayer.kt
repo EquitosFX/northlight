@@ -68,6 +68,8 @@ fun BackupPlayerLayer(
     firstProblem: String? = null,
     onZap: ((Int) -> Unit)?,
     onClose: () -> Unit,
+    /** Back to the normal player from this point (films and episodes). */
+    onNormalPlayer: ((Long) -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
@@ -184,6 +186,10 @@ fun BackupPlayerLayer(
                         onZap != null
                     }
                     Key.DirectionDown, Key.ChannelDown -> {
+                        if (onNormalPlayer != null && !stream.live) {
+                            onNormalPlayer(player.time.coerceAtLeast(0))
+                            return@onPreviewKeyEvent true
+                        }
                         onZap?.invoke(-1)
                         onZap != null
                     }
@@ -217,6 +223,7 @@ fun BackupPlayerLayer(
                 val times = if (!stream.live && length > 0) "  ·  ${clockText(position)} / ${clockText(length)}" else ""
                 Label(
                     text = (if (stream.live) "Up/Down change channel" else "Left/Right skip 10 s") +
+                        (if (onNormalPlayer != null && !stream.live) "  ·  Down: back to the normal player" else "") +
                         "  ·  OK ${if (playing) "pauses" else "plays"}  ·  Back to close$times",
                     style = AppType.label,
                     color = colors.textFaint,

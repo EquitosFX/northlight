@@ -122,11 +122,17 @@ fun PlayerHost(
     // Or when asked for from a film's controls, to compare how the two players show it.
     LaunchedEffect(controller.backupWanted) {
         if (controller.backupWanted == 0 || backup != null || mode != PlayerMode.FULL) return@LaunchedEffect
+        // Used once: whatever plays next starts in the normal player again.
+        controller.backupTaken()
         val stream = controller.backupStream() ?: return@LaunchedEffect
         playingKey?.let { triedBackup += it }
         controller.releaseForBackup()
         backup = stream
     }
+    // Something else started playing (another episode, film or channel): the backup player steps aside.
+    var backupFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(backup) { backupFor = if (backup != null) playingKey else null }
+    LaunchedEffect(playingKey) { if (backup != null && backupFor != null && playingKey != backupFor) backup = null }
     Box(
         modifier = modifier
             .background(Color.Black)
@@ -204,6 +210,11 @@ fun PlayerHost(
                 onClose = {
                     backup = null
                     onClose()
+                },
+                // A film or episode can go back to the normal player from where it got to.
+                onNormalPlayer = if (stream.live) null else { atMs: Long ->
+                    backup = null
+                    controller.returnFromBackup(atMs)
                 },
             )
         }
