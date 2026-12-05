@@ -1111,6 +1111,9 @@ class LivePlayerController(
 
     /** Stops playing and forgets the channel. */
     fun close() {
+        // A sleep timer belongs to the watching it was set for: stopping clears it, so it can't switch
+        // off something started later.
+        cancelSleep()
         leaveVod()
         loadJob?.cancel()
         tuneJob?.cancel()

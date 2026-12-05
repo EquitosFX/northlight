@@ -386,7 +386,9 @@ private fun VodLayer(
     val creditsAt = IntroDb.creditsStart(segments, duration)
         ?: duration.takeIf { it > MIN_EPISODE_FOR_UP_NEXT_MILLIS }?.let { it - LATE_UP_NEXT_MILLIS }
     val upNext = !controlsOpen && !upNextDismissed && nextTitle != null && creditsAt != null &&
-        position >= creditsAt && controller.status == PlaybackStatus.Playing
+        position >= creditsAt && controller.status == PlaybackStatus.Playing &&
+        // Paused in the credits: no countdown into the next episode until it plays again.
+        playing
     var upNextSeconds by remember { mutableIntStateOf(UP_NEXT_SECONDS) }
     LaunchedEffect(upNext) {
         if (!upNext) return@LaunchedEffect
