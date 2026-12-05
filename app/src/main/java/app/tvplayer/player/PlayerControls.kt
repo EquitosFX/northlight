@@ -76,12 +76,12 @@ import kotlinx.coroutines.launch
 /** How far the row of buttons reaches past the words above it, at each end. */
 private val ButtonRowOverhang = 36.dp
 
-enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES }
+enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE }
 
 private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE }
 
 /** A button that's just an icon: what it does is said under the buttons while it's highlighted. */
-private enum class ControlHint { STAR, COPIES }
+private enum class ControlHint { STAR, COPIES, PICTURE }
 
 /**
  * The player's controls, shown when OK is pressed while watching: a timeline, then play/pause,
@@ -263,7 +263,15 @@ fun PlayerControls(
                 Spacer(Modifier.width(6.dp))
                 ControlButton(ControlIcon.SUBTITLES, "Subtitles") { panel = Panel.SUBTITLES }
                 ControlButton(ControlIcon.AUDIO, "Audio") { panel = Panel.AUDIO }
-                ControlButton(ControlIcon.COPIES, "Picture") { panel = Panel.PICTURE }
+                // Zoom or stretch: an icon on live TV, where the row is full, with its name said underneath.
+                ControlButton(
+                    ControlIcon.PICTURE,
+                    "Picture",
+                    compact = live,
+                    modifier = Modifier.onFocusChanged {
+                        if (it.hasFocus) hint = ControlHint.PICTURE else if (hint == ControlHint.PICTURE) hint = null
+                    },
+                ) { panel = Panel.PICTURE }
                 if (onChannels != null) ControlButton(ControlIcon.CHANNELS, "Channels") { onChannels() }
                 val channel = controller.current
                 // The channel's copies (an HD and an FHD stream, say): choose which one plays.
@@ -309,6 +317,7 @@ fun PlayerControls(
                 Label(
                     text = when (hint) {
                         ControlHint.STAR -> if (hinted.key in controller.favourites) "★ ${hinted.name} is in Favourites · OK to take it off" else "OK to add ${hinted.name} to Favourites"
+                        ControlHint.PICTURE -> "Picture: ${controller.pictureFit.label} · OK to zoom or stretch"
                         else -> "${hinted.name} comes in ${hinted.variantIds.size} copies · OK to choose which one plays"
                     },
                     style = AppType.caption,
@@ -620,6 +629,18 @@ private fun DrawScope.drawIcon(icon: ControlIcon, tint: Color) {
                 addOval(androidx.compose.ui.geometry.Rect(Offset(w * 0.68f, h * 0.36f), w * 0.3f))
             }
             drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, moon, bite), tint)
+        }
+        ControlIcon.PICTURE -> {
+            // A screen with arrows out to its corners: zoom or stretch.
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.09f)
+            drawRoundRect(tint, Offset(w * 0.06f, h * 0.18f), androidx.compose.ui.geometry.Size(w * 0.88f, h * 0.64f), androidx.compose.ui.geometry.CornerRadius(w * 0.06f), style = stroke)
+            val line = w * 0.08f
+            drawLine(tint, Offset(w * 0.24f, h * 0.36f), Offset(w * 0.38f, h * 0.46f), line)
+            drawLine(tint, Offset(w * 0.24f, h * 0.36f), Offset(w * 0.24f, h * 0.48f), line)
+            drawLine(tint, Offset(w * 0.24f, h * 0.36f), Offset(w * 0.36f, h * 0.36f), line)
+            drawLine(tint, Offset(w * 0.76f, h * 0.64f), Offset(w * 0.62f, h * 0.54f), line)
+            drawLine(tint, Offset(w * 0.76f, h * 0.64f), Offset(w * 0.76f, h * 0.52f), line)
+            drawLine(tint, Offset(w * 0.76f, h * 0.64f), Offset(w * 0.64f, h * 0.64f), line)
         }
         ControlIcon.COPIES -> {
             // Two screens, one behind the other.
