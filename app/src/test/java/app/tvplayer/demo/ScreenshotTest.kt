@@ -413,6 +413,16 @@ class ScreenshotTest {
         val resumeWidth = rule.onAllNodesWithText("Ember Valley", substring = true).fetchSemanticsNodes().firstOrNull()?.size?.width ?: 0
         if (resumeWidth < channelWidth * 1.5) problems += "Carry-on tiles should be bigger than channel tiles ($resumeWidth vs $channelWidth wide)"
         shot("05-recents")
+
+        // An episode in Continue watching opens its series page (where Resume carries on with it),
+        // not just the one episode.
+        repeat(3) { if (!focusedText().contains("Cobalt Street", ignoreCase = true) && !focusedText().contains("Ember Valley", ignoreCase = true)) press("down") }
+        moveTo("Cobalt Street", "right", step = "Along Continue watching to the episode")
+        press("ok")
+        settle()
+        expectShown("Season 1", "An episode from Recents opens its series page")
+        expectShown("Cold Case", "The series page lists the episodes")
+        shot("05a-recents-episode-opens-series")
     }
 
     @Test fun guide() {

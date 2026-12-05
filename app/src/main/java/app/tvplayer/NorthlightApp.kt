@@ -132,6 +132,7 @@ class AppContainer(context: Context) {
     val intros: IntroRepository by lazy { IntroRepository(http, metadata) }
 
     val watched: WatchedTitles by lazy { WatchedTitles(appContext) }
+    val seriesLinks: app.tvplayer.data.SeriesLinks by lazy { app.tvplayer.data.SeriesLinks(appContext) }
 
     val myList: MyListRepository by lazy { MyListRepository(appContext) }
 

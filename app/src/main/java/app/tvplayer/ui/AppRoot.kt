@@ -2,6 +2,7 @@
 
 package app.tvplayer.ui
 
+import app.tvplayer.ui.vod.episodeQueue
 import app.tvplayer.ui.components.paintedFade
 import androidx.compose.ui.graphics.CompositingStrategy
 import app.tvplayer.data.SubtitleLook
@@ -252,10 +253,31 @@ fun AppRoot(
         }
     }
 
+    /** The series an episode belongs to: from the series page it was played from, else by its show's name. */
+    suspend fun seriesOf(item: VodItem): app.tvplayer.data.db.VodRow? {
+        if (item.catchup || !EPISODE_SUFFIX.containsMatchIn(item.title)) return null
+        container.seriesLinks.seriesFor(item.url)?.let { id -> container.channels.vodRow(id) }?.let { return it }
+        return container.channels.findTitle("series", item.title.substringBefore(" · ").trim(), "")
+    }
+
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
         if (!item.catchup) container.watched.record(item.title, item.url)
         controller.playVod(item, episodes)
         mode = PlayerMode.FULL
+        // An episode started on its own (Continue watching, Recents, the Shield's home screen): find
+        // the rest of its series while it plays, so Next episode and Up next carry on into it.
+        if (episodes.size <= 1 && EPISODE_SUFFIX.containsMatchIn(item.title) && !item.catchup) {
+            scope.launch {
+                runCatching {
+                    val series = seriesOf(item) ?: return@runCatching
+                    val all = episodeQueue(series, container.playlists.seriesDetails(series).episodes)
+                    if (all.any { it.url == item.url }) controller.carryOnWith(all)
+                }
+            }
+        }
+    }
+
+        }
     }
 
     // Kept here so Films and Series reopen where the viewer left them after watching something.
@@ -452,6 +474,22 @@ fun AppRoot(
             id != null -> play(id)
         }
     }
+
+    /** Recents: an episode opens its series page (where Resume carries on with it), not just the one episode. */
+    fun openRecent(tile: Tile) {
+        val item = tile.vod
+        if (item == null || !EPISODE_SUFFIX.containsMatchIn(item.title)) {
+            openTile(tile)
+            return
+        }
+        scope.launch {
+            val series = runCatching { seriesOf(item) }.getOrNull()
+            if (series == null) {
+                openTile(tile)
+            } else {
+                openTitle(series)
+                seriesState.returnTo = Dest.RECENTS
+            }
 
     val lists = playlistList
     val lastWatched = history.firstOrNull()
@@ -936,7 +974,7 @@ fun AppRoot(
                         RecentsScreen(
                             channels = recentTiles,
                             resume = continueWatching.map { tile -> tile.vod?.url?.let(wide::get)?.let { tile.copy(logo = it) } ?: tile },
-                            onTile = { tile -> openTile(tile) },
+                            onTile = { tile -> openRecent(tile) },
                         )
                     }
                     Dest.FILMS -> VodScreen(
@@ -960,7 +998,11 @@ fun AppRoot(
                         channels = container.channels,
                         playlists = container.playlists,
                         metadata = container.metadata,
-                        onPlay = { item, episodes -> playVod(item, episodes) },
+                        onPlay = { item, episodes ->
+                            // Noted, so the episode can find its series again from Continue watching or Recents.
+                            seriesState.series?.let { series -> if (episodes.size > 1) container.seriesLinks.note(series.id, episodes.map { it.url }) }
+                            playVod(item, episodes)
+                        },
                         onPerson = { chosen ->
                             holdFocus()
                             person = chosen

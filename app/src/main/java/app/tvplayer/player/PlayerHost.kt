@@ -363,7 +363,9 @@ private fun VodLayer(
     val skip = if (controlsOpen) null else IntroDb.offer(segments, position, duration)
     val nextTitle = controller.nextEpisodeTitle
     var upNextDismissed by remember(item.url) { mutableStateOf(false) }
+    // Without TheIntroDB's credits time, Up next shows for an episode's last half minute.
     val creditsAt = IntroDb.creditsStart(segments, duration)
+        ?: duration.takeIf { it > MIN_EPISODE_FOR_UP_NEXT_MILLIS }?.let { it - LATE_UP_NEXT_MILLIS }
     val upNext = !controlsOpen && !upNextDismissed && nextTitle != null && creditsAt != null &&
         position >= creditsAt && controller.status == PlaybackStatus.Playing
     var upNextSeconds by remember { mutableIntStateOf(UP_NEXT_SECONDS) }
@@ -1005,6 +1007,12 @@ private const val LOADING_DELAY_MILLIS = 600L
 private const val SKIP_MILLIS = 10_000L
 
 private const val UP_NEXT_SECONDS = 10
+
+/** Without credits timings, Up next shows this long before the end of an episode... */
+private const val LATE_UP_NEXT_MILLIS = 30_000L
+
+/** ...of at least this length (short clips don't get it). */
+private const val MIN_EPISODE_FOR_UP_NEXT_MILLIS = 5 * 60_000L
 
 /** "Skip intro · OK": shown while an intro or recap plays; OK jumps past it. */
 @Composable

@@ -16,12 +16,19 @@ object PictureName {
             "video/hevc" -> "HEVC" + if (hdr10) " HDR10" else ""
             "video/av01" -> "AV1"
             "video/x-vnd.on2.vp9" -> "VP9"
-            "video/avc" -> "H.264"
+            // High 10 and above: 10-bit H.264, which most TV boxes can only decode slowly in software.
+            "video/avc" -> "H.264" + if (codecs.orEmpty().lowercase().let { it.startsWith("avc1.6e") || it.startsWith("avc1.7a") || it.startsWith("avc1.f4") }) " 10-bit" else ""
             "video/mpeg2" -> "MPEG-2"
             null -> "an unknown format"
             else -> mime.substringAfter('/')
         }
         return size + kind
+    }
+
+    /** Whether a decoder (by its Android name) works in software rather than the box's video chip. */
+    fun isSoftware(decoderName: String): Boolean {
+        val name = decoderName.lowercase()
+        return name.startsWith("c2.android.") || name.startsWith("omx.google.") || "ffmpeg" in name || "libgav1" in name || "dav1d" in name
     }
 
     private val DV_PROFILE = Regex("^dv[a-z0-9]{2}\\.(\\d{1,2})")

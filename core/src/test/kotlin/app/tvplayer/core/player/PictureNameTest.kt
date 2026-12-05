@@ -11,7 +11,16 @@ class PictureNameTest {
         assertEquals("4K HEVC HDR10", PictureName.of("video/hevc", "hvc1.2.4.L153", 3840, 2160, hdr10 = true))
         assertEquals("HD AV1", PictureName.of("video/av01", null, 1920, 1080, hdr10 = false))
         assertEquals("H.264", PictureName.of("video/avc", null, 720, 576, hdr10 = false))
+        assertEquals("HD H.264 10-bit", PictureName.of("video/avc", "avc1.6E0028", 1920, 1080, hdr10 = false))
         assertEquals("an unknown format", PictureName.of(null, null, 0, 0, hdr10 = false))
+    }
+
+    @Test
+    fun spotsSoftwareDecoders() {
+        assertEquals(true, PictureName.isSoftware("c2.android.avc.decoder"))
+        assertEquals(true, PictureName.isSoftware("OMX.google.h264.decoder"))
+        assertEquals(false, PictureName.isSoftware("OMX.Nvidia.h264.decode"))
+        assertEquals(false, PictureName.isSoftware("c2.amlogic.avc.decoder"))
     }
 
     @Test

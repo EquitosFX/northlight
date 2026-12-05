@@ -96,6 +96,11 @@ class ChannelsRepository(
     }
 
     /** A saved film or series, found again by its address or else its name; series open as their show. */
+    /** A film or series by its row id, if it's still in the playlists. */
+    suspend fun vodRow(id: Long): VodRow? = withContext(Dispatchers.IO) {
+        db.channels().vodRows(listOf(id)).firstOrNull()?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
+    }
+
     suspend fun findTitle(kind: String, name: String, url: String): VodRow? = withContext(Dispatchers.IO) {
         val row = (if (url.isNotEmpty()) db.channels().vodByUrl(url) else null)
             ?: db.channels().vodByName(if (kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, name)

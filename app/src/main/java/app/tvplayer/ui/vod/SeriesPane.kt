@@ -174,17 +174,7 @@ internal fun SeriesPane(
     val described = highlighted ?: nextUp?.episode
 
     // Every episode in order, so playback carries on into the next one, across seasons.
-    val queue = remember(episodes) {
-        episodes.map { episode ->
-            VodItem(
-                url = episode.url,
-                title = "${series.name} · S${episode.season} E${episode.number}",
-                poster = series.logo,
-                userAgent = series.userAgent,
-                referrer = series.referrer,
-            )
-        }
-    }
+    val queue = remember(episodes) { episodeQueue(series, episodes) }
     fun play(episode: Episode, fromStart: Boolean = false) {
         val item = queue.firstOrNull { it.url == episode.url } ?: return
         onPlay(if (fromStart) item.copy(fromStart = true) else item, queue)
@@ -608,3 +598,15 @@ private fun ChevronGlyph(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
+
+/** Every episode of [series] in order, as the player plays them (so it can carry on into the next). */
+fun episodeQueue(series: app.tvplayer.data.db.VodRow, episodes: List<app.tvplayer.data.Episode>): List<VodItem> =
+    episodes.map { episode ->
+        VodItem(
+            url = episode.url,
+            title = "${series.name} · S${episode.season} E${episode.number}",
+            poster = series.logo,
+            userAgent = series.userAgent,
+            referrer = series.referrer,
+        )
+    }

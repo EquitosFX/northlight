@@ -184,6 +184,10 @@ class LivePlayerController(
     /** For example "1080p · 50fps · 5.1", once the stream has started. */
     var streamInfo by mutableStateOf<String?>(null)
 
+    /** The decoder showing the picture, and how many frames it has dropped since this started. */
+    @Volatile private var videoDecoder: String? = null
+    @Volatile private var framesDropped = 0
+
     /** Whether the sound playing goes to the TV or soundbar undecoded (passthrough). */
     @Volatile private var soundPassedThrough = false
         private set
@@ -266,6 +270,7 @@ class LivePlayerController(
     private fun newStream() {
         cues = emptyList()
         frameRate = null
+        framesDropped = 0
         frameProbe.reset()
         applyTitleSound()
     }
@@ -505,6 +510,26 @@ class LivePlayerController(
                         audioTrackConfig.encoding != C.ENCODING_PCM_8BIT
                     updateStreamInfo()
                 }
+
+                // Which decoder shows the picture, and frames it couldn't keep up with: for the info line.
+                override fun onVideoDecoderInitialized(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long,
+                ) {
+                    videoDecoder = decoderName
+                    updateStreamInfo()
+                }
+
+                override fun onDroppedVideoFrames(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    droppedFrames: Int,
+                    elapsedMs: Long,
+                ) {
+                    framesDropped += droppedFrames
+                    updateStreamInfo()
+                }
             })
             exo.setVideoFrameMetadataListener(frameProbe)
         }
@@ -592,6 +617,17 @@ class LivePlayerController(
             } ?: 0L
             startVod(item, resumeAt)
         }
+    }
+
+    /**
+     * The rest of the series, found after an episode started on its own (resumed from Continue
+     * watching or Recents): Next episode and Up next then work as if it had been played from the
+     * series page.
+     */
+    fun carryOnWith(episodes: List<VodItem>) {
+        val playing = vod ?: return
+        if (queue.size > 1 || episodes.none { it.url == playing.url }) return
+        queue = episodes
     }
 
     /** Whether there's another episode after this one. */
@@ -1495,6 +1531,12 @@ class LivePlayerController(
         if (videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) {
             parts.add("No picture: ${pictureName(videoGroups.first().mediaTrackGroup.getFormat(0))} isn't supported on this device")
         }
+        // A picture decoded in software (the box's video chip can't): the usual cause of jerky playback.
+        val video = player.videoFormat
+        if (video != null && videoDecoder?.let(app.tvplayer.core.player.PictureName::isSoftware) == true) {
+            parts.add("${pictureName(video)} decoded in software, which can be jerky on this box")
+        }
+        if (framesDropped >= DROPPED_TO_SHOW) parts.add("$framesDropped frames dropped")
         // Surround sound sent to the TV or soundbar to decode itself (passthrough), rather than by this box.
         if (soundPassedThrough && player.audioFormat != null) parts.add("sent to your TV or soundbar undecoded")
         // Sound the box can't play at all: say so, rather than leave the viewer wondering.
@@ -1628,6 +1670,9 @@ class LivePlayerController(
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
         const val FILM_NO_PICTURE_MILLIS = 8_000L
+
+        /** Dropped frames worth mentioning in the info line (a handful at the start is normal). */
+        const val DROPPED_TO_SHOW = 25
         const val CATCHUP_SETTLE_MILLIS = 700L
         const val CATCHUP_GAP_MILLIS = 350L
         const val QUIET_RETRY_WINDOW_MILLIS = 8_000L
