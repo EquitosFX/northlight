@@ -162,16 +162,20 @@ internal fun SeriesPane(
     }
 
     val seasons = episodes.map { it.season }.distinct().sorted()
-    var season by remember(series.id) { mutableIntStateOf(-1) }
-    LaunchedEffect(nextUp?.episode?.season) { if (season == -1) nextUp?.episode?.season?.let { season = it } }
-    val shownSeason = if (season in seasons) season else seasons.firstOrNull() ?: 1
-    val seasonEpisodes = episodes.filter { it.season == shownSeason }
-    val tmdbEpisodes by produceState(initialValue = emptyMap<Int, TmdbEpisode>(), info?.tmdbId, shownSeason) {
-        value = info?.tmdbId?.let { id -> metadata.season(id, shownSeason).associateBy { it.number } }.orEmpty()
-    }
+    // Every season's episodes, one row under another (Down moves from one season to the next).
+    val bySeason = remember(episodes) { episodes.groupBy { it.season } }
+    // TMDB's episode details, fetched by each season's row as it appears.
+    val tmdbBySeason = remember(series.id) { androidx.compose.runtime.mutableStateMapOf<Int, Map<Int, TmdbEpisode>>() }
     // The episode the description talks about: the one highlighted below, else the one the button plays.
     var highlighted by remember(series.id) { mutableStateOf<Episode?>(null) }
     val described = highlighted ?: nextUp?.episode
+    // The season in view: the highlighted episode's (the picker above says which).
+    val shownSeason = described?.season?.takeIf { it in seasons } ?: seasons.firstOrNull() ?: 1
+    val seasonEpisodes = bySeason[shownSeason].orEmpty()
+    // Where each season's row takes focus: the episode up next if it's in that season, else its first.
+    val seasonFocus = remember(series.id) { HashMap<Int, FocusRequester>() }
+    fun seasonRequester(number: Int) = seasonFocus.getOrPut(number) { FocusRequester() }
+    var pickedSeason by remember(series.id) { mutableStateOf<Int?>(null) }
 
     // Every episode in order, so playback carries on into the next one, across seasons.
     val queue = remember(episodes) { episodeQueue(series, episodes) }
@@ -203,6 +207,12 @@ internal fun SeriesPane(
         withFrameNanos { }
         if (seasonsOpen) {
             runCatching { currentSeasonFocus.requestFocus() }
+        } else if (pickedSeason != null) {
+            // A season chosen from the list: straight to its episodes (the page scrolls to them).
+            val number = pickedSeason
+            pickedSeason = null
+            backToPicker = false
+            if (number != null && runCatching { seasonRequester(number).requestFocus() }.isFailure) runCatching { seasonPicker.requestFocus() }
         } else if (backToPicker) {
             backToPicker = false
             runCatching { seasonPicker.requestFocus() }
@@ -279,7 +289,7 @@ internal fun SeriesPane(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // The episode in view: which one, what it's about, the ratings and details.
-                    val tmdb = described?.let { if (it.season == shownSeason) tmdbEpisodes[it.number] else null }
+                    val tmdb = described?.let { tmdbBySeason[it.season]?.get(it.number) }
                     if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
                     val episodeTitle = tmdb?.name ?: described?.title?.takeIf { it.isNotBlank() && !it.equals(series.name, true) }
                     val text = listOfNotNull(
@@ -315,6 +325,16 @@ internal fun SeriesPane(
                             runCatching { episodeRowFocus.requestFocus() }.isSuccess
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), verticalAlignment = Alignment.Top) {
+                        // The seasons always first, on the left, so it's clear how many there are.
+                        if (seasons.isNotEmpty()) {
+                            AppButton(
+                                text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾" +
+                                    (if (seasons.size > 1) "  (${seasons.size})" else ""),
+                                modifier = toEpisodes.focusRequester(seasonPicker),
+                            ) {
+                                if (seasonsOpen) closeSeasons() else seasonsOpen = true
+                            }
+                        }
                         Column(modifier = Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             AppButton(
                                 text = label,
@@ -361,51 +381,47 @@ internal fun SeriesPane(
                                 modifier = toEpisodes,
                             ) { marks.mark(episode.url, !seen) }
                         }
-                        if (seasons.size > 1 || seasonsOpen) {
-                            AppButton(
-                                text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾",
-                                modifier = toEpisodes.focusRequester(seasonPicker),
-                            ) {
-                                if (seasonsOpen) closeSeasons() else seasonsOpen = true
-                            }
-                        }
                     }
                 }
             }
 
-            // ── The season's episodes, as picture cards ──
-            Label(
-                text = if (seasonEpisodes.isEmpty()) "" else "Season $shownSeason · ${seasonEpisodes.size} episodes",
-                style = AppType.title,
-                modifier = Modifier.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
-            )
-            val rowState = rememberLazyListState()
-            LaunchedEffect(shownSeason, nextUp) {
-                val index = seasonEpisodes.indexOfFirst { it.url == nextUp?.episode?.url }
-                if (index > 0) rowState.scrollToItem(index)
-            }
-            LazyRow(
-                state = rowState,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
-            ) {
-                itemsIndexed(seasonEpisodes, key = { _, episode -> episode.url }) { index, episode ->
-                    val tmdb = tmdbEpisodes[episode.number]
-                    val saved = progress.firstOrNull { it.url == episode.url }
-                    val isNext = episode.url == nextUp?.episode?.url
-                    EpisodeCard(
-                        episode = episode,
-                        tmdb = tmdb,
-                        fallbackImage = info?.backdrop ?: series.logo,
-                        fraction = saved?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f,
-                        onFocus = { highlighted = episode },
-                        onClick = { play(episode) },
-                        modifier = if (isNext || (nextUp?.episode?.season != shownSeason && index == 0)) {
-                            Modifier.focusRequester(episodeRowFocus)
-                        } else {
-                            Modifier
-                        },
-                    )
+            // ── Every season's episodes, as rows of picture cards: Down goes on to the next season ──
+            for (number in seasons) {
+                val rowEpisodes = bySeason[number].orEmpty()
+                LaunchedEffect(info?.tmdbId, number) {
+                    val id = info?.tmdbId ?: return@LaunchedEffect
+                    if (number !in tmdbBySeason) tmdbBySeason[number] = metadata.season(id, number).associateBy { it.number }
+                }
+                val seasonTmdb = tmdbBySeason[number].orEmpty()
+                Label(
+                    text = (if (number == 0) "Specials" else "Season $number") + " · ${rowEpisodes.size} episodes",
+                    style = AppType.title,
+                    modifier = Modifier.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
+                )
+                val rowState = rememberLazyListState()
+                val nextIndex = rowEpisodes.indexOfFirst { it.url == nextUp?.episode?.url }
+                LaunchedEffect(nextIndex) { if (nextIndex > 0) rowState.scrollToItem(nextIndex) }
+                LazyRow(
+                    state = rowState,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
+                ) {
+                    itemsIndexed(rowEpisodes, key = { _, episode -> episode.url }) { index, episode ->
+                        val saved = progress.firstOrNull { it.url == episode.url }
+                        val isNext = episode.url == nextUp?.episode?.url
+                        val entry = if (nextIndex >= 0) index == nextIndex else index == 0
+                        EpisodeCard(
+                            episode = episode,
+                            tmdb = seasonTmdb[episode.number],
+                            fallbackImage = info?.backdrop ?: series.logo,
+                            fraction = saved?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f,
+                            onFocus = { highlighted = episode },
+                            onClick = { play(episode) },
+                            modifier = Modifier
+                                .then(if (isNext || (nextUp == null && number == seasons.first() && index == 0)) Modifier.focusRequester(episodeRowFocus) else Modifier)
+                                .then(if (entry) Modifier.focusRequester(seasonRequester(number)) else Modifier),
+                        )
+                    }
                 }
             }
 
@@ -428,8 +444,8 @@ internal fun SeriesPane(
                 shown = shownSeason,
                 currentFocus = currentSeasonFocus,
                 onPick = { number ->
-                    season = number
-                    highlighted = null
+                    pickedSeason = number
+                    highlighted = bySeason[number]?.firstOrNull()
                     closeSeasons()
                 },
                 modifier = Modifier.align(Alignment.CenterStart),

@@ -1277,40 +1277,38 @@ class ScreenshotTest {
         expectShown("Cast:", "The page names the cast")
         shot("17-series-page")
         // The season picker (at the end of the row of buttons, as on a film's page) opens a list of seasons.
-        moveTo("Season 1", "right", step = "Along the buttons to the season picker")
+        // The episode in view can be ticked as watched (and unticked) from the buttons.
+        expectShown("Mark S1 E1 watched", "The series page offers to mark the episode in view as watched")
+        moveTo("Mark S1 E1", "right", step = "Along the buttons to Mark as watched")
+        press("ok")
+        expectShown("✓ Watched S1 E1", "Marking an episode as watched ticks it")
+        press("ok")
+        expectShown("Mark S1 E1 watched", "Marking it again takes the tick off")
+        // The seasons always sit first, on the left of the buttons, saying how many there are.
+        repeat(8) { if (!focusedText().contains("▾")) press("left") }
+        expectFocus("Season 1 ▾", "The season picker is the left-most button")
+        expectShown("(9)", "The season picker says how many seasons there are")
         press("ok")
         expectShown("Season 2", "The season list shows every season")
         shot("17a-series-seasons")
         moveTo("Season 2", "down", step = "Down the season list")
         press("ok")
-        expectShown("Season 2 · 3 episodes", "Choosing a season shows its episodes")
-        expectFocus("Season 2", "Choosing a season returns to the picker")
-        // All nine seasons can be reached, and the page (with the show's name at the top) stays put.
+        expectShown("SEASON 2 · EPISODE 1", "Choosing a season goes straight to its episodes")
+        expectShown("Season 2 ▾", "The picker says which season is in view")
+        // Every season's episodes are listed in turn: Down goes on to the next season.
+        press("down")
+        expectShown("SEASON 3 · EPISODE", "Down from a season's episodes goes on to the next season")
+        expectShown("Season 3 ▾", "The picker follows the season in view")
+        shot("17b-series-episodes")
+        // Back up to the picker, and on to the last of nine seasons.
+        repeat(12) { if (!focusedText().contains("▾")) press("up") }
+        repeat(8) { if (!focusedText().contains("▾")) press("left") }
+        expectFocus("▾", "Up from the episodes to the season picker")
         press("ok")
         moveTo("Season 9", "down", max = 10, step = "Down the season list to the last season")
         shot("17a2-series-many-seasons")
         press("ok")
-        expectShown("Season 9 · 3 episodes", "The last season can be chosen")
-        val name = rule.onAllNodesWithText("Cobalt Street", substring = true).fetchSemanticsNodes().firstOrNull()
-        if (name == null || name.boundsInRoot.top < 0f || name.boundsInRoot.height < name.size.height - 1f) {
-            problems += "The show's name should still be fully on screen after choosing a season"
-        }
-        press("ok")
-        moveTo("Season 2", "up", max = 10, step = "Back up the season list")
-        press("ok")
-        // Down to the episode cards.
-        press("down")
-        expectShown("S2 E1", "Highlighting an episode describes it")
-        shot("17b-series-episodes")
-        // The highlighted episode can be ticked as watched (and unticked) from the buttons above.
-        expectShown("Mark S2 E1 watched", "The series page offers to mark the highlighted episode as watched")
-        press("up")
-        repeat(8) { if (!focusedText().contains("Mark S2 E1", ignoreCase = true)) press("left") }
-        moveTo("Mark S2 E1", "right", step = "Along the buttons to Mark as watched")
-        press("ok")
-        expectShown("✓ Watched S2 E1", "Marking an episode as watched ticks it")
-        press("ok")
-        expectShown("Mark S2 E1 watched", "Marking it again takes the tick off")
+        expectShown("SEASON 9 · EPISODE 1", "The last season can be chosen")
         press("back")
         expectFocus("Cobalt Street", "Back from a series returns to its poster")
 
