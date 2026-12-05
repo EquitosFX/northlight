@@ -1180,6 +1180,15 @@ class ScreenshotTest {
         expectShown("5 min", "The film's controls skip 5 minutes")
         expectShown("Harbour of Glass", "The film's controls show its title")
         expectShown("Backup player", "A film can be switched to the backup player from its controls")
+        // Picture: zoom or stretch, kept for the film.
+        val startedOn = focusedText()
+        moveTo("Picture", "right", max = 12, step = "Along the film controls to Picture")
+        press("ok")
+        expectShown("Zoom to fill", "Picture offers zoom")
+        expectShown("Stretch to fill", "Picture offers stretch")
+        shot("13b2-film-picture")
+        press("back")
+        repeat(12) { if (focusedText() != startedOn) press("left") }
         shot("13b-film-controls")
         press("right")
         moveTo("Subtitles", "right", step = "Along the film controls to Subtitles")

@@ -179,6 +179,14 @@ fun PlayerHost(
                     subtitleView?.visibility = android.view.View.GONE
                 }
             },
+            // Zoom or stretch, as chosen for what's playing (Picture in the controls); the small picture always shows it whole.
+            update = { view ->
+                view.resizeMode = when (if (mode == PlayerMode.FULL) controller.pictureFit else PictureFit.WHOLE) {
+                    PictureFit.WHOLE -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    PictureFit.ZOOM -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    PictureFit.STRETCH -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+                }
+            },
             onRelease = { view ->
                 (view.tag as? androidx.media3.common.Player.Listener)?.let(controller.player::removeListener)
                 view.player = null

@@ -78,7 +78,7 @@ private val ButtonRowOverhang = 36.dp
 
 enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES }
 
-private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS }
+private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE }
 
 /** A button that's just an icon: what it does is said under the buttons while it's highlighted. */
 private enum class ControlHint { STAR, COPIES }
@@ -263,6 +263,7 @@ fun PlayerControls(
                 Spacer(Modifier.width(6.dp))
                 ControlButton(ControlIcon.SUBTITLES, "Subtitles") { panel = Panel.SUBTITLES }
                 ControlButton(ControlIcon.AUDIO, "Audio") { panel = Panel.AUDIO }
+                ControlButton(ControlIcon.COPIES, "Picture") { panel = Panel.PICTURE }
                 if (onChannels != null) ControlButton(ControlIcon.CHANNELS, "Channels") { onChannels() }
                 val channel = controller.current
                 // The channel's copies (an HD and an FHD stream, say): choose which one plays.
@@ -359,6 +360,7 @@ fun PlayerControls(
                         )
                         AudioSyncRows(controller)
                     }
+                    Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.STREAMS -> StreamPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.FIND -> FindSubtitles(controller = controller, subtitles = subtitles, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.NONE -> Unit
@@ -774,16 +776,44 @@ private fun AudioSyncRows(controller: LivePlayerController) {
         PanelRow(text = "Sound later (+ 50 ms)", selected = false) { controller.changeAudioDelay(+50) }
         if (controller.soundIsOwn) PanelRow(text = "Back to the usual setting", selected = false) { controller.resetAudioDelay() }
 
-        // Louder, for a quiet channel or film.
+        // Louder, for a quiet channel or film (often 5.1 films, whose voices sit quietly in the centre).
         Label(text = "Volume boost", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
         for ((db, name) in listOf(0 to "Off", 4 to "A little louder", 8 to "Louder", 12 to "Loudest")) {
             PanelRow(text = name, selected = controller.boostDb == db) { controller.setBoost(db) }
         }
         Label(
-            text = if (controller.vod != null) "Kept for this film or series, with the audio and subtitles chosen." else "Kept for this channel, with the audio and subtitles chosen.",
+            text = (if (controller.vod != null) "Kept for this film or series only" else "Kept for this channel only") +
+                ": everything else plays at its usual volume. With a boost, this box decodes surround sound itself, so it can be made louder.",
             style = AppType.caption,
             color = colors.textFaint,
-            maxLines = 2,
+            maxLines = 3,
+        )
+    }
+}
+
+/** Zoom or stretch the picture, kept for what's playing. */
+@Composable
+private fun PicturePanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
+    val colors = AppTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Picture", style = AppType.title)
+        PictureFit.entries.forEachIndexed { index, fit ->
+            Column {
+                PanelRow(
+                    text = fit.label,
+                    selected = controller.pictureFit == fit,
+                    modifier = if (index == 0) Modifier.focusRequester(focus) else Modifier,
+                ) {
+                    controller.setPictureFit(fit)
+                    onDone()
+                }
+                Label(text = fit.detail, style = AppType.caption, color = colors.textFaint, modifier = Modifier.padding(start = 14.dp))
+            }
+        }
+        Label(
+            text = if (controller.vod != null) "Kept for this film or series." else "Kept for this channel.",
+            style = AppType.caption,
+            color = colors.textFaint,
         )
     }
 }

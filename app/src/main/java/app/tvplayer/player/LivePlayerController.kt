@@ -63,6 +63,13 @@ sealed interface PlaybackStatus {
 const val FAVOURITES_GROUP = "\u0000favourites"
 
 /** A film or episode to play. */
+/** How the picture fills the screen. */
+enum class PictureFit(val label: String, val detail: String) {
+    WHOLE("Whole picture", "As made, with black bars if its shape differs from the TV's"),
+    ZOOM("Zoom to fill", "Fills the screen; the edges are cut off"),
+    STRETCH("Stretch to fill", "Fills the screen; the picture is stretched to fit"),
+}
+
 data class VodItem(
     val url: String,
     val title: String,
@@ -305,6 +312,8 @@ class LivePlayerController(
         audioDelayMs = delay
         audioDelay.micros = delay * 1_000L
         boostDb = key?.let { titlePrefs.getInt(BOOST + it, 0) } ?: 0
+        audioDelay.decodeForBoost = boostDb > 0
+        pictureFit = key?.let { titlePrefs.getString(FIT + it, null) }?.let { saved -> PictureFit.entries.firstOrNull { it.name == saved } } ?: PictureFit.WHOLE
         applyBoost()
         tracksApplied.clear()
         // A different film, series or channel starts from the usual track choices: subtitles turned off
@@ -365,6 +374,26 @@ class LivePlayerController(
             if (boostDb == 0) titlePrefs.edit().remove(BOOST + key).apply() else titlePrefs.edit().putInt(BOOST + key, boostDb).apply()
         }
         applyBoost()
+        updateStreamInfo()
+        // Surround sound sent to the soundbar undecoded can't be made louder by this box: for a boost,
+        // this box decodes it instead, so the stream picks up from the same point decoded here.
+        val wantDecode = boostDb > 0
+        if (wantDecode != audioDelay.decodeForBoost) {
+            audioDelay.decodeForBoost = wantDecode
+            if (wantDecode && soundPassedThrough) retry()
+        }
+    }
+
+    /** How the picture fills the screen, kept for each film, series and channel (Picture in the controls). */
+    var pictureFit by mutableStateOf(PictureFit.WHOLE)
+        private set
+
+    fun setPictureFit(fit: PictureFit) {
+        pictureFit = fit
+        titleKey()?.let { key ->
+            if (fit == PictureFit.WHOLE) titlePrefs.edit().remove(FIT + key).apply() else titlePrefs.edit().putString(FIT + key, fit.name).apply()
+        }
+        controlsToken++
     }
 
     /** Turns the boost on the player's sound up or off. (Sound sent straight to an amplifier as Dolby or DTS isn't changed.) */
@@ -1578,6 +1607,7 @@ class LivePlayerController(
             parts.add("${pictureName(video)} decoded in software, which can be jerky on this box")
         }
         if (framesDropped >= DROPPED_TO_SHOW) parts.add("$framesDropped frames dropped")
+        if (boostDb > 0) parts.add("Volume boost +$boostDb dB")
         // Surround sound sent to the TV or soundbar to decode itself (passthrough), rather than by this box.
         if (soundPassedThrough && player.audioFormat != null) parts.add("sent to your TV or soundbar undecoded")
         // Sound the box can't play at all: say so, rather than leave the viewer wondering.
@@ -1700,6 +1730,7 @@ class LivePlayerController(
 
         const val DELAY = "delay|"
         const val BOOST = "boost|"
+        const val FIT = "fit|"
         const val AUDIO = "audio|"
         const val SUBS = "subs|"
         const val OFF = "off"

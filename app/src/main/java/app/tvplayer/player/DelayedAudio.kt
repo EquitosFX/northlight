@@ -16,6 +16,9 @@ class AudioDelay {
      * soundbar as it is. Passed through, some soundbars pop and crackle while paused.
      */
     @Volatile var decodeSurround: Boolean = false
+
+    /** Decoded by this box for what's playing because it has a volume boost (a soundbar's own decoding can't be boosted). */
+    @Volatile var decodeForBoost: Boolean = false
 }
 
 /**
@@ -28,7 +31,7 @@ private class DelayedAudioSink(sink: AudioSink, private val delay: AudioDelay) :
     // With "this box decodes it" chosen, the TV or soundbar is never sent sound to decode itself, so
     // the player decodes it first. Applies from the next thing played.
     override fun getFormatSupport(format: androidx.media3.common.Format): Int =
-        if (delay.decodeSurround && format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) {
+        if ((delay.decodeSurround || delay.decodeForBoost) && format.sampleMimeType != androidx.media3.common.MimeTypes.AUDIO_RAW) {
             AudioSink.SINK_FORMAT_UNSUPPORTED
         } else {
             super.getFormatSupport(format)
