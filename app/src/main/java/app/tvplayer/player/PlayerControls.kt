@@ -263,15 +263,8 @@ fun PlayerControls(
                 Spacer(Modifier.width(6.dp))
                 ControlButton(ControlIcon.SUBTITLES, "Subtitles") { panel = Panel.SUBTITLES }
                 ControlButton(ControlIcon.AUDIO, "Audio") { panel = Panel.AUDIO }
-                // Zoom or stretch: an icon on live TV, where the row is full, with its name said underneath.
-                ControlButton(
-                    ControlIcon.PICTURE,
-                    "Picture",
-                    compact = live,
-                    modifier = Modifier.onFocusChanged {
-                        if (it.hasFocus) hint = ControlHint.PICTURE else if (hint == ControlHint.PICTURE) hint = null
-                    },
-                ) { panel = Panel.PICTURE }
+                // Zoom or stretch, for films and episodes. (Live TV's row is full: there it's in Audio, under the sound.)
+                if (!live) ControlButton(ControlIcon.PICTURE, "Picture") { panel = Panel.PICTURE }
                 if (onChannels != null) ControlButton(ControlIcon.CHANNELS, "Channels") { onChannels() }
                 val channel = controller.current
                 // The channel's copies (an HD and an FHD stream, say): choose which one plays.
@@ -368,6 +361,7 @@ fun PlayerControls(
                             onDone = { panel = Panel.NONE },
                         )
                         AudioSyncRows(controller)
+                        if (live) PictureRows(controller)
                     }
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.STREAMS -> StreamPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
@@ -809,6 +803,19 @@ private fun AudioSyncRows(controller: LivePlayerController) {
             color = colors.textFaint,
             maxLines = 3,
         )
+    }
+}
+
+/** The picture choices on live TV, under the sound settings in Audio. */
+@Composable
+private fun PictureRows(controller: LivePlayerController) {
+    val colors = AppTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Picture", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
+        PictureFit.entries.forEach { fit ->
+            PanelRow(text = fit.label, selected = controller.pictureFit == fit) { controller.choosePictureFit(fit) }
+        }
+        Label(text = "Zoom or stretch, kept for this channel.", style = AppType.caption, color = colors.textFaint)
     }
 }
 
