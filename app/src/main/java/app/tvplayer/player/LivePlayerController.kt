@@ -388,7 +388,7 @@ class LivePlayerController(
     var pictureFit by mutableStateOf(PictureFit.WHOLE)
         private set
 
-    fun setPictureFit(fit: PictureFit) {
+    fun choosePictureFit(fit: PictureFit) {
         pictureFit = fit
         titleKey()?.let { key ->
             if (fit == PictureFit.WHOLE) titlePrefs.edit().remove(FIT + key).apply() else titlePrefs.edit().putString(FIT + key, fit.name).apply()

@@ -804,7 +804,7 @@ private fun PicturePanel(controller: LivePlayerController, focus: FocusRequester
                     selected = controller.pictureFit == fit,
                     modifier = if (index == 0) Modifier.focusRequester(focus) else Modifier,
                 ) {
-                    controller.setPictureFit(fit)
+                    controller.choosePictureFit(fit)
                     onDone()
                 }
                 Label(text = fit.detail, style = AppType.caption, color = colors.textFaint, modifier = Modifier.padding(start = 14.dp))
