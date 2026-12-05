@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.ui.components.PosterCopies
 import app.tvplayer.player.CallSteps
 import app.tvplayer.ui.components.GpuProbe
@@ -944,6 +945,51 @@ class ScreenshotTest {
         app.container.channels.findMissingLogos()
         val logo = app.container.channels.lineup().channels.firstOrNull { it.name.contains("Kestrel News") }?.logo
         if (logo != "https://demo.invalid/kestrel-news.png") problems += "A channel without a logo should get one from the channel library, but had $logo"
+    }
+
+    /** A second provider: its copy of a film says whose it is, and the same channel joins up with the first's. */
+    @Test fun secondProvider() {
+        runBlocking<Unit>(Dispatchers.IO) {
+            val db = app.container.database
+            val first = db.playlists().getAllBlocking().first()
+            val second = db.playlists().insertBlocking(
+                PlaylistEntity(name = "Second provider", type = PlaylistEntity.TYPE_M3U, address = "http://demo2.invalid/list.m3u"),
+            )
+            db.channels().insertAllBlocking(
+                listOf(
+                    ChannelEntity(
+                        playlistId = second, kind = ChannelEntity.KIND_LIVE, name = "Meridian One FHD", baseName = "Meridian One",
+                        variantKey = "meridian one", quality = 3, url = "http://demo2.invalid/live/1.ts",
+                        remoteId = null, logo = null, groupName = "Entertainment", number = null, guideId = null, epgId = null, position = 1,
+                    ),
+                    ChannelEntity(
+                        playlistId = second, kind = ChannelEntity.KIND_MOVIE, name = "Copper Sky", baseName = "Copper Sky",
+                        variantKey = "copper sky", url = "http://demo2.invalid/movie/1.mkv",
+                        remoteId = null, logo = null, groupName = "Thriller", number = null, guideId = null, epgId = null, position = 2,
+                    ),
+                ),
+            )
+            db.playlists().updateBlocking(first.copy(refreshedAt = System.currentTimeMillis()))
+            val meridian = app.container.channels.lineup().channels.filter { it.name == "Meridian One" }
+            if (meridian.size != 1 || meridian.first().providers != 2 || meridian.first().variantIds.size < 2) {
+                problems += "The same channel from two providers should be one channel with both copies, but was $meridian"
+            }
+        }
+        open(Dest.SEARCH)
+        press("right")
+        press("ok")
+        type("copper")
+        settle()
+        expectShown("Second provider", "A copy from another provider says whose it is")
+        shot("23-second-provider-search")
+        // Kept separate when asked.
+        runBlocking<Unit>(Dispatchers.IO) {
+            app.container.settings.setLinkProviders(false)
+            app.container.channels.setLinkProviders(false)
+            val meridian = app.container.channels.lineup().channels.filter { it.name == "Meridian One" }
+            if (meridian.size != 2) problems += "Kept separate, each provider's Meridian One should be listed, but found ${meridian.size}"
+            app.container.settings.setLinkProviders(true)
+        }
     }
 
     @Test fun reminderPopup() {
