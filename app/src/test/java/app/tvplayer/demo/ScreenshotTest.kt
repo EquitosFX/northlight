@@ -1177,6 +1177,7 @@ class ScreenshotTest {
         expectShown("30 s", "The film's controls skip 30 seconds")
         expectShown("5 min", "The film's controls skip 5 minutes")
         expectShown("Harbour of Glass", "The film's controls show its title")
+        expectShown("Backup player", "A film can be switched to the backup player from its controls")
         shot("13b-film-controls")
         press("right")
         moveTo("Subtitles", "right", step = "Along the film controls to Subtitles")

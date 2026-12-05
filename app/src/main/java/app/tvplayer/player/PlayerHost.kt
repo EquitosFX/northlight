@@ -119,6 +119,14 @@ fun PlayerHost(
         controller.releaseForBackup()
         backup = stream
     }
+    // Or when asked for from a film's controls, to compare how the two players show it.
+    LaunchedEffect(controller.backupWanted) {
+        if (controller.backupWanted == 0 || backup != null || mode != PlayerMode.FULL) return@LaunchedEffect
+        val stream = controller.backupStream() ?: return@LaunchedEffect
+        playingKey?.let { triedBackup += it }
+        controller.releaseForBackup()
+        backup = stream
+    }
     Box(
         modifier = modifier
             .background(Color.Black)
@@ -384,11 +392,38 @@ private fun VodLayer(
         delay(BANNER_MILLIS)
         visible = false
     }
+    // How smoothly the picture is actually shown: frames shown each second, against the TV's
+    // refresh rate, and frames the box dropped or skipped (for the banner's picture line).
+    var pictureLine by remember(item.url) { mutableStateOf<String?>(null) }
+    val view = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(Unit) {
+        var lastRendered = -1
+        var lastAt = 0L
         while (true) {
             position = controller.mediaPosition()
             duration = controller.mediaDuration()
             playing = controller.player.isPlaying
+            val counters = controller.player.videoDecoderCounters
+            val now = android.os.SystemClock.uptimeMillis()
+            if (counters != null && playing) {
+                counters.ensureUpdated()
+                val rendered = counters.renderedOutputBufferCount
+                if (lastRendered in 0..rendered && now - lastAt >= 2_000) {
+                    val shown = (rendered - lastRendered) * 1000f / (now - lastAt)
+                    val hz = view.display?.refreshRate
+                    pictureLine = listOfNotNull(
+                        "Showing ${"%.1f".format(java.util.Locale.UK, shown)} frames a second",
+                        hz?.let { "TV at ${"%.2f".format(java.util.Locale.UK, it).removeSuffix("0").removeSuffix("0").removeSuffix(".")} Hz" },
+                        "${counters.droppedBufferCount} dropped, ${counters.skippedOutputBufferCount} skipped",
+                    ).joinToString(" · ")
+                }
+                if (lastRendered < 0 || now - lastAt >= 2_000 || rendered < lastRendered) {
+                    lastRendered = rendered
+                    lastAt = now
+                }
+            } else {
+                lastRendered = -1
+            }
             delay(500)
         }
     }
@@ -495,6 +530,7 @@ private fun VodLayer(
                 Label(text = app.tvplayer.ui.components.Names.withEpisode(item.title), style = AppType.headline)
                 // What's playing: picture size and frame rate, HDR, sound, and any trouble decoding it.
                 controller.streamInfo?.let { info -> Label(text = info, style = AppType.label, color = colors.textDim, maxLines = 3) }
+                pictureLine?.let { line -> Label(text = line, style = AppType.label, color = colors.textDim, maxLines = 1) }
                 val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
                 Box(
                     modifier = Modifier

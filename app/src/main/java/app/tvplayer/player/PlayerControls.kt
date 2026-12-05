@@ -294,6 +294,13 @@ fun PlayerControls(
                     controller.cycleSleep()
                 }
                 if (!live && controller.hasNextEpisode) ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
+                // Plays it in the second player instead, from the same point: to compare, or when this one struggles.
+                if (!live && controller.vod?.catchup != true) {
+                    ControlButton(ControlIcon.COPIES, "Backup player") {
+                        controller.tryBackupPlayer()
+                        onHide()
+                    }
+                }
             }
             val hinted = controller.current
             if (live && hint != null && hinted != null) {

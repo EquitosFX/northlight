@@ -630,6 +630,14 @@ class LivePlayerController(
         queue = episodes
     }
 
+    /** Asks for the backup player to take over what's playing (a button in a film's controls). */
+    var backupWanted by mutableStateOf(0)
+        private set
+
+    fun tryBackupPlayer() {
+        backupWanted++
+    }
+
     /** Whether there's another episode after this one. */
     val hasNextEpisode: Boolean
         get() = queue.indexOfFirst { it.url == vod?.url }.let { it >= 0 && it + 1 < queue.size }
