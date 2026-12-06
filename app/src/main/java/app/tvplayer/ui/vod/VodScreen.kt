@@ -485,6 +485,7 @@ internal const val TRENDING = "\u0001trending"
  */
 internal fun versionTags(row: VodRow, versions: Int): String? =
     listOfNotNull(
-        app.tvplayer.core.vod.VodVersions.label(row.name).takeIf { it.isNotEmpty() },
+        // From the names already read for the screen (reading one is slow work for every poster as it scrolls).
+        Names.shown(row.name).tagLine.takeIf { it.isNotEmpty() },
         "$versions versions".takeIf { versions > 1 },
     ).joinToString(" · ").ifEmpty { null }

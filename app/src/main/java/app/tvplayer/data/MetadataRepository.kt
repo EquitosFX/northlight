@@ -20,6 +20,7 @@ import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import okhttp3.OkHttpClient
@@ -514,12 +515,19 @@ class MetadataRepository(
         found.values.toList().also { christmasFound = stamp to it }
     }
 
-    private suspend fun libraryIndex(): LibraryIndex<VodRow> {
+    /** One build of the library index at a time: Home's rows, Trending and "Films like" all ask for it at once. */
+    private val indexLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun libraryIndex(): LibraryIndex<VodRow> = indexLock.withLock {
         val count = db.channels().vodCount()
-        index?.let { if (it.size == count) return it }
+        index?.let { if (it.size == count) return@withLock it }
+        val started = android.os.SystemClock.uptimeMillis()
         val rows = db.channels().allVod()
         // M3U episodes ("Harbour Lights S01E03") are indexed under their show's name.
-        return LibraryIndex(rows, { ChannelsRepository.asShow(it).name }, { it.kind == ChannelEntity.KIND_SERIES }).also { index = it }
+        LibraryIndex(rows, { ChannelsRepository.asShow(it).name }, { it.kind == ChannelEntity.KIND_SERIES }).also {
+            index = it
+            app.tvplayer.ui.components.Timing.note("Library index", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        }
     }
 
     /** Returns null when [key] works, otherwise a reason it doesn't. */

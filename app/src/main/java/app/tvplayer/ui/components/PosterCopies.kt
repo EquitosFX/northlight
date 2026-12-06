@@ -49,7 +49,9 @@ object PosterCopies : Interceptor {
         val result = chain.proceed(request)
         if (result is SuccessResult && result.dataSource != DataSource.MEMORY_CACHE) {
             val bitmap = (result.drawable as? BitmapDrawable)?.bitmap
-            if (bitmap != null && !bitmap.hasAlpha()) scope.launch { save(bitmap, copy, dir) }
+            // Copying a picture off the graphics chip makes it wait, so it's only done while nothing is moving;
+            // a picture skipped now is copied another time it's shown.
+            if (bitmap != null && !bitmap.hasAlpha() && !Quiet.busy()) scope.launch { save(bitmap, copy, dir) }
         }
         return result
     }

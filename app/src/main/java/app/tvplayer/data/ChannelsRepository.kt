@@ -330,6 +330,7 @@ class ChannelsRepository(
      * best version (English, best quality); the others are kept for its page ([versionsOf]).
      */
     fun gatherVersions(rows: List<VodRow>): List<VodRow> {
+        val started = android.os.SystemClock.uptimeMillis()
         // Films with films and series with series; live channels are left as they are.
         val shown = HashSet<Long>()
         for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
@@ -338,7 +339,9 @@ class ChannelsRepository(
                 shown += best.id
             }
         }
-        return rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }
+        return rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }.also {
+            app.tvplayer.ui.components.Timing.note("Versions gathered", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        }
     }
 
     /** The versions known for [row] from a list it was shown in (empty when it has no others). */

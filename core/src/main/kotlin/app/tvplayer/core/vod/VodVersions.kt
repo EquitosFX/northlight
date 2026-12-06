@@ -14,15 +14,19 @@ object VodVersions {
         "VOSTFR", "LAT", "LATINO", "CAST", "DUBBED", "MULTI-SUB", "EX-YU", "YU", "KU", "SO",
     )
 
-    /** What makes copies the same title: its tidy name, and its year when given. */
-    fun key(raw: String): String {
-        val name = DisplayName.of(raw)
-        return name.title.lowercase().filter(Char::isLetterOrDigit)
+    /** Each name read once (reading one takes several pattern matches, and lists hold thousands). */
+    private val parsed = object : LinkedHashMap<String, ShownName>(4096, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ShownName>?) = size > 20_000
     }
+
+    private fun shown(raw: String): ShownName = synchronized(parsed) { parsed.getOrPut(raw) { DisplayName.of(raw) } }
+
+    /** What makes copies the same title: its tidy name. */
+    fun key(raw: String): String = shown(raw).title.lowercase().filter(Char::isLetterOrDigit)
 
     /** 4 for 4K, 3 for FHD (1080p), 2 for HD (720p) or unmarked, 1 for SD. */
     fun quality(raw: String): Int {
-        val tags = DisplayName.of(raw).tags
+        val tags = shown(raw).tags
         return when {
             "4K" in tags -> 4
             "FHD" in tags -> 3
@@ -33,7 +37,7 @@ object VodVersions {
 
     /** 2 for marked English, 1 for no language marked, 0 for another language. */
     fun english(raw: String): Int {
-        val tags = DisplayName.of(raw).tags.map { it.uppercase() }
+        val tags = shown(raw).tags.map { it.uppercase() }
         return when {
             tags.any { it in ENGLISH } -> 2
             tags.any { it in LANGUAGES } -> 0
@@ -63,8 +67,8 @@ object VodVersions {
         val groups = LinkedHashMap<String, MutableList<T>>()
         val yearsByTitle = HashMap<String, MutableSet<Int>>()
         for (item in items) {
-            val shown = DisplayName.of(name(item))
-            shown.year?.let { yearsByTitle.getOrPut(key(name(item))) { HashSet() } += it }
+            val year = shown(name(item)).year
+            year?.let { yearsByTitle.getOrPut(key(name(item))) { HashSet() } += it }
         }
         for (item in items) {
             val raw = name(item)
@@ -73,7 +77,7 @@ object VodVersions {
                 groups.getOrPut("\u0000" + groups.size) { ArrayList(1) } += item
                 continue
             }
-            val year = DisplayName.of(raw).year ?: yearsByTitle[title]?.singleOrNull()
+            val year = shown(raw).year ?: yearsByTitle[title]?.singleOrNull()
             groups.getOrPut("$title|${year ?: ""}") { ArrayList(2) } += item
         }
         return groups.values.map { copies ->
@@ -83,5 +87,5 @@ object VodVersions {
     }
 
     /** "4K · EN", or "" when nothing is marked. */
-    fun label(raw: String): String = DisplayName.of(raw).tagLine
+    fun label(raw: String): String = shown(raw).tagLine
 }
