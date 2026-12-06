@@ -927,8 +927,8 @@ class ScreenshotTest {
             problems += "Film names should be shown tidy, without the provider's \"EN - \" in front"
         }
         // Its copies are one result: the best version (4K), saying so and how many versions there are.
-        val tiles = rule.onAllNodesWithText("Copper Sky").fetchSemanticsNodes().size
-        if (tiles != 1) problems += "The film's copies should be one result, but it showed $tiles times"
+        val results = runBlocking(Dispatchers.IO) { app.container.channels.search("copper").count { it.name.contains("Copper Sky") } }
+        if (results != 1) problems += "The film's copies should be one result, but there were $results"
         expectShown("4K · HDR · 3 versions", "The result says its best version's quality and how many versions there are")
         shot("18c-search-copies")
         // Its versions, best first: the 4K one (no language marked counts as English), then the English HD one.
@@ -992,7 +992,8 @@ class ScreenshotTest {
         press("ok")
         type("copper")
         settle()
-        expectShown("Second provider", "A copy from another provider says whose it is")
+        // Its copies from both providers are one result, saying how many versions there are (whose each is shows in Versions).
+        expectShown("2 versions", "A film from two providers is one result with two versions")
         shot("23-second-provider-search")
         // Kept separate when asked.
         runBlocking<Unit>(Dispatchers.IO) {
