@@ -748,7 +748,8 @@ fun AppRoot(
         val shownAt = android.os.SystemClock.uptimeMillis()
         // Fresh rows are worked out in a quiet moment: reading the whole library is heavy work that
         // mustn't compete with the remote (or a channel starting) on a TV box.
-        app.tvplayer.ui.components.Quiet.await()
+        // (With nothing to show yet, they're worked out straight away.)
+        if (value.isNotEmpty()) app.tvplayer.ui.components.Quiet.await()
         // The titles watched most lately lead (time spent watching, fading over a fortnight), not just the last opened.
         val ranked = container.watched.ranked()
         val fresh = rails(container.metadata.recommendations(ranked))
