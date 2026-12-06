@@ -352,11 +352,8 @@ class ScreenshotTest {
         expectFocus("Signal Lost", "Down to the suggestions")
         shot("03a-home-suggestions")
         // The genre watched most gets a row of its own ("More thriller for you"), when the playlists have enough.
-        if (rule.onAllNodesWithText(" for you", substring = true).fetchSemanticsNodes().isNotEmpty()) {
-            press("down")
-            shot("03a1-home-genre")
-        }
-        press("down")
+        // More suggestion rows may follow (other titles watched, the genre watched most): down past them.
+        repeat(4) { if (!focusedText().contains("Meridian One")) press("down") }
         expectFocus("Meridian One", "Down to Recent channels")
         shot("03-home-rails")
 

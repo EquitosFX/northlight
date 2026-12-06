@@ -133,7 +133,8 @@ fun VodScreen(
         return true
     }
     val series = state.series
-    if (series != null) key(series.id) {
+    if (series != null) {
+        key(series.id) {
         SeriesPane(
             series = series,
             channels = channels,
@@ -152,10 +153,12 @@ fun VodScreen(
             },
             onOpenTitle = { openFrom(series, it) },
         )
+        }
         return
     }
     val film = state.film
-    if (film != null) key(film.id) {
+    if (film != null) {
+        key(film.id) {
         FilmPane(
             film = film,
             channels = channels,
@@ -172,6 +175,7 @@ fun VodScreen(
             myList = myList,
             onOpenTitle = { openFrom(film, it) },
         )
+        }
         return
     }
 
