@@ -152,6 +152,10 @@ fun VodScreen(
                 }
             },
             onOpenTitle = { openFrom(series, it) },
+            onSwitchVersion = { other ->
+                holdFocus()
+                state.series = other
+            },
         )
         }
         return
@@ -179,7 +183,14 @@ fun VodScreen(
         return
     }
 
-    val groups by produceState(initialValue = channels.cachedGroups(kind), kind) { value = channels.groups(kind) }
+    // "Trending now" sits under "Recently added" (or first, without dates), when there's a TMDB key.
+    val groups by produceState(initialValue = channels.cachedGroups(kind), kind) {
+        val found = channels.groups(kind)
+        value = if (found.isEmpty() || !metadata.hasKey()) found else {
+            val at = if (found.first().groupName == ChannelsRepository.RECENTLY_ADDED) 1 else 0
+            found.take(at) + app.tvplayer.data.db.GroupCount(TRENDING, 0) + found.drop(at)
+        }
+    }
     MeasureOpen(name = if (kind == ChannelEntity.KIND_SERIES) "Series" else "Films", ready = groups != null)
     val list = groups
     val noun = if (kind == ChannelEntity.KIND_MOVIE) "films" else "series"
@@ -199,6 +210,11 @@ fun VodScreen(
     }
 
     val items by produceState(initialValue = channels.cachedInGroup(kind, state.group), kind, state.group) {
+        if (state.group == TRENDING) {
+            value = null
+            value = channels.gatherVersions(metadata.trending(kind))
+            return@produceState
+        }
         // Straight from memory when it's been opened before, so nothing flashes.
         channels.cachedInGroup(kind, state.group)?.let { value = it }
         value = channels.inGroup(kind, state.group)
@@ -290,11 +306,14 @@ fun VodScreen(
                     ) {
                         val label = when (group.groupName) {
                             ChannelsRepository.RECENTLY_ADDED -> "Recently added"
+                            TRENDING -> "Trending now"
                             null -> "Other"
                             else -> group.groupName
                         }
                         Label(text = label, style = AppType.label, color = if (focused) colors.onAccent else colors.text, modifier = Modifier.weight(1f))
-                        Label(text = group.count.toString(), style = AppType.caption, color = if (focused) colors.onAccent else colors.textDim)
+                        if (group.groupName != TRENDING) {
+                            Label(text = group.count.toString(), style = AppType.caption, color = if (focused) colors.onAccent else colors.textDim)
+                        }
                     }
                 }
             }
@@ -331,7 +350,7 @@ fun VodScreen(
             itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
                 PosterCard(
                     row = row,
-                    tags = Names.copyTags(row, sharedNames),
+                    tags = versionTags(row, channels.versionsKnown(row).size) ?: Names.copyTags(row, sharedNames),
                     modifier = if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier,
                     onFocus = { highlighted = row },
                     onClick = {
@@ -456,3 +475,16 @@ internal fun PosterCard(
 
 /** How long the highlight rests on a category before its posters are shown. */
 private const val CATEGORY_PAUSE_MILLIS = 250L
+
+/** The "Trending now" category in Films and Series (a name no playlist will use). */
+internal const val TRENDING = "\u0001trending"
+
+/**
+ * What's under a poster to say which version it is: its quality and language ("4K · EN"), and how many
+ * versions there are when there's more than one ("4K · EN · 3 versions"). Null when there's nothing to say.
+ */
+internal fun versionTags(row: VodRow, versions: Int): String? =
+    listOfNotNull(
+        app.tvplayer.core.vod.VodVersions.label(row.name).takeIf { it.isNotEmpty() },
+        "$versions versions".takeIf { versions > 1 },
+    ).joinToString(" · ").ifEmpty { null }

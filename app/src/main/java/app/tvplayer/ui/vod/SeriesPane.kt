@@ -110,10 +110,17 @@ internal fun SeriesPane(
     myList: MyListRepository? = null,
     /** Opens one of the "Series like" titles. */
     onOpenTitle: (VodRow) -> Unit = {},
+    /** Switches to another version of this series (another quality, language or provider). */
+    onSwitchVersion: (VodRow) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
     var details by remember(series.id) { mutableStateOf(playlists.cachedSeriesDetails(series)) }
+    // Other versions of this series (qualities, languages, providers), best first.
+    val versions by produceState(initialValue = channels.versionsKnown(series).ifEmpty { listOf(series) }, series.id) {
+        value = runCatching { channels.versionsOf(series) }.getOrDefault(listOf(series)).ifEmpty { listOf(series) }
+    }
+    var choosingVersion by remember(series.id) { mutableStateOf(false) }
     var problem by remember(series.id) { mutableStateOf<String?>(null) }
     // Shown straight away if looked up before, so the page doesn't flash while it's checked.
     val info by produceState(initialValue = metadata.peek(series.name, ChannelEntity.KIND_SERIES), series.id) {
@@ -374,6 +381,9 @@ internal fun SeriesPane(
                             }
                         }
                         AppButton(text = "Episodes", modifier = toEpisodes) { runCatching { episodeRowFocus.requestFocus() } }
+                        if (versions.size > 1) {
+                            AppButton(text = "Version: " + versionLabel(series, versions) + " ▾", modifier = toEpisodes) { choosingVersion = true }
+                        }
                         // Ticks the episode in view (the one highlighted below, else the one Play plays) as watched, or untick it.
                         described?.let { episode ->
                             val marks = LocalWatched.current
@@ -447,6 +457,17 @@ internal fun SeriesPane(
             Spacer(Modifier.height(40.dp))
         }
 
+        if (choosingVersion) {
+            VersionPicker(
+                versions = versions,
+                chosen = series,
+                onChoose = { version ->
+                    choosingVersion = false
+                    if (version.id != series.id) onSwitchVersion(version)
+                },
+                onDismiss = { choosingVersion = false },
+            )
+        }
         // The seasons, as a list over the left of the page that scrolls however many there are.
         // (Opening it no longer pushes the page about, so the title stays where it is.)
         if (seasonsOpen) {

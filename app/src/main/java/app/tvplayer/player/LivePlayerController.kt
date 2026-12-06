@@ -80,6 +80,10 @@ data class VodItem(
     val fromStart: Boolean = false,
     /** For a past programme from a channel's catch-up: how to ask the server for it from any point. */
     val catchupPlan: CatchupPlan? = null,
+    /** Other versions of the same film (other qualities, languages, providers), tried in turn if this one won't play. */
+    val alternatives: List<VodItem> = emptyList(),
+    /** Which version this is ("4K · EN"), for saying so when it changes. */
+    val versionLabel: String? = null,
 ) {
     /** A past programme from a channel's catch-up: not kept in Continue watching. */
     val catchup: Boolean get() = catchupPlan != null
@@ -157,6 +161,20 @@ class LivePlayerController(
     private fun fail(trouble: app.tvplayer.core.player.Trouble? = null, picture: String? = null) {
         val why = trouble ?: lastTrouble
         val item = vod
+        // A film with other versions: the next one is tried from the same point before giving up.
+        val next = item?.alternatives?.firstOrNull()
+        if (item != null && next != null && item.catchupPlan == null) {
+            val at = player.currentPosition.coerceAtLeast(0)
+            app.tvplayer.ui.components.Timing.note("Film version", "${item.versionLabel ?: "First version"} wouldn't play; trying ${next.versionLabel ?: "another version"}")
+            versionNotice = "That version wouldn't play, so trying " + (next.versionLabel?.takeIf { it.isNotEmpty() } ?: "another version")
+            val replacement = next.copy(alternatives = item.alternatives.drop(1))
+            queue = queue.map { if (it.url == item.url) replacement else it }
+            vod = replacement
+            clearTrouble()
+            status = PlaybackStatus.Loading
+            startVod(replacement, at)
+            return
+        }
         problem = app.tvplayer.core.player.Problems.explain(
             trouble = why,
             http = lastHttp.takeIf { why == app.tvplayer.core.player.Trouble.HTTP },
@@ -637,6 +655,7 @@ class LivePlayerController(
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
         clearTrouble()
+        versionNotice = null
         backupWanted = 0
         leaveVod()
         catchupOffset = 0
@@ -696,6 +715,10 @@ class LivePlayerController(
         status = PlaybackStatus.Loading
         startVod(item, atMs.coerceAtLeast(0))
     }
+
+    /** Said in the film's banner when it moved on to another version because the first wouldn't play. */
+    var versionNotice by mutableStateOf<String?>(null)
+        private set
 
     /** Whether there's another episode after this one. */
     val hasNextEpisode: Boolean

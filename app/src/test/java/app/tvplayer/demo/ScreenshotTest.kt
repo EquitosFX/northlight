@@ -922,13 +922,23 @@ class ScreenshotTest {
         press("ok")
         type("copper")
         settle()
-        expectShown("Copper Sky", "Search finds every copy of the film")
+        expectShown("Copper Sky", "Search finds the film")
         if (rule.onAllNodesWithText("EN - Copper Sky", substring = true).fetchSemanticsNodes().isNotEmpty()) {
             problems += "Film names should be shown tidy, without the provider's \"EN - \" in front"
         }
-        if (rule.onAllNodesWithText("4K · HDR").fetchSemanticsNodes().isEmpty()) problems += "The 4K copy should say \"4K · HDR\" under its name"
-        if (rule.onAllNodesWithText("EN").fetchSemanticsNodes().isEmpty()) problems += "The English copy should say \"EN\" under its name"
+        // Its copies are one result: the best version (4K), saying so and how many versions there are.
+        val tiles = rule.onAllNodesWithText("Copper Sky").fetchSemanticsNodes().size
+        if (tiles != 1) problems += "The film's copies should be one result, but it showed $tiles times"
+        expectShown("4K · HDR · 3 versions", "The result says its best version's quality and how many versions there are")
         shot("18c-search-copies")
+        // Its versions, best first: the 4K one (no language marked counts as English), then the English HD one.
+        runBlocking(Dispatchers.IO) {
+            val shown = app.container.channels.search("copper").first { it.name.contains("Copper Sky") }
+            val versions = app.container.channels.versionsOf(shown).map { it.name }
+            if (versions.size != 3 || !versions.first().startsWith("4K") || versions[1] != "EN - Copper Sky (2022)") {
+                problems += "Copper Sky's versions should be the 4K one, then the English one, then the rest, but were $versions"
+            }
+        }
     }
 
     @Test fun missingChannelLogos() = runBlocking<Unit>(Dispatchers.IO) {
@@ -1254,9 +1264,15 @@ class ScreenshotTest {
 
         press("left", "left")
         expectFocus("Recently added", "Left from the posters returns to the open category")
+        // Next, "Trending now": TMDB's trending films that are in the playlists.
+        press("down")
+        expectFocus("Trending now", "Under Recently added, Trending now")
+        settle()
+        expectShown("Northbound", "Trending now lists TMDB's trending films from the playlists")
+        shot("15a-films-trending")
         // Down to a category of the playlist's own: its films, without the dates.
         press("down")
-        expectFocus("New releases", "Down from Recently added to the playlist's first category")
+        expectFocus("New releases", "Down to the playlist's first category")
         expectHidden("Added today", "Only Recently added shows the dates")
         press("up")
         press("left")

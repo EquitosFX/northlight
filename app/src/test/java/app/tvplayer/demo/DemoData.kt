@@ -227,6 +227,17 @@ object DemoData {
                         "\"genres\":[{\"name\":\"${f.genre}\"}],\"overview\":\"${f.overview}\"}",
                 )
             }
+            // Trending now: TMDB's trending this week, some of the demo films or series.
+            path.contains("/trending/") -> {
+                val tv = path.contains("/tv/")
+                val page = url.queryParameter("page")?.toIntOrNull() ?: 1
+                val picks = if (page > 1) emptyList() else if (tv) series.take(3) else films.take(4)
+                reply(200, picks.withIndex().joinToString(",", "{\"results\":[", "]}") { (i, f) ->
+                    val dateKey = if (tv) "first_air_date" else "release_date"
+                    val titleKey = if (tv) "name" else "title"
+                    "{\"id\":${7000 + i},\"$titleKey\":\"${f.title}\",\"$dateKey\":\"${f.year}-03-01\"}"
+                })
+            }
             // Movie night: TMDB's discover search suggests some of the demo films or series.
             path.contains("/discover/") -> {
                 val page = url.queryParameter("page")?.toIntOrNull() ?: 1

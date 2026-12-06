@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -72,7 +74,20 @@ internal fun FilmPane(
     val watchKey = "movie|${film.name.trim().lowercase()}"
     val watchlist by (myList?.watchlist ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val saved = watchlist.any { it.key == watchKey }
-    val progress by produceState<ProgressEntity?>(initialValue = null, film.url) { value = channels.progressFor(film.url) }
+    // Every version of this film (qualities, languages, providers), best first: English at the best quality.
+    val versions by produceState(initialValue = channels.versionsKnown(film).ifEmpty { listOf(film) }, film.id) {
+        value = runCatching { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) }
+    }
+    // Part-watched in any version: the latest, which is also the version Resume plays.
+    val progress by produceState<ProgressEntity?>(initialValue = null, versions) {
+        value = versions.mapNotNull { channels.progressFor(it.url) }.maxByOrNull { it.updatedAt }
+    }
+    val versionPrefs = remember { context.getSharedPreferences("film_versions", android.content.Context.MODE_PRIVATE) }
+    val versionKey = remember(film.id) { app.tvplayer.core.vod.VodVersions.key(film.name) }
+    var picked by remember(film.id) { mutableStateOf(versionPrefs.getString(versionKey, null)) }
+    var choosingVersion by remember(film.id) { mutableStateOf(false) }
+    // The version that plays: the one chosen here (remembered), else the one part-watched, else the best.
+    val chosen = versions.firstOrNull { it.url == picked } ?: versions.firstOrNull { it.url == progress?.url } ?: versions.first()
     val firstButton = remember { FocusRequester() }
     EntryPoint(firstButton)
     val autoFocus = LocalAutoFocus.current
@@ -88,8 +103,13 @@ internal fun FilmPane(
     val ratings by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) { value = metadata.ratings(info, isSeries = false) }
     val shownName = app.tvplayer.ui.components.Names.shown(film.name)
     val title = details?.title ?: shownName.title
-    val item = VodItem(film.url, title, details?.poster ?: film.logo, film.userAgent, film.referrer)
-    val resumeMinutes = progress?.positionMs?.takeIf { it > 30_000 }?.let { it / 60_000 }
+    fun itemFor(version: VodRow) = VodItem(
+        version.url, title, details?.poster ?: film.logo, version.userAgent, version.referrer,
+        versionLabel = versionLabel(version, versions),
+    )
+    // If the chosen version won't play, the others are tried in turn, best first.
+    val item = itemFor(chosen).copy(alternatives = versions.filter { it.id != chosen.id }.map(::itemFor))
+    val resumeMinutes = progress?.takeIf { it.url == chosen.url }?.positionMs?.takeIf { it > 30_000 }?.let { it / 60_000 }
 
     Box(modifier = Modifier.fillMaxSize()) {
         val backdrop = details?.backdrop
@@ -153,6 +173,10 @@ internal fun FilmPane(
                         playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
                     }
                 }
+                // Other qualities or languages of this film: which plays, and a list to choose another.
+                if (versions.size > 1) {
+                    AppButton(text = "Version: " + versionLabel(chosen, versions) + " ▾") { choosingVersion = true }
+                }
                 val watched = LocalWatched.current
                 val seen = film.url in watched
                 AppButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
@@ -163,6 +187,19 @@ internal fun FilmPane(
             // Further down: films like this one, from the playlists.
             LikeThisRow(row = film, title = title, metadata = metadata, onOpen = onOpenTitle, modifier = Modifier.padding(top = 12.dp))
         }
+    }
+    if (choosingVersion) {
+        VersionPicker(
+            versions = versions,
+            chosen = chosen,
+            onChoose = { version ->
+                picked = version.url
+                // Remembered for this film; choosing the best again goes back to automatic.
+                if (version.id == versions.first().id) versionPrefs.edit().remove(versionKey).apply() else versionPrefs.edit().putString(versionKey, version.url).apply()
+                choosingVersion = false
+            },
+            onDismiss = { choosingVersion = false },
+        )
     }
 }
 

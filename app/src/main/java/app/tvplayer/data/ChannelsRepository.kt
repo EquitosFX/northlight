@@ -1,5 +1,6 @@
 package app.tvplayer.data
 
+import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.core.search.SearchText
 import kotlinx.coroutines.flow.distinctUntilChanged
 import app.tvplayer.core.sport.SportKind
@@ -313,12 +314,54 @@ class ChannelsRepository(
         checkStamp()
         (listCache["i|$kind|$group"] as? List<VodRow>)?.let { return@withContext it }
         if (group == RECENTLY_ADDED) {
-            return@withContext recentlyAdded(kind).also { listCache["i|$kind|$group"] = it }
+            return@withContext gatherVersions(recentlyAdded(kind)).also { listCache["i|$kind|$group"] = it }
         }
         val rows = db.channels().inGroup(kind, group)
-        val result = if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows
+        val result = gatherVersions(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows)
         listCache["i|$kind|$group"] = result
         result
+    }
+
+    /** Every version of a title gathered by [gatherVersions], best first, by the id of the one shown. */
+    private val versions = java.util.concurrent.ConcurrentHashMap<Long, List<VodRow>>()
+
+    /**
+     * Films or series with copies of the same title in other qualities or languages shown once, as the
+     * best version (English, best quality); the others are kept for its page ([versionsOf]).
+     */
+    fun gatherVersions(rows: List<VodRow>): List<VodRow> {
+        // Films with films and series with series; live channels are left as they are.
+        val shown = HashSet<Long>()
+        for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
+            VodVersions.gather(rows.filter { it.kind == kind }) { it.name }.forEach { (best, all) ->
+                if (all.size > 1) versions[best.id] = all
+                shown += best.id
+            }
+        }
+        return rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }
+    }
+
+    /** The versions known for [row] from a list it was shown in (empty when it has no others). */
+    fun versionsKnown(row: VodRow): List<VodRow> = versions[row.id].orEmpty()
+
+    /**
+     * Every version of [row]'s title in the playlists, best first (English, best quality), [row] among
+     * them: from the list it was shown in, else found by its name.
+     */
+    suspend fun versionsOf(row: VodRow): List<VodRow> = withContext(Dispatchers.IO) {
+        versions[row.id]?.let { return@withContext it }
+        val title = app.tvplayer.core.vod.DisplayName.of(row.name).title
+        val key = VodVersions.key(row.name)
+        val found = runCatching { search(title, gather = false) }.getOrDefault(emptyList())
+            .filter { it.kind == row.kind && VodVersions.key(it.name) == key }
+        val year = app.tvplayer.core.vod.DisplayName.of(row.name).year
+        val same = found.filter { other ->
+            val otherYear = app.tvplayer.core.vod.DisplayName.of(other.name).year
+            year == null || otherYear == null || otherYear == year
+        }
+        val all = VodVersions.best((same + row).distinctBy { it.id }) { it.name }
+        if (all.size > 1) all.forEach { versions[it.id] = all }
+        all
     }
 
     /** Sport found last time, if it's less than 15 minutes old. */
@@ -415,7 +458,7 @@ class ChannelsRepository(
      * "Spider-Man"; see [SearchText]). Live channels first, then films, then series; within each, names
      * starting with the search first, then shorter names. Quality copies of a channel appear once.
      */
-    suspend fun search(text: String): List<VodRow> = withContext(Dispatchers.IO) {
+    suspend fun search(text: String, gather: Boolean = true): List<VodRow> = withContext(Dispatchers.IO) {
         val query = SearchText.Query(text)
         if (!query.usable) return@withContext emptyList()
         val index = searchIndex()
@@ -440,6 +483,8 @@ class ChannelsRepository(
             }
             // M3U episodes of one show appear once, as the show.
             .let { showsIn(it) }
+            // Copies of the same film or series in other qualities appear once, as the best version.
+            .let { if (gather) gatherVersions(it) else it }
             .take(100)
     }
 

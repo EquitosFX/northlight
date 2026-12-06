@@ -99,6 +99,9 @@ object TmdbUrls {
     /** Titles TMDB suggests for people who liked this one; [type] is "movie" or "tv". */
     fun recommendations(type: String, id: Long): String = "$BASE/$type/$id/recommendations?language=en-GB&page=1"
 
+    /** What's trending this week: films or series ([type] "movie" or "tv"). */
+    fun trending(type: String, page: Int = 1): String = "$BASE/trending/$type/week?language=en-GB&page=$page"
+
     /** Popular, well-liked films or series ([type] "movie" or "tv") in one genre. */
     fun discover(type: String, genreId: Int, page: Int = 1): String =
         "$BASE/discover/$type?language=en-GB&sort_by=popularity.desc&vote_count.gte=150&with_genres=$genreId&page=$page"

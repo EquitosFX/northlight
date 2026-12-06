@@ -267,6 +267,27 @@ class MetadataRepository(
      * one list per watched title (most recent first). Titles already watched are left out. Empty without a key.
      */
     private val likeThis = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
+    @Volatile private var trendingCache: Triple<String, Long, List<VodRow>>? = null
+
+    /**
+     * "Trending now" in Films or Series: what TMDB says is trending this week, from the playlists, in
+     * TMDB's order. Kept for six hours. Empty without a TMDB key.
+     */
+    suspend fun trending(kind: String): List<VodRow> = withContext(Dispatchers.IO) {
+        trendingCache?.let { (k, at, rows) -> if (k == kind && System.currentTimeMillis() - at < 6 * 3_600_000L) return@withContext rows }
+        val key = settings.tmdbKey.first().trim()
+        if (key.isEmpty()) return@withContext emptyList()
+        val series = kind == ChannelEntity.KIND_SERIES
+        val type = if (series) "tv" else "movie"
+        val index = libraryIndex()
+        val found = (1..4).flatMap { page ->
+            runCatching { index.find(TmdbParser.parseRecommendations(get(TmdbUrls.trending(type, page), key), type)) }.getOrDefault(emptyList())
+        }
+            .map { ChannelsRepository.asShow(it) }
+            .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
+        trendingCache = Triple(kind, System.currentTimeMillis(), found)
+        found
+    }
 
     /**
      * Films (or series) like [row] that are in the playlists: TMDB's suggestions for it, best match first.

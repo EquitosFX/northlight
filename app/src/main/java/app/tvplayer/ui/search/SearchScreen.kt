@@ -256,7 +256,7 @@ fun SearchScreen(
                         PosterCard(
                             row = row,
                             // Copies of the same title (languages, qualities) say how they differ.
-                            tags = app.tvplayer.ui.components.Names.copyTags(row, sharedTitles),
+                            tags = app.tvplayer.ui.vod.versionTags(row, channels.versionsKnown(row).size) ?: app.tvplayer.ui.components.Names.copyTags(row, sharedTitles),
                             onClick = {
                                 history.add(text)
                                 opened("t${row.id}")
