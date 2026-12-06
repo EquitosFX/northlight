@@ -25,6 +25,15 @@ class TmdbTest {
     }
 
     @Test
+    fun findsGenresForSuggestions() {
+        assertEquals(80, TmdbUrls.genreId("Crime", series = false))
+        assertEquals(10765, TmdbUrls.genreId("Sci-Fi & Fantasy", series = true))
+        assertEquals(10765, TmdbUrls.genreId("Science Fiction", series = true))
+        assertNull(TmdbUrls.genreId("Coming of age", series = false))
+        assertTrue(TmdbUrls.discover("movie", 80, 2).contains("/discover/movie?") && TmdbUrls.discover("movie", 80, 2).contains("with_genres=80&page=2"))
+    }
+
+    @Test
     fun picksSmallerTmdbPicturesThatStillFillTheSpace() {
         val original = "https://image.tmdb.org/t/p/original/abc.jpg"
         // A poster card about 260 x 390 pixels: w342 is the smallest that fills it.

@@ -1,5 +1,6 @@
 package app.tvplayer.ui.vod
 
+import androidx.compose.runtime.key
 import app.tvplayer.ui.components.tmdbRating
 import app.tvplayer.ui.components.Names
 import app.tvplayer.ui.components.fadeBottomEdge
@@ -87,6 +88,8 @@ class VodBrowseState {
     var returnToGrid by mutableStateOf(false)
     /** Set when a title was opened from another section (Movie night): Back goes back there. */
     var returnTo by mutableStateOf<Dest?>(null)
+    /** Pages opened one from another ("Films like"): Back steps back through them. */
+    val trail = androidx.compose.runtime.mutableStateListOf<VodRow>()
 }
 
 private val SideMargin = 48.dp
@@ -115,8 +118,22 @@ fun VodScreen(
         state.returnTo = null
         onReturn(back)
     }
+    // A title opened from "Films like" / "Series like": the page it came from is kept for Back.
+    fun openFrom(current: VodRow, next: VodRow) {
+        holdFocus()
+        state.trail.add(current)
+        state.series = next.takeIf { it.kind == ChannelEntity.KIND_SERIES }
+        state.film = next.takeIf { it.kind != ChannelEntity.KIND_SERIES }
+    }
+    fun backThroughTrail(): Boolean {
+        val previous = state.trail.removeLastOrNull() ?: return false
+        holdFocus()
+        state.series = previous.takeIf { it.kind == ChannelEntity.KIND_SERIES }
+        state.film = previous.takeIf { it.kind != ChannelEntity.KIND_SERIES }
+        return true
+    }
     val series = state.series
-    if (series != null) {
+    if (series != null) key(series.id) {
         SeriesPane(
             series = series,
             channels = channels,
@@ -127,15 +144,18 @@ fun VodScreen(
             onPlay = onPlay,
             onPerson = onPerson,
             onBack = {
-                holdFocus()
-                state.series = null
-                leave()
+                if (!backThroughTrail()) {
+                    holdFocus()
+                    state.series = null
+                    leave()
+                }
             },
+            onOpenTitle = { openFrom(series, it) },
         )
         return
     }
     val film = state.film
-    if (film != null) {
+    if (film != null) key(film.id) {
         FilmPane(
             film = film,
             channels = channels,
@@ -143,11 +163,14 @@ fun VodScreen(
             onPlay = onPlay,
             onPerson = onPerson,
             onBack = {
-                holdFocus()
-                state.film = null
-                leave()
+                if (!backThroughTrail()) {
+                    holdFocus()
+                    state.film = null
+                    leave()
+                }
             },
             myList = myList,
+            onOpenTitle = { openFrom(film, it) },
         )
         return
     }

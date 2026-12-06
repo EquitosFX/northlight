@@ -108,6 +108,8 @@ internal fun SeriesPane(
     onPerson: (TmdbPerson) -> Unit,
     onBack: () -> Unit,
     myList: MyListRepository? = null,
+    /** Opens one of the "Series like" titles. */
+    onOpenTitle: (VodRow) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
@@ -433,6 +435,15 @@ internal fun SeriesPane(
                     PeopleRow(people = people, onPerson = onPerson, modifier = Modifier.fillMaxWidth().padding(start = 46.dp))
                 }
             }
+            // Series like this one, from the playlists.
+            LikeThisRow(
+                row = series,
+                title = info?.title ?: app.tvplayer.ui.components.Names.title(series.name),
+                metadata = metadata,
+                onOpen = onOpenTitle,
+                modifier = Modifier.padding(top = 10.dp),
+                startPadding = 48,
+            )
             Spacer(Modifier.height(40.dp))
         }
 

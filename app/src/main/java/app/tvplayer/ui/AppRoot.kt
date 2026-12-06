@@ -152,6 +152,7 @@ fun AppRoot(
         val mainScope = kotlinx.coroutines.CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
         LivePlayerController(context.applicationContext, container.http, container.channels, container.settings, mainScope).also { player ->
             player.onFinished = { item -> container.watched.finished(item.url) }
+            player.onWatchTime = { item, millis -> container.watched.addWatchTime(item.title, millis) }
         }
     }
     DisposableEffect(controller) { onDispose { controller.release() } }
@@ -301,6 +302,7 @@ fun AppRoot(
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
         // there no longer jumps to that other screen.
         for (state in listOf(filmsState, seriesState)) {
+            state.trail.clear()
             if (state.returnTo != null) {
                 state.returnTo = null
                 state.series = null
@@ -315,6 +317,8 @@ fun AppRoot(
         person = null
         filmsState.returnTo = null
         seriesState.returnTo = null
+        filmsState.trail.clear()
+        seriesState.trail.clear()
         when {
             row.kind == ChannelEntity.KIND_SERIES -> {
                 // An M3U episode opens its show's episode list.
@@ -742,7 +746,32 @@ fun AppRoot(
         // Last time's rows at once (if Home has none yet), then fresh ones when they're ready.
         if (value.isEmpty()) value = rails(container.metadata.savedRecommendations())
         val shownAt = android.os.SystemClock.uptimeMillis()
-        value = rails(container.metadata.recommendations(watchedTitles))
+        // The titles watched most lately lead (time spent watching, fading over a fortnight), not just the last opened.
+        val ranked = container.watched.ranked()
+        val fresh = rails(container.metadata.recommendations(ranked))
+        // And the genre watched most, weighted the same way: "More crime for you".
+        val genre = runCatching {
+            container.metadata.genrePicks(ranked) { title ->
+                val (minutes, at) = container.watched.watchTime(title)
+                val days = if (at > 0) (System.currentTimeMillis() - at) / 86_400_000.0 else 14.0
+                (if (minutes > 0) minutes.toDouble() else 10.0) * Math.pow(0.5, days / 14.0)
+            }
+        }.getOrNull()
+        val genreRail = genre?.let { (name, rows) ->
+            HomeRail(
+                "More ${name.lowercase()} for you",
+                rows.map { row ->
+                    Tile(
+                        title = app.tvplayer.ui.components.Names.title(row.name),
+                        caption = if (row.kind == ChannelEntity.KIND_SERIES) "Series" else "Film",
+                        color = tileColor(row.url),
+                        logo = row.logo,
+                        open = row,
+                    )
+                },
+            )
+        }
+        value = fresh + listOfNotNull(genreRail)
         app.tvplayer.ui.components.Timing.note(
             "Home: suggestions",
             "${value.size} rows; last time's shown in ${shownAt - started} ms, fresh in ${android.os.SystemClock.uptimeMillis() - started} ms" +

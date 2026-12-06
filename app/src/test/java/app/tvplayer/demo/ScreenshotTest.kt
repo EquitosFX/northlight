@@ -351,6 +351,11 @@ class ScreenshotTest {
         expectShown("Because you watched Ember Valley", "Suggestions from what's been watched")
         expectFocus("Signal Lost", "Down to the suggestions")
         shot("03a-home-suggestions")
+        // The genre watched most gets a row of its own ("More thriller for you"), when the playlists have enough.
+        if (rule.onAllNodesWithText(" for you", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+            press("down")
+            shot("03a1-home-genre")
+        }
         press("down")
         expectFocus("Meridian One", "Down to Recent channels")
         shot("03-home-rails")
@@ -1181,6 +1186,7 @@ class ScreenshotTest {
         press("ok")
         expectFocus("Play", "Opening a film")
         expectHidden("CARRY ON WATCHING", "Opening a film shouldn't go Home")
+        expectShown("Films like", "A film's page suggests films like it from the playlists")
         settle()
         expectShown("TMDB", "The film page shows TMDB's rating")
         expectShown("IMDb 7.8", "The film page shows IMDb beside TMDB")

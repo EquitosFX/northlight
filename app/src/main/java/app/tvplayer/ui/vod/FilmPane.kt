@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -61,6 +62,8 @@ internal fun FilmPane(
     onPerson: (TmdbPerson) -> Unit,
     onBack: () -> Unit,
     myList: MyListRepository? = null,
+    /** Opens one of the "Films like" titles. */
+    onOpenTitle: (VodRow) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
@@ -107,11 +110,13 @@ internal fun FilmPane(
             }
         }
 
+        // The page scrolls, so "Films like" can sit below the cast.
         Column(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 48.dp)
-                .fillMaxWidth(),
+                .align(Alignment.TopStart)
+                .fillMaxSize()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                .padding(start = 48.dp, top = 56.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Label(text = title, style = AppType.display, maxLines = 2, modifier = Modifier.width(470.dp))
@@ -155,6 +160,8 @@ internal fun FilmPane(
             // Down from the buttons reaches the director and cast; selecting one shows their other titles.
             // The row runs to the screen edge and scrolls, so no name is cut short.
             details?.let { PeopleRow(people = it.peopleList(), onPerson = onPerson, modifier = Modifier.fillMaxWidth()) }
+            // Further down: films like this one, from the playlists.
+            LikeThisRow(row = film, title = title, metadata = metadata, onOpen = onOpenTitle, modifier = Modifier.padding(top = 12.dp))
         }
     }
 }

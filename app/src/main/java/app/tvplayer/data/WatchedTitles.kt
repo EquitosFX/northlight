@@ -50,6 +50,41 @@ class WatchedTitles(context: Context) {
 
     fun isFinished(url: String): Boolean = url in finishedState.value
 
+    /**
+     * Adds time actually spent watching a film or series (from the player, as it plays), so suggestions
+     * lean towards what's really watched, not just what was opened.
+     */
+    fun addWatchTime(playerTitle: String, millis: Long) {
+        if (millis <= 0) return
+        val isSeries = EPISODE.containsMatchIn(playerTitle)
+        val name = (if (isSeries) playerTitle.substringBefore(" · ") else playerTitle).trim().lowercase()
+        if (name.isEmpty()) return
+        val key = TIME + (if (isSeries) "S|" else "F|") + name
+        prefs.edit().putLong(key, prefs.getLong(key, 0) + millis).putLong(LAST_AT + key, System.currentTimeMillis()).apply()
+    }
+
+    /** Minutes watched of [title], and when it was last watched (0 if never timed). */
+    fun watchTime(title: WatchedTitle): Pair<Long, Long> {
+        val key = TIME + (if (title.isSeries) "S|" else "F|") + title.name.trim().lowercase()
+        return prefs.getLong(key, 0) / 60_000 to prefs.getLong(LAST_AT + key, 0)
+    }
+
+    /**
+     * The watched titles, best first for suggestions: by time spent watching, fading over a fortnight, so a
+     * series binged this week leads over a film abandoned after ten minutes. Titles from before watch time
+     * was kept count as a short watch at their place in the recent list.
+     */
+    fun ranked(): List<WatchedTitle> {
+        val now = System.currentTimeMillis()
+        val list = state.value
+        return list.withIndex().sortedByDescending { (index, title) ->
+            val (minutes, at) = watchTime(title)
+            val days = if (at > 0) (now - at) / 86_400_000.0 else index * 2.0
+            val engaged = if (minutes > 0) minutes.toDouble() else 10.0
+            engaged * Math.pow(0.5, days / 14.0)
+        }.map { it.value }
+    }
+
     /** The address of the episode of [show] played last, if any. */
     fun lastEpisode(show: String): String? = prefs.getString(LAST_EPISODE + show.trim().lowercase(), null)
 
@@ -62,6 +97,8 @@ class WatchedTitles(context: Context) {
     private companion object {
         const val KEY = "titles"
         const val LAST_EPISODE = "last_episode|"
+        const val TIME = "time|"
+        const val LAST_AT = "at|"
         const val FINISHED = "finished"
         const val MAX_FINISHED = 2_000
         const val MAX = 30

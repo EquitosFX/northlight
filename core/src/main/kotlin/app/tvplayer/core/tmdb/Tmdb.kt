@@ -99,6 +99,27 @@ object TmdbUrls {
     /** Titles TMDB suggests for people who liked this one; [type] is "movie" or "tv". */
     fun recommendations(type: String, id: Long): String = "$BASE/$type/$id/recommendations?language=en-GB&page=1"
 
+    /** Popular, well-liked films or series ([type] "movie" or "tv") in one genre. */
+    fun discover(type: String, genreId: Int, page: Int = 1): String =
+        "$BASE/discover/$type?language=en-GB&sort_by=popularity.desc&vote_count.gte=150&with_genres=$genreId&page=$page"
+
+    /** TMDB's genre numbers by name, for films and for series (the two lists differ a little). */
+    fun genreId(name: String, series: Boolean): Int? = (if (series) TV_GENRES else MOVIE_GENRES)[name.trim().lowercase()]
+
+    private val MOVIE_GENRES = mapOf(
+        "action" to 28, "adventure" to 12, "animation" to 16, "comedy" to 35, "crime" to 80, "documentary" to 99,
+        "drama" to 18, "family" to 10751, "fantasy" to 14, "history" to 36, "horror" to 27, "music" to 10402,
+        "mystery" to 9648, "romance" to 10749, "science fiction" to 878, "tv movie" to 10770, "thriller" to 53,
+        "war" to 10752, "western" to 37,
+    )
+    private val TV_GENRES = mapOf(
+        "action & adventure" to 10759, "animation" to 16, "comedy" to 35, "crime" to 80, "documentary" to 99,
+        "drama" to 18, "family" to 10751, "kids" to 10762, "mystery" to 9648, "news" to 10763, "reality" to 10764,
+        "sci-fi & fantasy" to 10765, "soap" to 10766, "talk" to 10767, "war & politics" to 10768, "western" to 37,
+        // Film genre names that turn up on series too.
+        "action" to 10759, "adventure" to 10759, "science fiction" to 10765, "fantasy" to 10765, "war" to 10768,
+    )
+
     /** A series' or film's artwork, including its title logo. */
     fun images(type: String, id: Long): String = "$BASE/$type/$id/images?include_image_language=en,null"
 

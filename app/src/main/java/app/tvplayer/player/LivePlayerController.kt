@@ -970,11 +970,23 @@ class LivePlayerController(
         }
     }
 
+    /** Called with time actually watched of a film or episode (for suggestions). */
+    var onWatchTime: ((VodItem, Long) -> Unit)? = null
+    private var timedUrl: String? = null
+    private var timedAt = -1L
+
     private fun saveVodProgress() {
         val item = vod ?: return
         if (item.catchup) return
         val position = player.currentPosition
         val duration = player.duration.coerceAtLeast(0)
+        // Time watched since the last save: forward play only (not a jump ahead or back).
+        if (timedUrl == item.url && timedAt >= 0) {
+            val watched = position - timedAt
+            if (watched in 1..WATCH_STEP_MAX_MILLIS) onWatchTime?.invoke(item, watched)
+        }
+        timedUrl = item.url
+        timedAt = position
         if (position < MIN_RESUME_MILLIS) return
         scope.launch {
             if (duration > 0 && position > duration - END_MARGIN_MILLIS) {
@@ -1745,6 +1757,9 @@ class LivePlayerController(
         const val DELAY = "delay|"
         const val BOOST = "boost|"
         const val FIT = "fit|"
+
+        /** Longer than this between progress saves counts as a jump, not watching. */
+        const val WATCH_STEP_MAX_MILLIS = 5 * 60_000L
         const val AUDIO = "audio|"
         const val SUBS = "subs|"
         const val OFF = "off"

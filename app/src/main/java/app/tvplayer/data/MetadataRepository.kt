@@ -266,6 +266,65 @@ class MetadataRepository(
      * Films and series in the viewer's playlists that TMDB recommends for the ones they've watched,
      * one list per watched title (most recent first). Titles already watched are left out. Empty without a key.
      */
+    private val likeThis = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
+
+    /**
+     * Films (or series) like [row] that are in the playlists: TMDB's suggestions for it, best match first.
+     * Empty without a TMDB key or when TMDB doesn't know it.
+     */
+    suspend fun like(row: VodRow): List<VodRow> = withContext(Dispatchers.IO) {
+        val cacheKey = row.kind + "|" + row.name
+        likeThis[cacheKey]?.let { return@withContext it }
+        val key = settings.tmdbKey.first().trim()
+        if (key.isEmpty()) return@withContext emptyList()
+        val series = row.kind == ChannelEntity.KIND_SERIES
+        val id = lookup(row.name, row.kind)?.tmdbId ?: return@withContext emptyList()
+        val type = if (series) "tv" else "movie"
+        val own = TitleCleaner.clean(row.name).first.lowercase().filter(Char::isLetterOrDigit)
+        val found = runCatching {
+            libraryIndex().find(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
+        }.getOrDefault(emptyList())
+            .map { ChannelsRepository.asShow(it) }
+            .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
+            .filterNot { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) == own }
+            .distinctBy { it.kind + it.name }
+            .take(20)
+        likeThis[cacheKey] = found
+        found
+    }
+
+    /**
+     * The genre watched most (weighted by [weight], e.g. minutes watched) among [watched] titles, and
+     * popular titles in it from the playlists that haven't been watched: "More crime for you".
+     */
+    suspend fun genrePicks(watched: List<WatchedTitle>, weight: (WatchedTitle) -> Double): Pair<String, List<VodRow>>? = withContext(Dispatchers.IO) {
+        val key = settings.tmdbKey.first().trim()
+        if (key.isEmpty() || watched.isEmpty()) return@withContext null
+        val scores = HashMap<String, Double>()
+        var films = 0.0
+        var shows = 0.0
+        for (title in watched.take(12)) {
+            val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE) ?: continue
+            val w = weight(title)
+            if (title.isSeries) shows += w else films += w
+            info.genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { scores[it] = (scores[it] ?: 0.0) + w }
+        }
+        val genre = scores.maxByOrNull { it.value }?.key ?: return@withContext null
+        val series = shows > films
+        val type = if (series) "tv" else "movie"
+        val genreId = TmdbUrls.genreId(genre, series) ?: return@withContext null
+        val seen = watched.map { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) }.toSet()
+        val index = libraryIndex()
+        val found = (1..2).flatMap { page ->
+            runCatching { index.find(TmdbParser.parseRecommendations(get(TmdbUrls.discover(type, genreId, page), key), type)) }.getOrDefault(emptyList())
+        }
+            .map { ChannelsRepository.asShow(it) }
+            .filterNot { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) in seen }
+            .distinctBy { it.kind + it.name }
+            .take(20)
+        if (found.size < 3) null else genre to found
+    }
+
     suspend fun recommendations(watched: List<WatchedTitle>, titles: Int = 3): List<Pair<WatchedTitle, List<VodRow>>> =
         withContext(Dispatchers.IO) {
             val key = settings.tmdbKey.first().trim()
