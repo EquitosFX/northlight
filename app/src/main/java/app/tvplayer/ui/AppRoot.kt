@@ -1172,7 +1172,9 @@ fun AppRoot(
                                 scope.launch {
                                     try {
                                         val shift = container.settings.catchupOffsetMinutes.first()
-                                        val item = container.playlists.catchupItem(channel, programme, shift)
+                                        // The copy of the channel playing now goes first: it's the one known to work.
+                                        val playing = controller.playingRow?.id?.takeIf { controller.current?.key == channel.key }
+                                        val item = container.playlists.catchupItem(channel, programme, shift, preferId = playing)
                                         // The player must be driven from the main thread.
                                         withContext(Dispatchers.Main) { playVod(item) }
                                     } catch (e: Exception) {

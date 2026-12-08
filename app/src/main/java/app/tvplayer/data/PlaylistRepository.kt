@@ -286,9 +286,24 @@ class PlaylistRepository(
      * The film-like item for watching [programme] again on [channel] (catch-up). Xtream Codes servers
      * want the start in their own local time, so the server's time zone is asked for once per playlist.
      */
-    suspend fun catchupItem(channel: LineupChannel, programme: ProgrammeEntity, shiftMinutes: Int = 0): VodItem = withContext(Dispatchers.IO) {
-        val row = channel.variantIds.firstNotNullOfOrNull { id -> db.channels().getBlocking(id)?.takeIf { (it.catchupDays ?: 0) > 0 } }
-            ?: throw IOException("This channel doesn't offer catch-up.")
+    suspend fun catchupItem(
+        channel: LineupChannel,
+        programme: ProgrammeEntity,
+        shiftMinutes: Int = 0,
+        /** The copy of the channel playing now, tried first (it's the one known to work). */
+        preferId: Long? = null,
+    ): VodItem = withContext(Dispatchers.IO) {
+        // Every copy of the channel that offers catch-up (other qualities, other providers), best first,
+        // the one playing now ahead of the rest: if one won't play the programme, the next is tried.
+        val ids = channel.variantIds.sortedBy { if (it == preferId) 0 else 1 }
+        val rows = ids.mapNotNull { id -> db.channels().getBlocking(id)?.takeIf { (it.catchupDays ?: 0) > 0 } }
+        if (rows.isEmpty()) throw IOException("This channel doesn't offer catch-up.")
+        val items = rows.mapNotNull { row -> runCatching { catchupFor(channel, programme, shiftMinutes, row) }.getOrNull() }
+        val first = items.firstOrNull() ?: catchupFor(channel, programme, shiftMinutes, rows.first())
+        first.copy(alternatives = items.drop(1))
+    }
+
+    private suspend fun catchupFor(channel: LineupChannel, programme: ProgrammeEntity, shiftMinutes: Int, row: ChannelEntity): VodItem {
         val playlist = db.playlists().getBlocking(row.playlistId) ?: throw IOException("That playlist no longer exists.")
         val type = row.catchupType ?: if (playlist.type == PlaylistEntity.TYPE_XTREAM) "xc" else null
         val zone = if (type == "xc" && playlist.type == PlaylistEntity.TYPE_XTREAM) {
@@ -307,7 +322,7 @@ class PlaylistRepository(
         } catch (e: CatchupException) {
             throw IOException(e.message)
         }
-        VodItem(
+        return VodItem(
             url = url,
             title = "${channel.name} · ${programme.title}",
             poster = channel.logo,
@@ -315,6 +330,10 @@ class PlaylistRepository(
             referrer = row.referrer,
             fromStart = true,
             catchupPlan = plan,
+            versionLabel = listOfNotNull(
+                app.tvplayer.core.channels.Quality.entries.firstOrNull { it.rank == row.quality }?.label?.takeIf { it.isNotEmpty() },
+                app.tvplayer.ui.components.Names.providers[row.playlistId].takeIf { channel.providers > 1 },
+            ).joinToString(" · ").ifEmpty { "another copy" },
         )
     }
 

@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.data.db.ProgrammeEntity
 import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.ui.components.PosterCopies
 import app.tvplayer.player.CallSteps
@@ -1003,6 +1004,26 @@ class ScreenshotTest {
             if (meridian.size != 2) problems += "Kept separate, each provider's Meridian One should be listed, but found ${meridian.size}"
             app.container.settings.setLinkProviders(true)
         }
+    }
+
+    /** Catch-up on a channel with two copies: if the first won't play the programme, the other copy is tried. */
+    @Test fun catchupTriesOtherCopies() = runBlocking<Unit>(Dispatchers.IO) {
+        val db = app.container.database
+        val first = db.channels().getBlocking(app.container.channels.lineup().channels.first { (it.catchupDays ?: 0) > 0 }.variantIds.first())!!
+        db.channels().insertAllBlocking(
+            listOf(first.copy(id = 0, name = first.baseName + " SD", quality = 1, url = first.url.replace(".ts", "-sd.ts"), remoteId = 9_900L)),
+        )
+        db.playlists().updateBlocking(db.playlists().getBlocking(first.playlistId)!!.copy(refreshedAt = System.currentTimeMillis()))
+        val channel = app.container.channels.lineup().channels.first { first.id in it.variantIds }
+        val programme = ProgrammeEntity(
+            playlistId = first.playlistId, channelGuideId = channel.guideId ?: "x",
+            start = System.currentTimeMillis() - 7_200_000, stop = System.currentTimeMillis() - 3_600_000, title = "Earlier",
+        )
+        val item = app.container.playlists.catchupItem(channel, programme, preferId = null)
+        if (item.alternatives.size != channel.variantIds.size - 1) {
+            problems += "Catch-up should keep the channel's other copies to try, but had ${item.alternatives.size} of ${channel.variantIds.size - 1}"
+        }
+        if (item.alternatives.any { it.catchupPlan == null }) problems += "Each other copy should be a catch-up of the same programme"
     }
 
     @Test fun reminderPopup() {

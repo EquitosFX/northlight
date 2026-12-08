@@ -161,12 +161,14 @@ class LivePlayerController(
     private fun fail(trouble: app.tvplayer.core.player.Trouble? = null, picture: String? = null) {
         val why = trouble ?: lastTrouble
         val item = vod
-        // A film with other versions: the next one is tried from the same point before giving up.
+        // A film with other versions, or a past programme from a channel with other copies: the next
+        // is tried from the same point before giving up.
         val next = item?.alternatives?.firstOrNull()
-        if (item != null && next != null && item.catchupPlan == null) {
-            val at = player.currentPosition.coerceAtLeast(0)
+        if (item != null && next != null) {
+            val at = mediaPosition().coerceAtLeast(0)
             app.tvplayer.ui.components.Timing.note("Film version", "${item.versionLabel ?: "First version"} wouldn't play; trying ${next.versionLabel ?: "another version"}")
-            versionNotice = "That version wouldn't play, so trying " + (next.versionLabel?.takeIf { it.isNotEmpty() } ?: "another version")
+            versionNotice = (if (item.catchupPlan != null) "That copy of the channel wouldn't play it, so trying " else "That version wouldn't play, so trying ") +
+                (next.versionLabel?.takeIf { it.isNotEmpty() } ?: "another version")
             val replacement = next.copy(alternatives = item.alternatives.drop(1))
             queue = queue.map { if (it.url == item.url) replacement else it }
             vod = replacement
