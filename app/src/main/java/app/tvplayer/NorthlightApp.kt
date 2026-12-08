@@ -94,6 +94,8 @@ class AppContainer(context: Context) {
         Room.databaseBuilder(appContext, AppDatabase::class.java, "northlight.db")
             // While the app is in early development a changed table layout simply rebuilds the database.
             .fallbackToDestructiveMigration()
+            // Screens keep reading while a playlist or guide is being saved (some boxes otherwise make them wait).
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
     }
 

@@ -1,5 +1,7 @@
 package app.tvplayer.data
 
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import app.tvplayer.core.backup.PlaylistBackup
 import app.tvplayer.player.CatchupPlan
 import java.time.ZoneOffset
@@ -387,8 +389,52 @@ class PlaylistRepository(
         }
     }
 
+    /** Downloads already made for the import in progress (address → file), read instead of the internet. */
+    @Volatile private var prefetched: Map<String, java.io.File> = emptyMap()
+
+    /**
+     * Downloads everything an import reads, all at once and to files, before the database is touched:
+     * an Xtream playlist's six lists (live, films and series, and their categories) together rather than
+     * one after another, and nothing held up while the database is being written. Whatever fails to
+     * download is simply read from the internet as before (and fails there with its own message).
+     */
+    private fun prefetch(playlist: PlaylistEntity): Map<String, java.io.File> {
+        val dir = guideDir ?: return emptyMap()
+        if (!dir.exists() && !dir.mkdirs()) return emptyMap()
+        if (dir.usableSpace < 500L * 1024 * 1024) return emptyMap()
+        val urls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
+            val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
+            listOf("get_live_categories", "get_live_streams", "get_vod_categories", "get_vod_streams", "get_series_categories", "get_series")
+                .map { XtreamUrls.api(account, it) }
+        } else {
+            listOf(playlist.address)
+        }
+        return downloadAll(dir, "import-${playlist.id}", urls)
+    }
+
+    /** [urls] downloaded side by side to files in [dir] (address → file); any that failed are left out. */
+    private fun downloadAll(dir: java.io.File, prefix: String, urls: List<String>): Map<String, java.io.File> =
+        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            urls.mapIndexed { index, url ->
+                async {
+                    val file = java.io.File(dir, "$prefix-$index.tmp")
+                    runCatching {
+                        fetch(url) { input -> file.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                        url to file
+                    }.getOrElse {
+                        file.delete()
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+
     private fun importInto(playlistId: Long, isNew: Boolean) {
         val playlist = db.playlists().getBlocking(playlistId) ?: throw IOException("That playlist no longer exists.")
+        val began = android.os.SystemClock.uptimeMillis()
+        state.value = ImportState.Working(playlist.name, "Downloading", 0)
+        prefetched = runCatching { prefetch(playlist) }.getOrDefault(emptyMap())
+        val downloaded = android.os.SystemClock.uptimeMillis()
         val imported = try {
             db.runInTransaction(
                 Callable {
@@ -418,7 +464,17 @@ class PlaylistRepository(
             // A playlist that never finished its first import is not kept.
             if (isNew) db.playlists().deleteBlocking(playlistId)
             throw e
+        } finally {
+            prefetched.values.forEach { it.delete() }
+            prefetched = emptyMap()
         }
+        // For Settings › Updates and diagnostics › Speed.
+        val saved = android.os.SystemClock.uptimeMillis()
+        app.tvplayer.ui.components.Timing.note(
+            "Playlist refresh",
+            "${playlist.name}: downloaded in ${"%.1f".format(java.util.Locale.UK, (downloaded - began) / 1000.0)} s, " +
+                "read and saved in ${"%.1f".format(java.util.Locale.UK, (saved - downloaded) / 1000.0)} s",
+        )
 
         val (updated, batch) = imported
         var programmes = 0
@@ -499,22 +555,29 @@ class PlaylistRepository(
         if (!dir.exists() && !dir.mkdirs()) return null
         if (dir.usableSpace < 500L * 1024 * 1024) return null
         state.value = ImportState.Working(playlist.name, "TV guide", 0)
-        val result = urls.mapIndexed { index, url ->
-            val file = java.io.File(dir, "guide-${playlist.id}-$index.tmp")
-            runCatching {
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                fetch(url) { input ->
-                    java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
+        // Several guides are downloaded side by side rather than one after another.
+        val result = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            urls.mapIndexed { index, url ->
+                async {
+                    val file = java.io.File(dir, "guide-${playlist.id}-$index.tmp")
+                    runCatching {
+                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        fetch(url) { input ->
+                            java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
+                        }
+                        file to digest.digest().joinToString("") { "%02x".format(it) }
+                    }
                 }
-                file to digest.digest().joinToString("") { "%02x".format(it) }
-            }.getOrElse {
-                file.delete()
+            }.awaitAll()
+        }.map { attempt ->
+            attempt.getOrElse {
                 // One broken guide out of several should not lose the others; a single one failing is an error.
                 if (urls.size == 1) throw it
                 null to null
             }
         }
-        return result
+        result.forEach { (file, hash) -> if (hash == null) file?.delete() }
+        return result.map { (file, hash) -> if (hash == null) null to null else file to hash }
     }
 
     /** One fingerprint for all of a playlist's guides, and its channels as they were matched to them. */
@@ -819,6 +882,8 @@ class PlaylistRepository(
     }
 
     private fun <T> fetch(url: String, block: (InputStream) -> T): T {
+        // Downloaded already for this import: read from the file.
+        prefetched[url]?.let { file -> return file.inputStream().buffered(64 * 1024).use { block(it) } }
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("The server answered with error ${response.code}.")
