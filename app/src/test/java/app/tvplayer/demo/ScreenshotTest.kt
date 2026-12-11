@@ -20,6 +20,7 @@ import java.time.LocalDate
 import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.db.ChannelEntity
+import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.core.mylist.Reminder
 import org.junit.rules.TestName
 import android.graphics.Bitmap
@@ -1311,7 +1312,7 @@ class ScreenshotTest {
      * the categories view, and Back returns to the library.
      */
     @Test fun library() {
-        app.container.myList.toggleWatch(app.tvplayer.core.mylist.WatchItem("movie", "Kingfisher", null, "", System.currentTimeMillis()))
+        app.container.myList.toggleWatch(WatchItem("movie", "Kingfisher", null, "", System.currentTimeMillis()))
         open(Dest.FILMS)
         press("right")
         expectShown("My list", "Films saved to My list have their own row in the library")
