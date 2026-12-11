@@ -18,7 +18,6 @@ import androidx.compose.ui.test.onNodeWithText
 import app.tvplayer.CrashLog
 import java.time.LocalDate
 import app.tvplayer.core.seasonal.Christmas
-import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.core.mylist.Reminder
