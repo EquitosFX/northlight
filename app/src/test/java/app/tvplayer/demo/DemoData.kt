@@ -231,7 +231,25 @@ object DemoData {
             path.contains("/trending/") -> {
                 val tv = path.contains("/tv/")
                 val page = url.queryParameter("page")?.toIntOrNull() ?: 1
-                val picks = if (page > 1) emptyList() else if (tv) series.take(3) else films.take(4)
+                val day = path.contains("/day")
+                val picks = when {
+                    page > 1 -> emptyList()
+                    // Trending today: a couple of the week's and some others.
+                    day -> if (tv) series.drop(1).take(3) else films.slice(listOf(0, 1, 6, 7, 8))
+                    else -> if (tv) series.take(3) else films.take(4)
+                }
+                reply(200, picks.withIndex().joinToString(",", "{\"results\":[", "]}") { (i, f) ->
+                    val dateKey = if (tv) "first_air_date" else "release_date"
+                    val titleKey = if (tv) "name" else "title"
+                    "{\"id\":${7000 + i},\"$titleKey\":\"${f.title}\",\"$dateKey\":\"${f.year}-03-01\"}"
+                })
+            }
+            // The library's charts: popular this month and the best rated.
+            path.endsWith("/popular") || path.endsWith("/top_rated") -> {
+                val tv = path.contains("/tv/")
+                val page = url.queryParameter("page")?.toIntOrNull() ?: 1
+                val pool = if (tv) series else films
+                val picks = if (page > 1) emptyList() else if (path.endsWith("/popular")) pool.drop(2).take(6) else pool.reversed().take(5)
                 reply(200, picks.withIndex().joinToString(",", "{\"results\":[", "]}") { (i, f) ->
                     val dateKey = if (tv) "first_air_date" else "release_date"
                     val titleKey = if (tv) "name" else "title"

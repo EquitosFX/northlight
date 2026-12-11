@@ -100,6 +100,8 @@ class VodBrowseState {
     /** Which tile was picked last ("row/title"). */
     var libraryFocus: String? = null
     internal var libraryHero: HeroPick? = null
+    /** The curated rows as last shown, so coming back shows them at once. */
+    internal var libraryShelves: Map<String, List<VodRow>>? = null
     val libraryList = androidx.compose.foundation.lazy.LazyListState()
     internal val libraryRows = HashMap<String, androidx.compose.foundation.lazy.LazyListState>()
 }
@@ -248,6 +250,7 @@ fun VodScreen(
                 state.showGrid = true
             },
             moving = moving,
+            watched = watched,
         )
         return
     }

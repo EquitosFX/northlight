@@ -155,6 +155,13 @@ interface ChannelDao {
     @Query("SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels WHERE id IN (:ids)")
     suspend fun vodRows(ids: List<Long>): List<VodRow>
 
+    /** Films or series whose names say 4K (or UHD, 2160p), newest stored first: the library's "In 4K" row. */
+    @Query(
+        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
+            "WHERE kind = :kind AND (name LIKE '%4K%' OR name LIKE '%UHD%' OR name LIKE '%2160%') ORDER BY id DESC LIMIT 600",
+    )
+    suspend fun fourK(kind: String): List<VodRow>
+
     /** Every film or series of [kind] with its group, in one read rather than one per group. */
     @Query(
         "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer, groupName FROM channels " +

@@ -89,16 +89,18 @@ internal data class HeroPick(
     val poster: String?,
     /** A line of its own, such as "S2 E4 · 12 min left". */
     val note: String? = null,
+    /** The row it's in ("No. 3 · Top 10 films this week"), shown above it. */
+    val from: String? = null,
 )
 
-private fun VodRow.pick() = HeroPick(name, kind, logo)
+private fun VodRow.pick(from: String?) = HeroPick(name, kind, logo, from = from)
 
 private val EpisodeSuffix = Regex(""" · S\d+ E\d+""")
 
 private fun Tile.pick(): HeroPick {
     val episode = EpisodeSuffix.containsMatchIn(vod?.title ?: title)
     val name = (vod?.title ?: title).substringBefore(" · ").trim()
-    return HeroPick(name, if (episode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, logo, caption)
+    return HeroPick(name, if (episode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, logo, caption, "Continue watching")
 }
 
 private val SideMargin = 48.dp
@@ -109,11 +111,16 @@ private val RowsTop = 246.dp
 /** How many titles a category's row shows before "See all". */
 private const val ROW_MAX = 24
 
+/** How long the library's rows are kept before they're worked out again. */
+private const val SHELVES_FRESH_MS = 12 * 3_600_000L
+
 /**
  * Films or Series as a library, like the big streaming apps: the highlighted title large at the top
- * (its artwork across the screen, its title logo, its details), and rows to move through underneath:
- * Continue watching, Top 10 this week, Trending now, then every category. "All categories" (and "See
- * all" at the end of each row) opens the categories-and-posters view.
+ * (its artwork across the screen, its title logo, its details), and a short list of curated rows to
+ * move through underneath: Continue watching, Top 10 this week, Because you watched, New on Skyfall,
+ * Trending today, Top 10 this month, a few genres, In 4K and Critically acclaimed (see
+ * [app.tvplayer.core.tmdb.Shelves]), then the playlist's categories as tiles. "All categories" opens
+ * the categories-and-posters view.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -130,36 +137,56 @@ internal fun LibraryView(
     onSeeAll: (group: String?, intoPosters: Boolean) -> Unit,
     /** The featured picture drifts slowly (kept still on less powerful boxes). */
     moving: Boolean,
+    watched: app.tvplayer.data.WatchedTitles? = null,
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
     val autoFocus = LocalAutoFocus.current
     val series = kind == ChannelEntity.KIND_SERIES
 
-    val trending by produceState<List<VodRow>?>(initialValue = null, kind) {
-        value = runCatching { if (metadata.hasKey()) channels.gatherVersions(metadata.trending(kind)) else emptyList() }.getOrDefault(emptyList())
-    }
-    val firstGroup = groups.firstOrNull()?.groupName
-    val firstGroupRows by produceState(initialValue = channels.cachedInGroup(kind, firstGroup), kind, firstGroup) {
-        value = channels.inGroup(kind, firstGroup)
+    val shelfList = remember(series) { app.tvplayer.core.tmdb.Shelves.of(series) }
+    // "Because you watched": the film (or series) watched most lately.
+    val becauseOf = remember(kind) { runCatching { watched?.ranked()?.firstOrNull { it.isSeries == series } }.getOrNull() }
+    val hasKey by produceState<Boolean?>(initialValue = null) { value = metadata.hasKey() }
+    val shelves by produceState<Map<String, List<VodRow>>?>(initialValue = state.libraryShelves, kind) {
+        val saved = metadata.savedShelves(kind)
+        suspend fun gathered(found: Map<String, List<VodRow>>) =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { found.mapValues { channels.gatherVersions(it.value) } }
+        if (saved != null) value = gathered(saved.second).also { state.libraryShelves = it }
+        if (saved == null || System.currentTimeMillis() - saved.first > SHELVES_FRESH_MS) {
+            // Last time's rows are showing: work the new ones out once the box is quiet.
+            if (saved != null) app.tvplayer.ui.components.Quiet.await()
+            // Only its name and kind are needed to find what TMDB suggests for it.
+            val because = becauseOf?.let { VodRow(0, 0, kind, it.name, "", null, "", null, null, null) }
+            val recent = if (groups.any { it.groupName == ChannelsRepository.RECENTLY_ADDED }) {
+                runCatching { channels.inGroup(kind, ChannelsRepository.RECENTLY_ADDED).take(20) }.getOrDefault(emptyList())
+            } else emptyList()
+            val fresh = runCatching { metadata.shelves(kind, because, recent) }.getOrNull()
+            if (fresh != null) value = gathered(fresh).also { state.libraryShelves = it }
+        }
     }
 
-    // The rows, in order. Top 10 and Trending wait for TMDB; Continue watching is the viewer's own.
-    val top = trending.orEmpty()
+    fun shelfTitle(shelf: app.tvplayer.core.tmdb.Shelves.Shelf): String =
+        if (shelf.source == app.tvplayer.core.tmdb.Shelves.Source.BECAUSE) {
+            "Because you watched " + (becauseOf?.name?.let { Names.title(it) }?.replaceFirstChar { it.uppercase() } ?: "")
+        } else shelf.title
+
+    // The rows, in order: Continue watching, the curated rows that have titles, then the categories as tiles.
+    val filled = shelfList.filter { !shelves?.get(it.id).isNullOrEmpty() }
     val rowKeys = buildList {
         add("bar")
         if (resume.isNotEmpty()) add("resume")
-        if (top.size >= 3) add("top10")
-        if (top.size > 10) add("trending")
-        groups.forEach { add("g:" + (it.groupName ?: "")) }
+        filled.forEach { add("s:" + it.id) }
+        // Without TMDB (no key), a few of the playlist's own categories fill in.
+        if (hasKey == false) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
+        if (groups.size > 1) add("categories")
     }
     val firstContent = rowKeys.getOrNull(1)
 
     var highlighted by remember(kind) { mutableStateOf(state.libraryHero) }
     val shown = highlighted
         ?: resume.firstOrNull()?.pick()
-        ?: top.firstOrNull()?.pick()
-        ?: firstGroupRows?.firstOrNull()?.pick()
+        ?: filled.firstOrNull()?.let { shelf -> shelves?.get(shelf.id)?.firstOrNull()?.pick(shelfTitle(shelf)) }
     val info by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown) {
         val pick = shown ?: return@produceState
         value = metadata.peek(pick.name, pick.kind)
@@ -196,6 +223,13 @@ internal fun LibraryView(
         runCatching { firstFocus.requestFocus() }
     }
 
+    fun openRow(row: VodRow, focusKey: String) {
+        holdFocus()
+        state.libraryFocus = focusKey
+        state.returnToLibrary = true
+        onOpen(row)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // The featured artwork, across the top right, melting into the page on the left and below.
         val backdrop = info?.backdrop?.takeIf { GpuProbe.hide != GpuProbe.Part.BACKDROP }
@@ -221,11 +255,7 @@ internal fun LibraryView(
         ) {
             val pick = shown ?: return@Column
             Label(
-                text = when {
-                    resume.any { it.pick() == pick } -> "CONTINUE WATCHING"
-                    top.take(10).any { it.name == pick.name } -> "TOP 10 THIS WEEK · NO. ${top.take(10).indexOfFirst { it.name == pick.name } + 1}"
-                    else -> if (series) "SERIES" else "FILM"
-                },
+                text = (pick.from ?: if (series) "Series" else "Film").uppercase(),
                 style = AppType.overline,
                 color = colors.accent,
             )
@@ -306,41 +336,70 @@ internal fun LibraryView(
                                         )
                                     }
                                 }
-                                rowKey == "top10" -> TitleRow(title = "Top 10 this week", key = rowKey, state = state) {
-                                    itemsIndexed(top.take(10), key = { _, row -> row.id }) { index, row ->
-                                        val focusKey = "top10/${row.id}"
-                                        Top10Tile(
-                                            rank = index + 1,
-                                            row = row,
-                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
-                                            onFocus = { highlight(row.pick()) },
-                                            onClick = {
-                                                holdFocus()
-                                                state.libraryFocus = focusKey
-                                                state.returnToLibrary = true
-                                                onOpen(row)
-                                            },
-                                        )
+                                rowKey.startsWith("s:") -> {
+                                    val shelf = shelfList.first { "s:" + it.id == rowKey }
+                                    val title = shelfTitle(shelf)
+                                    val rows = shelves?.get(shelf.id).orEmpty()
+                                    TitleRow(title = title, key = rowKey, state = state) {
+                                        itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
+                                            val focusKey = "$rowKey/${row.id}"
+                                            val first = entry?.takeIf { index == 0 }
+                                            when (shelf.look) {
+                                                app.tvplayer.core.tmdb.Shelves.Look.TOP10 -> Top10Tile(
+                                                    rank = index + 1,
+                                                    row = row,
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    onFocus = { highlight(row.pick("No. ${index + 1} · $title")) },
+                                                    onClick = { openRow(row, focusKey) },
+                                                )
+                                                app.tvplayer.core.tmdb.Shelves.Look.WIDE -> WideTile(
+                                                    title = Names.title(row.name),
+                                                    caption = Names.shown(row.name).tagLine.ifEmpty { null },
+                                                    name = row.name,
+                                                    kind = row.kind,
+                                                    fallback = row.logo,
+                                                    progress = null,
+                                                    metadata = metadata,
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    onFocus = { highlight(row.pick(title)) },
+                                                    onClick = { openRow(row, focusKey) },
+                                                )
+                                                app.tvplayer.core.tmdb.Shelves.Look.POSTER -> LibraryPoster(
+                                                    row = row,
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    onFocus = { highlight(row.pick(title)) },
+                                                    onClick = { openRow(row, focusKey) },
+                                                )
+                                            }
+                                        }
+                                        // New on Skyfall ends with everything recently added, in the categories view.
+                                        if (shelf.source == app.tvplayer.core.tmdb.Shelves.Source.RECENT) {
+                                            item(key = "see-all") {
+                                                val focusKey = "$rowKey/see-all"
+                                                SeeAllTile(
+                                                    count = groups.firstOrNull { it.groupName == ChannelsRepository.RECENTLY_ADDED }?.count ?: 0,
+                                                    modifier = Modifier.restoreFocus(state, focusKey, null),
+                                                    onClick = {
+                                                        holdFocus()
+                                                        state.libraryFocus = focusKey
+                                                        onSeeAll(ChannelsRepository.RECENTLY_ADDED, true)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                rowKey == "trending" -> TitleRow(title = "Trending now", key = rowKey, state = state) {
-                                    itemsIndexed(top.drop(10).take(20), key = { _, row -> row.id }) { index, row ->
-                                        val focusKey = "trending/${row.id}"
-                                        WideTile(
-                                            title = Names.title(row.name),
-                                            caption = Names.shown(row.name).tagLine.ifEmpty { null },
-                                            name = row.name,
-                                            kind = row.kind,
-                                            fallback = row.logo,
-                                            progress = null,
-                                            metadata = metadata,
+                                rowKey == "categories" -> TitleRow(title = "Browse by category", key = rowKey, state = state) {
+                                    itemsIndexed(groups, key = { _, g -> g.groupName ?: "" }) { index, group ->
+                                        val focusKey = "categories/" + (group.groupName ?: "")
+                                        CategoryTile(
+                                            name = categoryLabel(group.groupName),
+                                            count = group.count,
                                             modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
-                                            onFocus = { highlight(row.pick()) },
                                             onClick = {
                                                 holdFocus()
                                                 state.libraryFocus = focusKey
-                                                state.returnToLibrary = true
-                                                onOpen(row)
+                                                onSeeAll(group.groupName, true)
                                             },
                                         )
                                     }
@@ -354,13 +413,8 @@ internal fun LibraryView(
                                         state = state,
                                         channels = channels,
                                         entry = entry,
-                                        onFocus = { highlight(it.pick()) },
-                                        onOpen = { row, focusKey ->
-                                            holdFocus()
-                                            state.libraryFocus = focusKey
-                                            state.returnToLibrary = true
-                                            onOpen(row)
-                                        },
+                                        onFocus = { highlight(it.pick(categoryLabel(group.groupName))) },
+                                        onOpen = { row, focusKey -> openRow(row, focusKey) },
                                         onSeeAll = { focusKey ->
                                             holdFocus()
                                             state.libraryFocus = focusKey
@@ -373,6 +427,35 @@ internal fun LibraryView(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun categoryLabel(group: String?): String = when (group) {
+    ChannelsRepository.RECENTLY_ADDED -> "Recently added"
+    TRENDING -> "Trending now"
+    null -> "Other"
+    else -> group
+}
+
+/** A playlist category as a tile, in "Browse by category": its name and how many titles it has. */
+@Composable
+private fun CategoryTile(name: String, count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = AppTheme.colors
+    FocusSurface(
+        onClick = onClick,
+        modifier = modifier
+            .width(176.dp)
+            .height(76.dp),
+        shape = RoundedCornerShape(10.dp),
+        focusScale = 1.06f,
+    ) { focused ->
+        Column(
+            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Label(text = name, style = AppType.title, maxLines = 2, color = if (focused) colors.text else colors.text)
+            if (count > 0) Label(text = "$count titles", style = AppType.caption, color = colors.textFaint)
         }
     }
 }
@@ -435,11 +518,7 @@ private fun CategoryRow(
     val rows by produceState(initialValue = channels.cachedInGroup(kind, group.groupName)?.take(ROW_MAX), kind, group.groupName) {
         value = channels.inGroup(kind, group.groupName).take(ROW_MAX)
     }
-    val label = when (group.groupName) {
-        ChannelsRepository.RECENTLY_ADDED -> "Recently added"
-        null -> "Other"
-        else -> group.groupName
-    }
+    val label = categoryLabel(group.groupName)
     val list = rows.orEmpty()
     TitleRow(title = label, key = rowKey, state = state, count = group.count.takeIf { it > 0 }?.toString()) {
         itemsIndexed(list, key = { _, row -> row.id }) { index, row ->

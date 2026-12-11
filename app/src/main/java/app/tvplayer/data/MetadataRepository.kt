@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import okhttp3.OkHttpClient
@@ -513,6 +514,87 @@ class MetadataRepository(
                 .forEach(::add)
         }
         found.values.toList().also { christmasFound = stamp to it }
+    }
+
+    private val shelvesFound = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Map<String, List<VodRow>>>>()
+
+    private fun shelvesFile(kind: String): java.io.File? = extrasFile?.parentFile?.resolve("shelves-$kind.txt")
+
+    /**
+     * The library's rows from last time (titles still in the playlists) and when they were worked out,
+     * straight away: kept in memory, and on disk for the next start.
+     */
+    suspend fun savedShelves(kind: String): Pair<Long, Map<String, List<VodRow>>>? = withContext(Dispatchers.IO) {
+        shelvesFound[kind]?.let { return@withContext it }
+        val file = shelvesFile(kind)?.takeIf { it.exists() } ?: return@withContext null
+        runCatching {
+            val lines = file.readLines()
+            val at = lines.first().toLong()
+            val wanted = lines.drop(1).mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size < 2) null else parts[0] to parts[1].split(',').mapNotNull { it.toLongOrNull() }
+            }
+            val byId = db.channels().vodRows(wanted.flatMap { it.second }.distinct()).associateBy { it.id }
+            val map = wanted.associate { (id, ids) -> id to ids.mapNotNull { byId[it] }.map { ChannelsRepository.asShow(it) } }
+            (at to map).also { shelvesFound[kind] = it }
+        }.getOrNull()
+    }
+
+    /** How the library's rows were last worked out, for Settings › Speed. */
+    @Volatile var lastShelfSteps: String? = null
+        private set
+
+    /**
+     * Works out the library's rows (see [app.tvplayer.core.tmdb.Shelves]) for films or series: TMDB's charts
+     * and genres matched to the playlists, films like [because], the playlist's [recent] additions and
+     * its 4K titles. TMDB's rows are empty without a key; if TMDB can't be reached, last time's are kept.
+     */
+    suspend fun shelves(kind: String, because: VodRow?, recent: List<VodRow>): Map<String, List<VodRow>> = withContext(Dispatchers.IO) {
+        val started = android.os.SystemClock.uptimeMillis()
+        val series = kind == ChannelEntity.KIND_SERIES
+        val type = if (series) "tv" else "movie"
+        val shelves = app.tvplayer.core.tmdb.Shelves.of(series)
+        val key = settings.tmdbKey.first().trim()
+        val index = libraryIndex()
+        val found = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
+        val gate = kotlinx.coroutines.sync.Semaphore(4)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        kotlinx.coroutines.coroutineScope {
+            shelves.map { shelf ->
+                async {
+                    found[shelf.id] = when (shelf.source) {
+                        app.tvplayer.core.tmdb.Shelves.Source.TMDB -> if (key.isEmpty()) emptyList() else shelf.urls.map { url ->
+                            async {
+                                gate.withPermit {
+                                    runCatching { index.find(TmdbParser.parseRecommendations(get(url, key), type)) }
+                                        .onFailure { failures.incrementAndGet() }.getOrDefault(emptyList())
+                                }
+                            }
+                        }.awaitAll().flatten()
+                        app.tvplayer.core.tmdb.Shelves.Source.BECAUSE -> because?.let { runCatching { like(it) }.getOrNull() }.orEmpty()
+                        app.tvplayer.core.tmdb.Shelves.Source.RECENT -> recent
+                        app.tvplayer.core.tmdb.Shelves.Source.FOUR_K ->
+                            db.channels().fourK(kind).filter { app.tvplayer.core.vod.VodVersions.quality(it.name) == 4 }
+                    }.map { ChannelsRepository.asShow(it) }.filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
+                }
+            }.awaitAll()
+        }
+        var filled = app.tvplayer.core.tmdb.Shelves.fill(shelves, found) { app.tvplayer.core.vod.VodVersions.key(it.name) }
+        // TMDB unreachable: keep last time's charts rather than losing them.
+        val tmdbIds = shelves.filter { it.source == app.tvplayer.core.tmdb.Shelves.Source.TMDB }.map { it.id }
+        val previous = savedShelves(kind)?.second
+        if (key.isNotEmpty() && previous != null && tmdbIds.all { filled[it].isNullOrEmpty() }) {
+            filled = filled.mapValues { (id, rows) -> if (id in tmdbIds) previous[id].orEmpty() else rows }
+        }
+        val now = System.currentTimeMillis()
+        shelvesFound[kind] = now to filled
+        runCatching {
+            shelvesFile(kind)?.writeText(now.toString() + "\n" + filled.entries.joinToString("\n") { (id, rows) -> id + "\t" + rows.joinToString(",") { it.id.toString() } })
+        }
+        lastShelfSteps = "${filled.values.count { it.isNotEmpty() }} rows, ${filled.values.sumOf { it.size }} titles in " +
+            "${android.os.SystemClock.uptimeMillis() - started} ms" + if (failures.get() > 0) " (${failures.get()} TMDB pages failed)" else ""
+        app.tvplayer.ui.components.Timing.note("Library rows ($kind)", lastShelfSteps!!)
+        filled
     }
 
     /** One build of the library index at a time: Home's rows, Trending and "Films like" all ask for it at once. */

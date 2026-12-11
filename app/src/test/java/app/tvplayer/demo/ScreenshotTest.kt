@@ -1320,42 +1320,68 @@ class ScreenshotTest {
         shot("11a-films-library")
 
         press("down")
-        expectShown("Top 10 this week", "TMDB's trending films make a Top 10 row")
+        expectShown("Top 10 films this week", "TMDB's trending films make a Top 10 row")
         expectFocus("The Lantern Coast", "Down to the Top 10, at number one")
-        expectShown("TOP 10 THIS WEEK", "The featured title says it's in the Top 10")
+        expectShown("NO. 1 · TOP 10 FILMS THIS WEEK", "The featured title says where it is in the Top 10")
         press("right")
         expectFocus("Harbour of Glass", "Along the Top 10")
         expectShown("estranged sisters", "The featured title follows the highlight")
         shot("11b-films-top10")
 
+        // The curated rows: a short list, not every category.
+        for (row in listOf("Because you watched Ember Valley", "New on Skyfall", "Trending today", "Top 10 this month", "Critically acclaimed", "Browse by category")) {
+            if (!library(row)) problems += "The Films library should have a \"$row\" row"
+        }
         press("down")
-        expectShown("Recently added", "Then the categories, each a row")
+        expectShown("BECAUSE YOU WATCHED", "Down to Because you watched")
         val picked = focusedText()
-        if (picked == "(nothing focused)" || picked.contains("Top 10")) problems += "Down from the Top 10 should reach a category's posters: $picked"
+        if (picked == "(nothing focused)" || picked.contains("Harbour")) problems += "Down from the Top 10 should reach Because you watched: $picked"
         press("ok")
         expectFocus("Play", "A poster in the library opens its film's page")
         press("back")
         val back = focusedText()
         if (back != picked) problems += "Back from a film's page should return to the same poster: was \"$picked\", now \"$back\""
 
-        // Along a category's row to its end: See all opens it in the categories view.
-        moveTo("See all", "right", max = 30, step = "Along Recently added to See all")
+        // New on Skyfall ends with See all, which opens Recently added in the categories view.
+        press("down")
+        expectShown("NEW ON SKYFALL", "Down to New on Skyfall")
+        moveTo("See all", "right", max = 30, step = "Along New on Skyfall to See all")
         press("ok")
         expectShown("Added today", "See all opens Recently added in the categories view")
         expectPanel(open = false, step = "The categories view from the library")
         press("back")
         expectFocus("See all", "Back from the categories view returns to See all")
 
+        // Browse by category, at the bottom: a category's tile opens it.
+        repeat(16) { if (!(focusedText().endsWith("titles") && !focusedText().contains("See all"))) press("down") }
+        val category = focusedText()
+        if (!category.endsWith("titles")) problems += "Down to Browse by category: focus on \"$category\""
+        shot("11c-library-categories-row")
+        press("ok")
+        expectPanel(open = false, step = "A category tile opens the categories view")
+        press("back")
+        expectFocus(category, "Back returns to the category's tile")
+
         // All categories, above the rows.
-        repeat(4) { if (!focusedText().contains("All categories")) press("up") }
+        repeat(20) { if (!focusedText().contains("All categories")) press("up") }
         expectFocus("All categories", "Up to All categories")
         press("ok")
-        expectFocus("Recently added", "All categories opens the categories view at the chosen category")
-        shot("11c-library-all-categories")
+        shot("11d-library-all-categories")
         press("back")
         expectFocus("All categories", "Back returns to the library")
         press("left")
         expectPanel(open = true, step = "Left from the library to the menu")
+    }
+
+    /** Whether the library has a row called [title] (rows further down aren't drawn until scrolled to, so asks the screen's list). */
+    private fun library(title: String): Boolean {
+        if (isShown(title)) return true
+        val shelves = app.container.metadata.let { runBlocking(Dispatchers.IO) { it.savedShelves(ChannelEntity.KIND_MOVIE) } }?.second.orEmpty()
+        val ids = mapOf(
+            "Because you watched Ember Valley" to "because", "New on Skyfall" to "recent", "Trending today" to "trending-day",
+            "Top 10 this month" to "top-month", "Critically acclaimed" to "acclaimed",
+        )
+        return ids[title]?.let { !shelves[it].isNullOrEmpty() } ?: (title == "Browse by category")
     }
 
     @Test fun series() {
