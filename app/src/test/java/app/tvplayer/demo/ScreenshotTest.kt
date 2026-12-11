@@ -99,6 +99,9 @@ class ScreenshotTest {
         app.container.testResponder = DemoData.responder()
         // The welcome test starts from a fresh install with no playlist.
         if (testName.methodName != "welcome") runBlocking(Dispatchers.IO) { DemoData.fill(app.container, ::image) }
+        // Films and Series open as a library; the older walks go through the categories view (still offered
+        // in Settings › Appearance), and the library has walks of its own.
+        runBlocking(Dispatchers.IO) { app.container.settings.setLibraryView(testName.methodName.startsWith("library")) }
     }
 
     @After
@@ -1300,6 +1303,59 @@ class ScreenshotTest {
         press("left")
         expectFocus("Films", "Left back to the menu")
         expectPanel(open = true, step = "Back in the menu from Films")
+    }
+
+    /**
+     * Films as a library: the featured title large at the top, then rows (Continue watching, Top 10 this
+     * week, then each category). A title's page and Back return to the same tile; All categories opens
+     * the categories view, and Back returns to the library.
+     */
+    @Test fun library() {
+        open(Dest.FILMS)
+        press("right")
+        expectFocus("Ember Valley", "Into the Films library: Continue watching comes first")
+        expectShown("Continue watching", "The library has a Continue watching row")
+        expectShown("CONTINUE WATCHING", "The featured title says it's being watched")
+        expectShown("When wildfire cuts off", "The featured title shows its description")
+        shot("11a-films-library")
+
+        press("down")
+        expectShown("Top 10 this week", "TMDB's trending films make a Top 10 row")
+        expectFocus("The Lantern Coast", "Down to the Top 10, at number one")
+        expectShown("TOP 10 THIS WEEK", "The featured title says it's in the Top 10")
+        press("right")
+        expectFocus("Harbour of Glass", "Along the Top 10")
+        expectShown("estranged sisters", "The featured title follows the highlight")
+        shot("11b-films-top10")
+
+        press("down")
+        expectShown("Recently added", "Then the categories, each a row")
+        val picked = focusedText()
+        if (picked == "(nothing focused)" || picked.contains("Top 10")) problems += "Down from the Top 10 should reach a category's posters: $picked"
+        press("ok")
+        expectFocus("Play", "A poster in the library opens its film's page")
+        press("back")
+        val back = focusedText()
+        if (back != picked) problems += "Back from a film's page should return to the same poster: was \"$picked\", now \"$back\""
+
+        // Along a category's row to its end: See all opens it in the categories view.
+        moveTo("See all", "right", max = 30, step = "Along Recently added to See all")
+        press("ok")
+        expectShown("Added today", "See all opens Recently added in the categories view")
+        expectPanel(open = false, step = "The categories view from the library")
+        press("back")
+        expectFocus("See all", "Back from the categories view returns to See all")
+
+        // All categories, above the rows.
+        repeat(4) { if (!focusedText().contains("All categories")) press("up") }
+        expectFocus("All categories", "Up to All categories")
+        press("ok")
+        expectFocus("Recently added", "All categories opens the categories view at the chosen category")
+        shot("11c-library-all-categories")
+        press("back")
+        expectFocus("All categories", "Back returns to the library")
+        press("left")
+        expectPanel(open = true, step = "Left from the library to the menu")
     }
 
     @Test fun series() {

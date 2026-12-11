@@ -281,6 +281,10 @@ fun AppRoot(
     // Kept here so Films and Series reopen where the viewer left them after watching something.
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
+    // Films and Series as a library (rows under a featured title) unless the categories view is chosen.
+    val libraryChosen by container.settings.libraryView.collectAsStateWithLifecycle(initialValue = null)
+    // The speed test looks at the library even when the categories view is chosen.
+    var speedLibrary by remember { mutableStateOf(false) }
     val movieNightState = remember { MovieNightState() }
 
     // A person's page sits over whatever section opened it; Back returns there.
@@ -566,7 +570,11 @@ fun AppRoot(
                 delay(600)
                 speedTest.found("TV guide, moving along: " + SpeedTest.smoothness(guideMemory.frames))
 
-                // Films and Series: opening, then moving through them.
+                // Films and Series: opening, then moving through them (in the categories view; the
+                // library is looked at afterwards).
+                val gridBefore = filmsState.showGrid to seriesState.showGrid
+                filmsState.showGrid = true
+                seriesState.showGrid = true
                 for ((section, name) in listOf(Dest.FILMS to "Films", Dest.SERIES to "Series")) {
                     speedTest.doing("$name: opening")
                     since = android.os.SystemClock.uptimeMillis()
@@ -611,6 +619,46 @@ fun AppRoot(
                     // Whether the pictures themselves are heavy: how many loaded and how long each took to unpack.
                     speedTest.found("$name posters: " + app.tvplayer.ui.components.PictureStats.summary())
                 }
+
+                // The Films library: down through its rows and along one, then the same with the featured
+                // picture kept still, to see what its slow drift costs.
+                run {
+                    speedTest.doing("Films library: opening")
+                    filmsState.showGrid = false
+                    speedLibrary = true
+                    goTo(Dest.FILMS)
+                    delay(2_500)
+                    val watch = screenWatches.getOrPut(Dest.FILMS) { app.tvplayer.ui.components.FrameWatch("${Dest.FILMS.label} moving") }
+                    speedTest.doing("Films library: down the rows")
+                    SpeedTest.reset(watch)
+                    app.tvplayer.ui.components.PictureStats.reset()
+                    repeat(5) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN); delay(450) }
+                    delay(600)
+                    val down = SpeedTest.smoothness(watch)
+                    speedTest.found("Films library, down the rows: $down")
+                    speedTest.doing("Films library: along a row")
+                    SpeedTest.reset(watch)
+                    SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT, holdMillis = 2_000)
+                    delay(600)
+                    speedTest.found("Films library, along a row: " + SpeedTest.smoothness(watch))
+                    speedTest.found("Films library pictures: " + app.tvplayer.ui.components.PictureStats.summary())
+                    // Sitting still on a title, with the picture drifting and then kept still.
+                    val compare = mutableListOf<String>()
+                    for (still in listOf(false, true)) {
+                        app.tvplayer.ui.vod.LibraryLook.forceStill = still
+                        delay(1_200)
+                        SpeedTest.reset(watch)
+                        delay(2_500)
+                        compare += (if (still) "picture still: " else if (container.lowPower) "as normal (kept still on this box): " else "picture drifting: ") + SpeedTest.lateAndChip(watch)
+                    }
+                    app.tvplayer.ui.vod.LibraryLook.forceStill = false
+                    speedTest.found("Films library, resting on a title: " + compare.joinToString("; "))
+                    speedLibrary = false
+                    filmsState.libraryFocus = null
+                    filmsState.libraryList.requestScrollToItem(0)
+                }
+                filmsState.showGrid = gridBefore.first
+                seriesState.showGrid = gridBefore.second
 
                 // Three channels watched recently (most likely to be working): how long each takes to show a picture.
                 val picks = history.take(3).map { it.key to it.name }.ifEmpty {
@@ -1040,7 +1088,11 @@ fun AppRoot(
                             onTile = { tile -> openRecent(tile) },
                         )
                     }
-                    Dest.FILMS -> VodScreen(
+                    Dest.FILMS -> if (libraryChosen != null) VodScreen(
+                        libraryView = libraryChosen == true || speedLibrary,
+                        resume = continueWatching.filter { !EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
+                        onResume = { tile -> openTile(tile) },
+                        moving = !container.lowPower,
                         kind = ChannelEntity.KIND_MOVIE,
                         state = filmsState,
                         channels = container.channels,
@@ -1055,7 +1107,11 @@ fun AppRoot(
                         watched = container.watched,
                         myList = container.myList,
                     )
-                    Dest.SERIES -> VodScreen(
+                    Dest.SERIES -> if (libraryChosen != null) VodScreen(
+                        libraryView = libraryChosen == true || speedLibrary,
+                        resume = continueWatching.filter { EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
+                        onResume = { tile -> openTile(tile) },
+                        moving = !container.lowPower,
                         kind = ChannelEntity.KIND_SERIES,
                         state = seriesState,
                         channels = container.channels,

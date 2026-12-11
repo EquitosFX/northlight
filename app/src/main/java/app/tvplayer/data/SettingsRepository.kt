@@ -34,6 +34,7 @@ class SettingsRepository(private val context: Context) {
     private val matchFrameRateKey = androidx.datastore.preferences.core.booleanPreferencesKey("match_frame_rate")
     private val decodeSurroundKey = androidx.datastore.preferences.core.booleanPreferencesKey("decode_surround")
     private val linkProvidersKey = androidx.datastore.preferences.core.booleanPreferencesKey("link_providers")
+    private val libraryViewKey = androidx.datastore.preferences.core.booleanPreferencesKey("library_view")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
     private val subtitleLookKey = stringPreferencesKey("subtitle_look")
     private val osKeyKey = stringPreferencesKey("opensubtitles_key")
@@ -113,6 +114,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLinkProviders(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[linkProvidersKey] = on }
+    }
+
+    /** Films and Series open as a library (featured title and rows) unless the categories view is chosen. */
+    val libraryView: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[libraryViewKey] ?: true }
+
+    suspend fun setLibraryView(on: Boolean) {
+        context.settingsStore.edit { prefs -> prefs[libraryViewKey] = on }
     }
 
     suspend fun setMatchFrameRate(on: Boolean) {

@@ -66,7 +66,31 @@ fun AppearancePane(
                 )
             }
         }
+        if (themes && settings != null) LibraryLayoutOptions(settings)
         if (guide && settings != null) GuideLookOptions(settings)
+    }
+}
+
+/** Settings › Appearance: whether Films and Series open as a library (rows) or as categories and posters. */
+@Composable
+private fun LibraryLayoutOptions(settings: app.tvplayer.data.SettingsRepository) {
+    val colors = AppTheme.colors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val library by settings.libraryView.collectAsStateWithLifecycle(initialValue = true)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp, bottom = 24.dp)) {
+        Label(text = "Films and Series", style = AppType.titleLarge)
+        Label(
+            text = "Library: the highlighted title large at the top, with rows to browse (Continue watching, Top 10, " +
+                "Trending, then each category). Categories: the list of categories with posters beside it. " +
+                "The library's All categories button opens the categories view either way.",
+            style = AppType.body,
+            color = colors.textDim,
+            maxLines = 4,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceChip("Library", library) { scope.launch { settings.setLibraryView(true) } }
+            ChoiceChip("Categories", !library) { scope.launch { settings.setLibraryView(false) } }
+        }
     }
 }
 

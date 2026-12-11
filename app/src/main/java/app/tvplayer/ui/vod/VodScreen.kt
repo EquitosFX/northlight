@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.delay
@@ -90,6 +91,17 @@ class VodBrowseState {
     var returnTo by mutableStateOf<Dest?>(null)
     /** Pages opened one from another ("Films like"): Back steps back through them. */
     val trail = androidx.compose.runtime.mutableStateListOf<VodRow>()
+
+    // The library view (rows under a featured title).
+    /** The categories view, opened from the library ("All categories", "See all"); Back returns to the library. */
+    var showGrid by mutableStateOf(false)
+    /** Set when leaving the library for a title or the categories view, so the picked tile takes focus again. */
+    var returnToLibrary by mutableStateOf(false)
+    /** Which tile was picked last ("row/title"). */
+    var libraryFocus: String? = null
+    internal var libraryHero: HeroPick? = null
+    val libraryList = androidx.compose.foundation.lazy.LazyListState()
+    internal val libraryRows = HashMap<String, androidx.compose.foundation.lazy.LazyListState>()
 }
 
 private val SideMargin = 48.dp
@@ -110,6 +122,13 @@ fun VodScreen(
     onReturn: (Dest) -> Unit = {},
     watched: WatchedTitles? = null,
     myList: MyListRepository? = null,
+    /** Show the library (featured title and rows) rather than the categories and posters. */
+    libraryView: Boolean = false,
+    /** Films (or episodes) to carry on with, for the library's first row. */
+    resume: List<app.tvplayer.ui.home.Tile> = emptyList(),
+    onResume: (app.tvplayer.ui.home.Tile) -> Unit = {},
+    /** The library's featured picture drifts slowly (kept still on less powerful boxes). */
+    moving: Boolean = false,
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
@@ -208,6 +227,30 @@ fun VodScreen(
         state.group = list.first().groupName
         state.groupChosen = true
     }
+    if (libraryView && !state.showGrid) {
+        LibraryView(
+            kind = kind,
+            groups = list.filter { it.groupName != TRENDING },
+            state = state,
+            channels = channels,
+            metadata = metadata,
+            resume = resume,
+            onResume = onResume,
+            onOpen = { row ->
+                if (row.kind == ChannelEntity.KIND_SERIES) state.series = row else state.film = row
+            },
+            onSeeAll = { group, intoPosters ->
+                if (group != null || intoPosters) {
+                    state.group = group
+                    state.lastIndex = 0
+                }
+                state.returnToGrid = intoPosters
+                state.showGrid = true
+            },
+            moving = moving,
+        )
+        return
+    }
 
     val items by produceState(initialValue = channels.cachedInGroup(kind, state.group), kind, state.group) {
         if (state.group == TRENDING) {
@@ -243,7 +286,13 @@ fun VodScreen(
         state.returnToGrid = false
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    var gridFocused by remember { mutableStateOf(false) }
+    BackHandler(enabled = libraryView && state.showGrid && gridFocused) {
+        holdFocus()
+        state.showGrid = false
+        state.returnToLibrary = true
+    }
+    Box(modifier = Modifier.fillMaxSize().onFocusChanged { gridFocused = it.hasFocus }) {
     val backdrop = highlightInfo?.backdrop?.takeIf { shown != null && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.BACKDROP }
     if (backdrop != null) {
         Box(
@@ -438,38 +487,44 @@ internal fun PosterCard(
             outlined = false,
         ) { focused ->
             LaunchedEffect(focused) { if (focused) onFocus() }
-            // The title stays underneath, so it shows if the poster is missing or fails to load.
-            Label(
-                text = Names.title(row.name),
-                style = AppType.label,
-                color = colors.textDim,
-                maxLines = 4,
-                modifier = Modifier.padding(8.dp),
-            )
-            // The playlist's picture; if it's missing or won't load, TMDB's poster instead.
-            val lookup = LocalPosterLookup.current
-            var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
-            val fallback by produceState<String?>(initialValue = null, ownFailed, row.id) {
-                if (ownFailed) {
-                    app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
-                    value = runCatching { lookup(row) }.getOrNull()
-                }
-            }
-            val picture = if (ownFailed) fallback else row.logo
-            if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
-                AsyncImage(
-                    model = picture,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onError = { if (!ownFailed) ownFailed = true },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            PosterArt(row)
             if (row.kind == ChannelEntity.KIND_MOVIE && row.url in watched) WatchedTick(Modifier.align(Alignment.TopEnd))
             if (newEpisodes) NewEpisodesBadge(Modifier.align(Alignment.TopStart))
         }
         Label(text = Names.title(row.name), style = AppType.caption, color = colors.textDim)
         tags?.let { Label(text = it, style = AppType.caption, color = colors.accent) }
+    }
+}
+
+/** A poster's picture: the playlist's own, or TMDB's if that's missing or won't load, over the title. */
+@Composable
+internal fun PosterArt(row: VodRow) {
+    val colors = AppTheme.colors
+    // The title stays underneath, so it shows if the poster is missing or fails to load.
+    Label(
+        text = Names.title(row.name),
+        style = AppType.label,
+        color = colors.textDim,
+        maxLines = 4,
+        modifier = Modifier.padding(8.dp),
+    )
+    val lookup = LocalPosterLookup.current
+    var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
+    val fallback by produceState<String?>(initialValue = null, ownFailed, row.id) {
+        if (ownFailed) {
+            app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
+            value = runCatching { lookup(row) }.getOrNull()
+        }
+    }
+    val picture = if (ownFailed) fallback else row.logo
+    if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
+        AsyncImage(
+            model = picture,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onError = { if (!ownFailed) ownFailed = true },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
