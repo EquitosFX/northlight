@@ -134,6 +134,7 @@ fun VodScreen(
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     fun leave() {
         val back = state.returnTo ?: return
         state.returnTo = null
@@ -409,6 +410,7 @@ fun VodScreen(
                         holdFocus()
                         state.lastIndex = index
                         state.returnToGrid = true
+                        CategoryUse.note(context, kind, state.group)
                         // A series opens its episode list (M3U episodes are gathered under their show).
                         if (row.kind == ChannelEntity.KIND_SERIES) {
                             state.series = row

@@ -404,7 +404,7 @@ private fun VodLayer(
             upNextSeconds = seconds
             delay(1_000)
         }
-        controller.skipEpisode(+1)
+        controller.autoNext()
     }
     // Back while Up next shows keeps watching the credits.
     BackHandler(enabled = upNext) { upNextDismissed = true }
@@ -460,7 +460,7 @@ private fun VodLayer(
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         when {
                             controller.status == PlaybackStatus.Failed -> controller.retry()
-                            controller.status is PlaybackStatus.UpNext || upNext -> controller.skipEpisode(+1)
+                            controller.status is PlaybackStatus.UpNext || controller.status is PlaybackStatus.StillWatching || upNext -> controller.skipEpisode(+1)
                             skip != null -> controller.seekTo(skip.toMs)
                             else -> controlsOpen = true
                         }
@@ -816,6 +816,7 @@ private fun StatusMessage(
         PlaybackStatus.NoChannels -> "No live channels yet.\nAdd a playlist in Settings › Playlists."
         PlaybackStatus.Finished -> "Finished · Back to return"
         is PlaybackStatus.UpNext -> "Next: ${status.title} in ${status.seconds} s\nOK to play now · Back to stop"
+        is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Play to carry on with this one · Back to stop"
         PlaybackStatus.Idle, PlaybackStatus.Playing -> null
     } ?: return
 

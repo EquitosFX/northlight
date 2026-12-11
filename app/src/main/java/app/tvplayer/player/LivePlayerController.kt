@@ -57,6 +57,8 @@ sealed interface PlaybackStatus {
     data object NoChannels : PlaybackStatus
     data object Finished : PlaybackStatus
     data class UpNext(val title: String, val seconds: Int) : PlaybackStatus
+    /** Episodes have played on their own for a long while with no remote press: paused, asking before the next. */
+    data class StillWatching(val title: String) : PlaybackStatus
 }
 
 /** The group name that stands for the viewer's favourite channels. */
@@ -550,6 +552,7 @@ class LivePlayerController(
         .build()
         .also { exo ->
             scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
+            scope.launch { settings.askStillWatching.collect { askStillWatching = it } }
             // Follows the setting, whether it's changed here or in Settings › Player.
             scope.launch {
                 settings.audioDelayMs.collect { saved ->
@@ -738,6 +741,25 @@ class LivePlayerController(
         player.seekTo(if (duration > 0) millis.coerceIn(0, duration - 1_000) else millis.coerceAtLeast(0))
     }
 
+    @Volatile private var askStillWatching = true
+
+    /**
+     * Plays the next episode on its own (after Up next's countdown), unless nobody has pressed the remote
+     * for 90 minutes: then it stops and asks "Are you still watching?", so a series doesn't play on all
+     * night to an empty room (or someone asleep), using up the connection.
+     */
+    fun autoNext() {
+        val index = queue.indexOfFirst { it.url == vod?.url }
+        val target = queue.getOrNull(index + 1) ?: return
+        val idle = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Quiet.lastKeyAt
+        if (askStillWatching && idle > STILL_WATCHING_MS) {
+            player.pause()
+            status = PlaybackStatus.StillWatching(target.title)
+        } else {
+            playVod(target, queue)
+        }
+    }
+
     fun skipEpisode(delta: Int) {
         val index = queue.indexOfFirst { it.url == vod?.url }
         val target = queue.getOrNull(index + delta) ?: return
@@ -748,6 +770,8 @@ class LivePlayerController(
         // By what it's meant to be doing, not whether a picture is moving this instant, so a press
         // while it's loading still pauses.
         if (player.playWhenReady) player.pause() else player.play()
+        // Carrying on with this one after being asked whether anyone's still watching.
+        if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
         controlsToken++
     }
 
@@ -1724,7 +1748,7 @@ class LivePlayerController(
                                     status = PlaybackStatus.UpNext(next.title, seconds)
                                     delay(1_000)
                                 }
-                                playVod(next, queue)
+                                autoNext()
                             }
                         }
                     } else {
@@ -1808,6 +1832,9 @@ class LivePlayerController(
         const val MIN_RESUME_MILLIS = 30_000L
         const val END_MARGIN_MILLIS = 120_000L
         const val UP_NEXT_SECONDS = 10
+
+        /** How long without a remote press before asking "Are you still watching?" (as Netflix does). */
+        const val STILL_WATCHING_MS = 90 * 60_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
         const val TIMESHIFT_START_MILLIS = 8_000L
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */

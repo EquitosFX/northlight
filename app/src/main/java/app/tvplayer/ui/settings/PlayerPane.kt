@@ -71,6 +71,7 @@ fun PlayerPane(
     val audioDelay by settings.audioDelayMs.collectAsStateWithLifecycle(initialValue = 0)
     val matchFrameRate by settings.matchFrameRate.collectAsStateWithLifecycle(initialValue = false)
     val decodeSurround by settings.decodeSurround.collectAsStateWithLifecycle(initialValue = false)
+    val askStillWatching by settings.askStillWatching.collectAsStateWithLifecycle(initialValue = true)
     val look by settings.subtitleLook.collectAsStateWithLifecycle(initialValue = SubtitleLook())
     fun setLook(change: SubtitleLook) {
         scope.launch { settings.setSubtitleLook(change) }
@@ -193,6 +194,19 @@ fun PlayerPane(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChoiceChip(label = "TV or soundbar decodes it", selected = !decodeSurround) { scope.launch { settings.setDecodeSurround(false) } }
                 ChoiceChip(label = "This box decodes it", selected = decodeSurround) { scope.launch { settings.setDecodeSurround(true) } }
+            }
+
+            Label(text = "Still watching?", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "When episodes have played one after another for 90 minutes without a press of the remote, pause and " +
+                    "ask before playing the next, so a series doesn't run all night if you've dozed off.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "Ask me", selected = askStillWatching) { scope.launch { settings.setAskStillWatching(true) } }
+                ChoiceChip(label = "Keep playing", selected = !askStillWatching) { scope.launch { settings.setAskStillWatching(false) } }
             }
 
             Label(text = "Sound in sync", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))

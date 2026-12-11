@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
     private val guideDetailsKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_details")
     private val matchFrameRateKey = androidx.datastore.preferences.core.booleanPreferencesKey("match_frame_rate")
     private val decodeSurroundKey = androidx.datastore.preferences.core.booleanPreferencesKey("decode_surround")
+    private val askStillWatchingKey = androidx.datastore.preferences.core.booleanPreferencesKey("ask_still_watching")
     private val linkProvidersKey = androidx.datastore.preferences.core.booleanPreferencesKey("link_providers")
     private val libraryViewKey = androidx.datastore.preferences.core.booleanPreferencesKey("library_view")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
@@ -103,6 +104,13 @@ class SettingsRepository(private val context: Context) {
     val matchFrameRate: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[matchFrameRateKey] ?: false }
 
     /** Surround sound (Dolby and the like) decoded by this box rather than sent to the TV or soundbar as it is. */
+    /** Before playing another episode on its own after 90 minutes without a remote press, ask first. */
+    val askStillWatching: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[askStillWatchingKey] ?: true }
+
+    suspend fun setAskStillWatching(on: Boolean) {
+        context.settingsStore.edit { prefs -> prefs[askStillWatchingKey] = on }
+    }
+
     val decodeSurround: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[decodeSurroundKey] ?: false }
 
     suspend fun setDecodeSurround(on: Boolean) {

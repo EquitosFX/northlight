@@ -1704,6 +1704,8 @@ class ScreenshotTest {
         expectShown("15 seconds", "A stopped picture waits 15 seconds unless changed")
         expectShown("Match frame rate", "Player section has frame-rate matching")
         expectShown("This box decodes it", "Player section lets the box decode surround sound (for soundbars that pop when paused)")
+        expectShown("Still watching?", "Player section can ask whether anyone's still watching before more episodes play")
+        expectShown("Keep playing", "Player section can turn the still-watching question off")
         expectShown("Buffer", "Player section has the buffer size")
         expectShown("Largest", "Player section offers a bigger buffer")
         shot("22a-settings-player")

@@ -182,6 +182,12 @@ internal fun LibraryView(
         if (groups.size > 1) add("categories")
     }
     val firstContent = rowKeys.getOrNull(1)
+    // Browse by category leads with the categories used most lately, then the rest in the playlist's order.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val browseOrder = remember(groups, kind) {
+        val scores = runCatching { CategoryUse.scores(context, kind) }.getOrDefault(emptyMap())
+        groups.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
+    }
 
     var highlighted by remember(kind) { mutableStateOf(state.libraryHero) }
     val shown = highlighted
@@ -390,7 +396,7 @@ internal fun LibraryView(
                                     }
                                 }
                                 rowKey == "categories" -> TitleRow(title = "Browse by category", key = rowKey, state = state) {
-                                    itemsIndexed(groups, key = { _, g -> g.groupName ?: "" }) { index, group ->
+                                    itemsIndexed(browseOrder, key = { _, g -> g.groupName ?: "" }) { index, group ->
                                         val focusKey = "categories/" + (group.groupName ?: "")
                                         CategoryTile(
                                             name = categoryLabel(group.groupName),
@@ -399,6 +405,7 @@ internal fun LibraryView(
                                             onClick = {
                                                 holdFocus()
                                                 state.libraryFocus = focusKey
+                                                CategoryUse.note(context, kind, group.groupName)
                                                 onSeeAll(group.groupName, true)
                                             },
                                         )
