@@ -1204,6 +1204,7 @@ class ScreenshotTest {
         press("right")
         // Films open on what's been added most recently, newest first, with the playlist's own categories below.
         expectFocus("Recently added", "Right from the menu into Films lands on Recently added")
+        expectHidden("Showing:", "The demo's categories have no provider labels, so there's nothing to narrow them by")
         expectShown("New releases", "The playlist's own categories are still listed")
         press("right")
         expectFocus("The Lantern Coast", "Right into the posters")
@@ -1330,6 +1331,7 @@ class ScreenshotTest {
         press("right")
         expectFocus("Harbour of Glass", "Along the Top 10")
         expectShown("estranged sisters", "The featured title follows the highlight")
+        expectShown("IMDb", "The featured title shows its IMDb score")
         shot("11b-films-top10")
 
         // The curated rows: a short list, not every category.

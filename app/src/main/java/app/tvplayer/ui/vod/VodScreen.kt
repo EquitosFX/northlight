@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -258,6 +260,16 @@ fun VodScreen(
         return
     }
 
+    // Narrowing a long list of categories to one of the provider's labels ("EN | …", "UK: …"), when it uses them.
+    val labels = remember(list) { app.tvplayer.core.vod.CategoryPrefix.inUse(list.map { it.groupName }) }
+    var label by remember(kind) { mutableStateOf(CategoryFilter.get(context, kind)) }
+    val activeLabel = label?.takeIf { l -> labels.any { it.first == l } }
+    // The chosen category always stays in the list (it may have been opened from the library).
+    val shownGroups = remember(list, activeLabel, state.group) {
+        CategoryFilter.keep(list, activeLabel) { it.groupName }.let { kept -> if (kept.any { it.groupName == state.group }) kept else list.filter { it.groupName == state.group } + kept }
+    }
+    var choosingLabel by remember { mutableStateOf(false) }
+
     val items by produceState(initialValue = channels.cachedInGroup(kind, state.group), kind, state.group) {
         if (state.group == TRENDING) {
             value = null
@@ -325,7 +337,37 @@ fun VodScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            items(list) { group ->
+            if (labels.isNotEmpty()) {
+                item(key = "label-filter") {
+                    FocusSurface(
+                        onClick = { choosingLabel = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .height(36.dp),
+                        container = colors.glass,
+                        focusedContainer = colors.accent,
+                        outlined = false,
+                        focusScale = 1.02f,
+                    ) { focused ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Label(
+                                text = "Showing: " + (activeLabel ?: "All"),
+                                style = AppType.label,
+                                color = if (focused) colors.onAccent else colors.text,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Label(text = "▾", style = AppType.label, color = if (focused) colors.onAccent else colors.textDim)
+                        }
+                    }
+                }
+            }
+            items(shownGroups) { group ->
                 val selected = group.groupName == state.group
                 if (selected) {
                     EntryPoint(groupFocus)
@@ -423,6 +465,41 @@ fun VodScreen(
                 )
             }
         }
+        }
+    }
+    if (choosingLabel) {
+        app.tvplayer.ui.components.AppDialog(
+            title = "Which categories",
+            overline = "YOUR PROVIDER LABELS ITS CATEGORIES",
+            buttons = listOf(app.tvplayer.ui.components.DialogButton("Close", onClick = { choosingLabel = false })),
+            onDismiss = { choosingLabel = false },
+        ) {
+            val first = remember { FocusRequester() }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .heightIn(max = 340.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            ) {
+                val options = listOf<Pair<String?, String>>(null to "All categories (${list.size})") +
+                    labels.map { (l, count) -> l to "$l ($count)" }
+                for ((value, text) in options) {
+                    app.tvplayer.ui.components.ChoiceChip(
+                        label = text,
+                        selected = value == activeLabel,
+                        modifier = Modifier.fillMaxWidth().then(if (value == activeLabel) Modifier.focusRequester(first) else Modifier),
+                    ) {
+                        label = value
+                        CategoryFilter.set(context, kind, value)
+                        choosingLabel = false
+                    }
+                }
+            }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                withFrameNanos { }
+                runCatching { first.requestFocus() }
+            }
         }
     }
     }

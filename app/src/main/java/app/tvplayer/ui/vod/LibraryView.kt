@@ -200,7 +200,8 @@ internal fun LibraryView(
     val context = androidx.compose.ui.platform.LocalContext.current
     val browseOrder = remember(groups, kind) {
         val scores = runCatching { CategoryUse.scores(context, kind) }.getOrDefault(emptyMap())
-        groups.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
+        val label = CategoryFilter.get(context, kind)?.takeIf { l -> app.tvplayer.core.vod.CategoryPrefix.inUse(groups.map { it.groupName }).any { it.first == l } }
+        CategoryFilter.keep(groups, label) { it.groupName }.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
     }
 
     var highlighted by remember(kind) { mutableStateOf(state.libraryHero) }
@@ -217,6 +218,13 @@ internal fun LibraryView(
         val id = info?.tmdbId
         value = metadata.peekLogo(id)
         if (id != null) value = runCatching { metadata.titleLogo(id, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
+    }
+
+    // IMDb and Rotten Tomatoes scores (with an OMDb key), once the highlight has rested on a title.
+    val scores by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) {
+        val known = info ?: return@produceState
+        delay(700)
+        value = runCatching { metadata.ratings(known, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
     }
 
     fun highlight(pick: HeroPick) {
@@ -285,7 +293,8 @@ internal fun LibraryView(
                 (info?.year ?: shownName.year)?.toString(),
                 info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
                 info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
-                info?.rating?.let(::tmdbRating),
+                scores?.imdb?.let { "IMDb $it" } ?: info?.rating?.let(::tmdbRating),
+                scores?.rottenTomatoes?.let { "Rotten Tomatoes $it" },
                 info?.genres?.takeIf { it.isNotEmpty() },
             ).joinToString("  ·  ")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

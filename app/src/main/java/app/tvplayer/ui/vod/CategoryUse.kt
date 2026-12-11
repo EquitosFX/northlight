@@ -42,3 +42,28 @@ object CategoryUse {
 internal object ChannelsRepositoryNames {
     val TRENDING = app.tvplayer.ui.vod.TRENDING
 }
+
+/**
+ * Which label the categories are narrowed to ("EN", "UK", "4K"…), per section, or null for all of them.
+ * Recently added, Trending and categories without a label always stay.
+ */
+object CategoryFilter {
+    private const val FILE = "category_filter"
+
+    fun get(context: Context, kind: String): String? =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(kind, null)
+
+    fun set(context: Context, kind: String, label: String?) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().apply {
+            if (label == null) remove(kind) else putString(kind, label)
+        }.apply()
+    }
+
+    fun <T> keep(groups: List<T>, label: String?, name: (T) -> String?): List<T> {
+        if (label == null) return groups
+        return groups.filter { group ->
+            val prefix = app.tvplayer.core.vod.CategoryPrefix.of(name(group))
+            prefix == null || prefix == label
+        }
+    }
+}
