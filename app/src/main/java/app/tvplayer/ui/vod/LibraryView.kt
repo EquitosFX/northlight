@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -138,6 +139,7 @@ internal fun LibraryView(
     /** The featured picture drifts slowly (kept still on less powerful boxes). */
     moving: Boolean,
     watched: app.tvplayer.data.WatchedTitles? = null,
+    myList: app.tvplayer.data.MyListRepository? = null,
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
@@ -166,6 +168,17 @@ internal fun LibraryView(
         }
     }
 
+    // My list: the films (or series) saved to watch, newest first, found again in the playlists.
+    val savedFlow = remember(myList) {
+        myList?.watchlist ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList<app.tvplayer.core.mylist.WatchItem>())
+    }
+    val saved by savedFlow.collectAsState()
+    val mine by produceState<List<VodRow>>(initialValue = state.libraryMine, saved, kind) {
+        val wanted = saved.filter { (it.kind == "series") == series }.sortedByDescending { it.addedAt }.take(30)
+        value = wanted.mapNotNull { runCatching { channels.findTitle(it.kind, it.name, it.url) }.getOrNull() }
+            .also { state.libraryMine = it }
+    }
+
     fun shelfTitle(shelf: app.tvplayer.core.tmdb.Shelves.Shelf): String =
         if (shelf.source == app.tvplayer.core.tmdb.Shelves.Source.BECAUSE) {
             "Because you watched " + (becauseOf?.name?.let { Names.title(it) }?.replaceFirstChar { it.uppercase() } ?: "")
@@ -176,6 +189,7 @@ internal fun LibraryView(
     val rowKeys = buildList {
         add("bar")
         if (resume.isNotEmpty()) add("resume")
+        if (mine.isNotEmpty()) add("mylist")
         filled.forEach { add("s:" + it.id) }
         // Without TMDB (no key), a few of the playlist's own categories fill in.
         if (hasKey == false) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
@@ -339,6 +353,17 @@ internal fun LibraryView(
                                                 state.returnToLibrary = true
                                                 onResume(tile)
                                             },
+                                        )
+                                    }
+                                }
+                                rowKey == "mylist" -> TitleRow(title = "My list", key = rowKey, state = state) {
+                                    itemsIndexed(mine, key = { _, row -> row.id }) { index, row ->
+                                        val focusKey = "$rowKey/${row.id}"
+                                        LibraryPoster(
+                                            row = row,
+                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
+                                            onFocus = { highlight(row.pick("My list")) },
+                                            onClick = { openRow(row, focusKey) },
                                         )
                                     }
                                 }

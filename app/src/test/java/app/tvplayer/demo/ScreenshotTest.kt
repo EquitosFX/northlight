@@ -1311,14 +1311,18 @@ class ScreenshotTest {
      * the categories view, and Back returns to the library.
      */
     @Test fun library() {
+        app.container.myList.toggleWatch(app.tvplayer.core.mylist.WatchItem("movie", "Kingfisher", null, "", System.currentTimeMillis()))
         open(Dest.FILMS)
         press("right")
+        expectShown("My list", "Films saved to My list have their own row in the library")
         expectFocus("Ember Valley", "Into the Films library: Continue watching comes first")
         expectShown("Continue watching", "The library has a Continue watching row")
         expectShown("CONTINUE WATCHING", "The featured title says it's being watched")
         expectShown("When wildfire cuts off", "The featured title shows its description")
         shot("11a-films-library")
 
+        press("down")
+        expectFocus("Kingfisher", "Down to My list")
         press("down")
         expectShown("Top 10 films this week", "TMDB's trending films make a Top 10 row")
         expectFocus("The Lantern Coast", "Down to the Top 10, at number one")
