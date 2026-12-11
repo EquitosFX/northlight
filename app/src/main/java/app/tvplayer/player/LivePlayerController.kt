@@ -1019,6 +1019,27 @@ class LivePlayerController(
         }
     }
 
+    /**
+     * A finished episode leaves the next one in Continue watching, ready to start from the beginning (as
+     * the streaming apps do), so the series doesn't drop off the list between episodes.
+     */
+    private suspend fun leaveNextEpisode(item: VodItem) {
+        val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1) ?: return
+        if (next.catchup || channels.progressFor(next.url) != null) return
+        channels.saveProgress(
+            ProgressEntity(
+                url = next.url,
+                title = next.title,
+                poster = next.poster ?: item.poster,
+                userAgent = next.userAgent,
+                referrer = next.referrer,
+                positionMs = 0,
+                durationMs = 0,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     /** Called with time actually watched of a film or episode (for suggestions). */
     var onWatchTime: ((VodItem, Long) -> Unit)? = null
     private var timedUrl: String? = null
@@ -1040,6 +1061,7 @@ class LivePlayerController(
         scope.launch {
             if (duration > 0 && position > duration - END_MARGIN_MILLIS) {
                 channels.clearProgress(item.url)
+                leaveNextEpisode(item)
                 onFinished?.invoke(item)
             } else {
                 channels.saveProgress(
@@ -1737,7 +1759,10 @@ class LivePlayerController(
                         // A film that reaches its end is done: nothing to resume.
                         progressJob?.cancel()
                         stallJob?.cancel()
-                        scope.launch { channels.clearProgress(item.url) }
+                        scope.launch {
+                            channels.clearProgress(item.url)
+                            leaveNextEpisode(item)
+                        }
                         val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
                         if (next == null) {
                             status = PlaybackStatus.Finished

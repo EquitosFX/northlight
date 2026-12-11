@@ -342,7 +342,12 @@ fun AppRoot(
             val minutesLeft = ((saved.durationMs - saved.positionMs) / 60_000).coerceAtLeast(1)
             Tile(
                 title = app.tvplayer.ui.components.Names.withEpisode(saved.title),
-                caption = if (saved.durationMs > 0) "$minutesLeft min left" else "Carry on watching",
+                caption = when {
+                    saved.durationMs > 0 -> "$minutesLeft min left"
+                    // Left by the episode before it, finished.
+                    saved.positionMs == 0L -> "Next episode"
+                    else -> "Carry on watching"
+                },
                 color = tileColor(saved.url),
                 progress = if (saved.durationMs > 0) (saved.positionMs.toFloat() / saved.durationMs).coerceIn(0f, 1f) else null,
                 logo = saved.poster,

@@ -1,6 +1,7 @@
 package app.tvplayer.demo
 
 import app.tvplayer.data.db.ProgrammeEntity
+import app.tvplayer.data.db.ProgressEntity
 import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.ui.components.PosterCopies
 import app.tvplayer.player.CallSteps
@@ -408,6 +409,20 @@ class ScreenshotTest {
         expectFocus("All channels", "The TV Guide shortcut opens on the categories")
         press("ok")
         expectHidden("Favourites", "OK on a category shows just the listings")
+    }
+
+    /** A finished episode leaves the next one in Continue watching, marked "Next episode". */
+    @Test fun nextEpisodeInContinueWatching() {
+        runBlocking(Dispatchers.IO) {
+            app.container.channels.saveProgress(
+                ProgressEntity(
+                    url = "http://demo.invalid/series/0/e4", title = "Cobalt Street · S1 E4", poster = null,
+                    positionMs = 0, durationMs = 0, updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        open(Dest.RECENTS)
+        expectShown("Next episode", "The episode after a finished one waits in Continue watching")
     }
 
     @Test fun recents() {
