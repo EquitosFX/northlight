@@ -1341,9 +1341,9 @@ class ScreenshotTest {
         // Holding OK on a Continue watching tile offers to take it off the row.
         holdOk()
         expectShown("Remove from Continue watching", "Holding OK on Continue watching offers to remove it")
-        press("right")
-        expectFocus("Cancel", "The pop-up's other choice is Cancel")
-        press("ok")
+        // (The walkthrough's keys reach the main screen, not pop-ups, so the choice is clicked.)
+        rule.onNodeWithText("Cancel").performClick()
+        settle()
         expectHidden("Remove from Continue watching", "Cancel keeps it")
         expectFocus("Ember Valley", "Back on the tile after Cancel")
         expectShown("Continue watching", "Still on Continue watching")
@@ -1411,7 +1411,8 @@ class ScreenshotTest {
         expectFocus("Ember Valley", "Into the Films library at Continue watching")
         holdOk()
         expectShown("Remove from Continue watching", "Holding OK offers to remove it")
-        press("ok")
+        rule.onNodeWithText("Remove from Continue watching").performClick()
+        settle()
         expectHidden("Continue watching", "Removed: the only film on the row, so the row goes")
         val left = focusedText()
         if (left == "(nothing focused)") problems += "After removing, focus should land on the library's first row"
