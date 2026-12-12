@@ -387,11 +387,14 @@ object DemoData {
         db.channels().insertAllBlocking(rows)
         // When each film and series was added, as an Xtream server says: the first listed is the newest.
         val day = 86_400L
+        // Early this morning (not an hour ago, which just after midnight would be yesterday), so "Added
+        // today" and "Added yesterday" read the same whenever the walkthrough runs.
+        val today = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond() + 60
         container.addedDates.save(
             pid,
             rows.filter { it.kind != ChannelEntity.KIND_LIVE }.map { row ->
                 val age = if (row.kind == ChannelEntity.KIND_MOVIE) row.position - 100 else (row.position - 200) / 4
-                AddedDatesStore.key(row.kind, row.remoteId, row.url) to (now / 1000 - age * day - 3600)
+                AddedDatesStore.key(row.kind, row.remoteId, row.url) to (today - age * day)
             },
             now,
         )
