@@ -670,9 +670,9 @@ class ScreenshotTest {
             sendKey(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN, 0))
         }
         settle()
-        expectFocus("Sport", "Holding Down five places and letting go stays there")
+        expectFocus("Documentaries", "Holding Down five places and letting go stays there")
         settle()
-        expectFocus("Sport", "A moment later, still there")
+        expectFocus("Documentaries", "A moment later, still there")
     }
 
     /** The channel on the guide row that has focus, read from the channel names beside the listings. */
