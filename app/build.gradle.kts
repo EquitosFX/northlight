@@ -134,3 +134,20 @@ dependencies {
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
 }
+
+// The walkthrough's Android runtime (Robolectric's android-all for Android 14), fetched once by Gradle and
+// kept in its cache, rather than downloaded from Maven Central by every test, which Maven Central turns
+// away when asked too often ("429"), failing whole runs for no fault in the app.
+val robolectricJars: Configuration by configurations.creating
+dependencies {
+    robolectricJars("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
+}
+val copyRobolectricJars by tasks.registering(Copy::class) {
+    from(robolectricJars)
+    into(layout.buildDirectory.dir("robolectric-jars"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-jars").get().asFile.absolutePath)
+}
