@@ -134,6 +134,8 @@ fun VodScreen(
     onResume: (app.tvplayer.ui.home.Tile) -> Unit = {},
     /** The library's featured picture drifts slowly (kept still on less powerful boxes). */
     moving: Boolean = false,
+    onMyList: () -> Unit = {},
+    onRemoveResume: (app.tvplayer.ui.home.Tile) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
@@ -256,6 +258,8 @@ fun VodScreen(
             moving = moving,
             watched = watched,
             myList = myList,
+            onMyList = onMyList,
+            onRemoveResume = onRemoveResume,
         )
         return
     }

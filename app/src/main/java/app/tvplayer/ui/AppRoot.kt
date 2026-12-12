@@ -653,7 +653,8 @@ fun AppRoot(
                         app.tvplayer.ui.vod.LibraryLook.forceStill = still
                         delay(1_200)
                         SpeedTest.reset(watch)
-                        delay(2_500)
+                        // Nothing is pressed while resting, so keep the watch counting frames.
+                        repeat(10) { watch.poke(); delay(250) }
                         compare += (if (still) "picture still: " else if (container.lowPower) "as normal (kept still on this box): " else "picture drifting: ") + SpeedTest.lateAndChip(watch)
                     }
                     app.tvplayer.ui.vod.LibraryLook.forceStill = false
@@ -1098,6 +1099,8 @@ fun AppRoot(
                         resume = continueWatching.filter { !EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
                         onResume = { tile -> openTile(tile) },
                         moving = !container.lowPower,
+                        onMyList = { goTo(Dest.MY_LIST) },
+                        onRemoveResume = { tile -> tile.vod?.url?.let { url -> scope.launch { container.channels.clearProgress(url) } } },
                         kind = ChannelEntity.KIND_MOVIE,
                         state = filmsState,
                         channels = container.channels,
@@ -1117,6 +1120,8 @@ fun AppRoot(
                         resume = continueWatching.filter { EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
                         onResume = { tile -> openTile(tile) },
                         moving = !container.lowPower,
+                        onMyList = { goTo(Dest.MY_LIST) },
+                        onRemoveResume = { tile -> tile.vod?.url?.let { url -> scope.launch { container.channels.clearProgress(url) } } },
                         kind = ChannelEntity.KIND_SERIES,
                         state = seriesState,
                         channels = container.channels,

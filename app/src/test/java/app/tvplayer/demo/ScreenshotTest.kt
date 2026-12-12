@@ -1331,15 +1331,19 @@ class ScreenshotTest {
         app.container.myList.toggleWatch(WatchItem("movie", "Kingfisher", null, "", System.currentTimeMillis()))
         open(Dest.FILMS)
         press("right")
-        expectShown("My list", "Films saved to My list have their own row in the library")
+        expectShown("My list", "My list has a button at the top right of the library")
         expectFocus("Ember Valley", "Into the Films library: Continue watching comes first")
         expectShown("Continue watching", "The library has a Continue watching row")
         expectShown("CONTINUE WATCHING", "The featured title says it's being watched")
         expectShown("When wildfire cuts off", "The featured title shows its description")
         shot("11a-films-library")
 
-        press("down")
-        expectFocus("Kingfisher", "Down to My list")
+        // Holding OK on a Continue watching tile offers to take it off the row.
+        holdOk()
+        expectShown("Remove from Continue watching", "Holding OK on Continue watching offers to remove it")
+        press("back")
+        expectHidden("Remove from Continue watching", "Back keeps it")
+        expectShown("Continue watching", "Still on Continue watching")
         press("down")
         expectShown("Top 10 films this week", "TMDB's trending films make a Top 10 row")
         expectFocus("The Lantern Coast", "Down to the Top 10, at number one")
@@ -1385,7 +1389,9 @@ class ScreenshotTest {
         expectFocus(category, "Back returns to the category's tile")
 
         // All categories, above the rows.
-        repeat(20) { if (!focusedText().contains("All categories")) press("up") }
+        repeat(20) { if (!focusedText().contains("All categories") && !focusedText().contains("My list")) press("up") }
+        expectShown("My list (1)", "My list sits at the top right, with how many are on it")
+        if (focusedText().contains("My list")) press("right")
         expectFocus("All categories", "Up to All categories")
         press("ok")
         shot("11d-library-all-categories")
@@ -1393,6 +1399,19 @@ class ScreenshotTest {
         expectFocus("All categories", "Back returns to the library")
         press("left")
         expectPanel(open = true, step = "Left from the library to the menu")
+    }
+
+    /** Holding OK on a Continue watching tile and choosing Remove takes it off the row. */
+    @Test fun libraryRemoveFromContinueWatching() {
+        open(Dest.FILMS)
+        press("right")
+        expectFocus("Ember Valley", "Into the Films library at Continue watching")
+        holdOk()
+        expectShown("Remove from Continue watching", "Holding OK offers to remove it")
+        press("ok")
+        expectHidden("Continue watching", "Removed: the only film on the row, so the row goes")
+        val left = focusedText()
+        if (left == "(nothing focused)") problems += "After removing, focus should land on the library's first row"
     }
 
     /** Whether the library has a row called [title] (rows further down aren't drawn until scrolled to, so asks the screen's list). */

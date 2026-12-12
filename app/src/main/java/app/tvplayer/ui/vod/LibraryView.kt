@@ -140,6 +140,10 @@ internal fun LibraryView(
     moving: Boolean,
     watched: app.tvplayer.data.WatchedTitles? = null,
     myList: app.tvplayer.data.MyListRepository? = null,
+    /** Opens My list (the button at the top right). */
+    onMyList: () -> Unit = {},
+    /** Takes a film or episode off Continue watching (holding OK on it). */
+    onRemoveResume: (Tile) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     val holdFocus = LocalHoldFocus.current
@@ -187,15 +191,16 @@ internal fun LibraryView(
     // The rows, in order: Continue watching, the curated rows that have titles, then the categories as tiles.
     val filled = shelfList.filter { !shelves?.get(it.id).isNullOrEmpty() }
     val rowKeys = buildList {
-        add("bar")
         if (resume.isNotEmpty()) add("resume")
-        if (mine.isNotEmpty()) add("mylist")
         filled.forEach { add("s:" + it.id) }
         // Without TMDB (no key), a few of the playlist's own categories fill in.
         if (hasKey == false) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
         if (groups.size > 1) add("categories")
     }
-    val firstContent = rowKeys.getOrNull(1)
+    val firstContent = rowKeys.firstOrNull()
+    // Holding OK on a Continue watching tile asks whether to take it off the row.
+    var removing by remember { mutableStateOf<Tile?>(null) }
+    var removed by remember { mutableStateOf(0) }
     // Browse by category leads with the categories used most lately, then the rest in the playlist's order.
     val context = androidx.compose.ui.platform.LocalContext.current
     val browseOrder = remember(groups, kind) {
@@ -247,6 +252,15 @@ internal fun LibraryView(
         state.returnToLibrary = false
         runCatching { listState.scrollToItem(0) }
         firstContent?.let { runCatching { state.rowState(it).scrollToItem(0) } }
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    // After taking a tile off Continue watching, focus goes back to the start of the first row.
+    LaunchedEffect(removed) {
+        if (removed == 0) return@LaunchedEffect
+        delay(300)
+        runCatching { state.rowState(firstContent ?: return@LaunchedEffect).scrollToItem(0) }
         withFrameNanos { }
         runCatching { firstFocus.requestFocus() }
     }
@@ -308,13 +322,47 @@ internal fun LibraryView(
             info?.overview?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 3) }
         }
 
+        // My list and All categories, at the top right, so the rows start straight away underneath.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 28.dp, end = SideMargin),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            app.tvplayer.ui.components.AppButton(
+                text = if (mine.isNotEmpty()) "My list (${mine.size})" else "My list",
+                modifier = Modifier.restoreFocus(state, "bar/mylist", null),
+                onClick = {
+                    holdFocus()
+                    state.libraryFocus = "bar/mylist"
+                    state.returnToLibrary = true
+                    onMyList()
+                },
+            )
+            app.tvplayer.ui.components.AppButton(
+                text = "All categories",
+                modifier = Modifier.restoreFocus(state, "bar/all", null),
+                onClick = {
+                    holdFocus()
+                    state.libraryFocus = "bar/all"
+                    onSeeAll(null, false)
+                },
+            )
+        }
+
         // The rows. Moving down brings the row with focus up under the featured title, as the streaming apps do.
         val density = LocalDensity.current
         val usual = LocalBringIntoViewSpec.current
         val rowsSpec = remember(density) {
             val room = with(density) { 34.dp.toPx() }
+            // Moving along a row asks the rows to scroll too; small nudges are ignored so the rows stay
+            // still (a move to another row is always more than this).
+            val steady = with(density) { 56.dp.toPx() }
             object : BringIntoViewSpec {
-                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - room
+                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                    val distance = offset - room
+                    return if (kotlin.math.abs(distance) < steady) 0f else distance
+                }
             }
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides rowsSpec) {
@@ -331,21 +379,6 @@ internal fun LibraryView(
                         CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
                             val entry = if (rowKey == firstContent) firstFocus else null
                             when {
-                                rowKey == "bar" -> Row(
-                                    modifier = Modifier.padding(start = SideMargin, top = 4.dp, bottom = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    val focusKey = "bar/all"
-                                    app.tvplayer.ui.components.AppButton(
-                                        text = "All categories",
-                                        modifier = Modifier.restoreFocus(state, focusKey, entry),
-                                        onClick = {
-                                            holdFocus()
-                                            state.libraryFocus = focusKey
-                                            onSeeAll(null, false)
-                                        },
-                                    )
-                                }
                                 rowKey == "resume" -> TitleRow(title = "Continue watching", key = rowKey, state = state) {
                                     itemsIndexed(resume, key = { _, tile -> tile.vod?.url ?: tile.title }) { index, tile ->
                                         val focusKey = "resume/" + (tile.vod?.url ?: tile.title)
@@ -365,17 +398,7 @@ internal fun LibraryView(
                                                 state.returnToLibrary = true
                                                 onResume(tile)
                                             },
-                                        )
-                                    }
-                                }
-                                rowKey == "mylist" -> TitleRow(title = "My list", key = rowKey, state = state) {
-                                    itemsIndexed(mine, key = { _, row -> row.id }) { index, row ->
-                                        val focusKey = "$rowKey/${row.id}"
-                                        LibraryPoster(
-                                            row = row,
-                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
-                                            onFocus = { highlight(row.pick("My list")) },
-                                            onClick = { openRow(row, focusKey) },
+                                            onLongClick = { removing = tile },
                                         )
                                     }
                                 }
@@ -471,6 +494,29 @@ internal fun LibraryView(
                     }
                 }
             }
+        }
+    }
+
+    removing?.let { tile ->
+        app.tvplayer.ui.components.AppDialog(
+            title = tile.title,
+            overline = "CONTINUE WATCHING",
+            buttons = listOf(
+                app.tvplayer.ui.components.DialogButton("Remove from Continue watching", onClick = {
+                    removing = null
+                    onRemoveResume(tile)
+                    removed++
+                }),
+                app.tvplayer.ui.components.DialogButton("Cancel", onClick = { removing = null }),
+            ),
+            onDismiss = { removing = null },
+        ) {
+            Label(
+                text = "It comes off this row (and Home's); where you'd got to is forgotten.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
         }
     }
 }
@@ -645,6 +691,7 @@ private fun WideTile(
     onClick: () -> Unit,
     onFocus: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
     val wide by produceState(initialValue = metadata.peek(name, kind)?.backdrop, name, kind) {
@@ -658,6 +705,7 @@ private fun WideTile(
         shape = RoundedCornerShape(10.dp),
         outlined = false,
         focusScale = 1.07f,
+        onLongClick = onLongClick,
     ) { focused ->
         LaunchedEffect(focused) { if (focused) onFocus() }
         val picture = wide ?: fallback

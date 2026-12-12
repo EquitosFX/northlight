@@ -15,6 +15,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -36,8 +41,11 @@ fun FocusSurface(
     focusedContainer: Color? = null,
     outlined: Boolean = true,
     focusScale: Float = 1.04f,
+    /** Holding OK (instead of pressing it) does this, when given. */
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
+    val held = remember { booleanArrayOf(false) }
     val colors = AppTheme.colors
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f, label = "focusScale")
@@ -60,6 +68,23 @@ fun FocusSurface(
                 if (state.isFocused) KeyTrace.focusMoved()
                 focused = state.isFocused
             }
+            .then(
+                if (onLongClick == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+                    val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                    if (!ok) return@onPreviewKeyEvent false
+                    when (event.type) {
+                        // Held: the remote repeats the key; the first repeat counts as holding.
+                        KeyEventType.KeyDown -> if (event.nativeKeyEvent.repeatCount == 0) {
+                            held[0] = false
+                        } else if (!held[0]) {
+                            held[0] = true
+                            onLongClick()
+                        }
+                        KeyEventType.KeyUp -> if (held[0]) held[0] = false else onClick()
+                    }
+                    true
+                },
+            )
             .clip(shape)
             .background(fill)
             .border(width = ringWidth, color = ringColor, shape = shape)
