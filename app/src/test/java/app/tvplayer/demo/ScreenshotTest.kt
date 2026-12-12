@@ -1341,8 +1341,11 @@ class ScreenshotTest {
         // Holding OK on a Continue watching tile offers to take it off the row.
         holdOk()
         expectShown("Remove from Continue watching", "Holding OK on Continue watching offers to remove it")
-        press("back")
-        expectHidden("Remove from Continue watching", "Back keeps it")
+        press("right")
+        expectFocus("Cancel", "The pop-up's other choice is Cancel")
+        press("ok")
+        expectHidden("Remove from Continue watching", "Cancel keeps it")
+        expectFocus("Ember Valley", "Back on the tile after Cancel")
         expectShown("Continue watching", "Still on Continue watching")
         press("down")
         expectShown("Top 10 films this week", "TMDB's trending films make a Top 10 row")
