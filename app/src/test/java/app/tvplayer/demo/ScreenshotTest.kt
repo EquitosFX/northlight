@@ -1368,7 +1368,7 @@ class ScreenshotTest {
         expectShown("NEW ON SKYFALL", "Down to New on Skyfall")
         moveTo("See all", "right", max = 30, step = "Along New on Skyfall to See all")
         press("ok")
-        expectShown("Added today", "See all opens Recently added in the categories view")
+        expectShown("Added ", "See all opens Recently added in the categories view (it shows when each title was added)")
         expectPanel(open = false, step = "The categories view from the library")
         press("back")
         expectFocus("See all", "Back from the categories view returns to See all")
