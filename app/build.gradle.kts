@@ -141,6 +141,8 @@ dependencies {
 val robolectricJars: Configuration by configurations.creating
 dependencies {
     robolectricJars("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
+    // Robolectric also reads the app's resources with the target version's runtime (Android 15).
+    robolectricJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") { isTransitive = false }
 }
 val copyRobolectricJars by tasks.registering(Copy::class) {
     from(robolectricJars)
