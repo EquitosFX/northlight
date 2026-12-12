@@ -292,6 +292,9 @@ internal fun LibraryView(
             val meta = listOfNotNull(
                 (info?.year ?: shownName.year)?.toString(),
                 info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
+                info?.runtimeMinutes?.takeIf { it > 0 && pick.kind != ChannelEntity.KIND_SERIES }?.let {
+                    "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + it * 60_000L)
+                },
                 info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
                 scores?.imdb?.let { "IMDb $it" } ?: info?.rating?.let(::tmdbRating),
                 scores?.rottenTomatoes?.let { "Rotten Tomatoes $it" },

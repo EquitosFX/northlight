@@ -1233,6 +1233,7 @@ class ScreenshotTest {
 
         press("ok")
         expectFocus("Play", "Opening a film")
+        expectShown("Ends at ", "A film's page says when it would finish if started now")
         expectHidden("CARRY ON WATCHING", "Opening a film shouldn't go Home")
         expectShown("Films like", "A film's page suggests films like it from the playlists")
         settle()

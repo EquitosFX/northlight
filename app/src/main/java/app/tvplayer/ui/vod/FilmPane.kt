@@ -144,6 +144,11 @@ internal fun FilmPane(
                 shownName.tagLine.takeIf { it.isNotEmpty() },
                 (details?.year ?: shownName.year)?.toString(),
                 details?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
+                // When it would finish if started now (or resumed), as the Apple TV app shows.
+                details?.runtimeMinutes?.takeIf { it > 0 }?.let { minutes ->
+                    val left = (minutes - (resumeMinutes ?: 0)).coerceAtLeast(1)
+                    "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + left * 60_000L)
+                },
                 details?.genres?.takeIf { it.isNotEmpty() },
             ).joinToString(" · ")
             if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.accent)
