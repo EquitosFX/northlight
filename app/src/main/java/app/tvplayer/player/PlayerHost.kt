@@ -570,7 +570,9 @@ private fun VodLayer(
                 }
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Label(
-                        text = "${playTime(position)} / ${if (duration > 0) playTime(duration) else "--:--"}",
+                        text = "${playTime(position)} / ${if (duration > 0) playTime(duration) else "--:--"}" +
+                            // When it'll finish at this rate (films and episodes; catch-up has its programme times).
+                            if (duration > position && !item.catchup) "  ·  Ends at ${app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + duration - position)}" else "",
                         style = AppType.label,
                         color = colors.textDim,
                     )
