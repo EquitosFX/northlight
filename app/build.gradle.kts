@@ -138,14 +138,16 @@ dependencies {
 // The walkthrough's Android runtime (Robolectric's android-all for Android 14), fetched once by Gradle and
 // kept in its cache, rather than downloaded from Maven Central by every test, which Maven Central turns
 // away when asked too often ("429"), failing whole runs for no fault in the app.
-val robolectricJars: Configuration by configurations.creating
+// Two versions of the same library, so each in its own set (one set would keep only the newer).
+val robolectricJars14: Configuration by configurations.creating
+val robolectricJars15: Configuration by configurations.creating
 dependencies {
-    robolectricJars("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
+    robolectricJars14("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
     // Robolectric also reads the app's resources with the target version's runtime (Android 15).
-    robolectricJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") { isTransitive = false }
+    robolectricJars15("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") { isTransitive = false }
 }
 val copyRobolectricJars by tasks.registering(Copy::class) {
-    from(robolectricJars)
+    from(robolectricJars14, robolectricJars15)
     into(layout.buildDirectory.dir("robolectric-jars"))
 }
 tasks.withType<Test>().configureEach {
