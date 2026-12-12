@@ -112,6 +112,10 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE playlistId = :playlistId")
     fun deleteForPlaylistBlocking(playlistId: Long)
 
+    /** Removes up to [limit] of a playlist's rows; how many went. */
+    @Query("DELETE FROM channels WHERE id IN (SELECT id FROM channels WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteBatchBlocking(playlistId: Long, limit: Int): Int
+
     @Query(
         "SELECT id, playlistId, baseName, variantKey, quality, isBackup, logo, groupName, number, epgId, catchupDays " +
             "FROM channels WHERE kind = 'live' ORDER BY playlistId, position",
@@ -232,6 +236,10 @@ interface ProgrammeDao {
 
     @Query("DELETE FROM programmes WHERE playlistId = :playlistId")
     fun deleteForPlaylistBlocking(playlistId: Long)
+
+    /** Removes up to [limit] of a playlist's programmes; how many went. */
+    @Query("DELETE FROM programmes WHERE id IN (SELECT id FROM programmes WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteBatchBlocking(playlistId: Long, limit: Int): Int
 
     /** Changes whenever a TV guide is downloaded again (ids are never reused). */
     @Query("SELECT COALESCE(MAX(id), 0) FROM programmes")

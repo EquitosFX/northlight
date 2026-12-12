@@ -281,6 +281,7 @@ fun AppRoot(
     // Kept here so Films and Series reopen where the viewer left them after watching something.
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
+    val documentariesState = remember { VodBrowseState() }
     // Films and Series as a library (rows under a featured title) unless the categories view is chosen.
     val libraryChosen by container.settings.libraryView.collectAsStateWithLifecycle(initialValue = null)
     // The speed test looks at the library even when the categories view is chosen.
@@ -1139,6 +1140,26 @@ fun AppRoot(
                         onReturn = { back -> goTo(back) },
                         watched = container.watched,
                         myList = container.myList,
+                    )
+                    // Documentaries: films and series together, in the library's rows.
+                    Dest.DOCUMENTARIES -> app.tvplayer.ui.vod.LibraryView(
+                        kind = app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES,
+                        groups = emptyList(),
+                        state = documentariesState,
+                        channels = container.channels,
+                        metadata = container.metadata,
+                        resume = emptyList(),
+                        onResume = {},
+                        onOpen = { row ->
+                            openTitle(row)
+                            filmsState.returnTo = Dest.DOCUMENTARIES
+                            seriesState.returnTo = Dest.DOCUMENTARIES
+                        },
+                        onSeeAll = { _, _ -> },
+                        moving = !container.lowPower,
+                        watched = container.watched,
+                        myList = container.myList,
+                        onMyList = { goTo(Dest.MY_LIST) },
                     )
                     Dest.MY_LIST -> TopInset {
                         MyListScreen(

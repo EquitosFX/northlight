@@ -109,7 +109,11 @@ class PlaylistRepository(
     private fun guideCheckedAt(playlist: PlaylistEntity): Long =
         maxOf(playlist.guideRefreshedAt ?: 0L, guideMarks.getProperty("checked.${playlist.id}")?.toLongOrNull() ?: 0L)
 
-    val playlists: Flow<List<PlaylistEntity>> = db.playlists().observeAll()
+    /** Playlists being removed: gone from the list straight away while their rows are cleared out. */
+    val removing = kotlinx.coroutines.flow.MutableStateFlow<Set<Long>>(emptySet())
+
+    val playlists: Flow<List<PlaylistEntity>> =
+        kotlinx.coroutines.flow.combine(db.playlists().observeAll(), removing) { all, gone -> all.filter { it.id !in gone } }
 
     /** Every playlist, read now (call off the main thread). */
     fun allBlocking(): List<PlaylistEntity> = db.playlists().getAllBlocking()
@@ -203,7 +207,7 @@ class PlaylistRepository(
         if (maxAgeHours <= 0 || state.value is ImportState.Working) return
         scope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - maxAgeHours * 3_600_000L
-            val stale = db.playlists().getAllBlocking().filter { (it.refreshedAt ?: 0L) < cutoff && it.refreshedAt != null }
+            val stale = db.playlists().getAllBlocking().filter { (it.refreshedAt ?: 0L) < cutoff && it.refreshedAt != null && it.id !in removing.value }
             for (playlist in stale) {
                 if (state.value is ImportState.Working) return@launch
                 state.value = ImportState.Working(playlist.name, "Refreshing", 0)
@@ -213,10 +217,24 @@ class PlaylistRepository(
         }
     }
 
+    /**
+     * Removes a playlist. It leaves the list at once; its TV guide and channels are then cleared a batch
+     * at a time (one huge delete could hold the database for most of a minute, stalling everything
+     * else), and the playlist itself last.
+     */
     fun remove(playlistId: Long) {
+        removing.value = removing.value + playlistId
         scope.launch(Dispatchers.IO) {
-            db.playlists().deleteBlocking(playlistId)
-            added?.remove(playlistId)
+            val started = android.os.SystemClock.uptimeMillis()
+            try {
+                while (db.programmes().deleteBatchBlocking(playlistId, REMOVE_BATCH) > 0) Unit
+                while (db.channels().deleteBatchBlocking(playlistId, REMOVE_BATCH) > 0) Unit
+                db.playlists().deleteBlocking(playlistId)
+                added?.remove(playlistId)
+            } finally {
+                removing.value = removing.value - playlistId
+                app.tvplayer.ui.components.Timing.note("Playlist removed", "${android.os.SystemClock.uptimeMillis() - started} ms")
+            }
         }
     }
 
@@ -226,7 +244,8 @@ class PlaylistRepository(
         scope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - GUIDE_MAX_AGE
             val stale = db.playlists().getAllBlocking().filter { playlist ->
-                playlist.guideUrls.isNotBlank() &&
+                playlist.id !in removing.value &&
+                    playlist.guideUrls.isNotBlank() &&
                     playlist.refreshedAt != null &&
                     guideCheckedAt(playlist) < cutoff
             }
@@ -914,6 +933,8 @@ class PlaylistRepository(
 
     private companion object {
         const val BATCH_SIZE = 500
+        /** Rows cleared at a time when removing a playlist. */
+        const val REMOVE_BATCH = 20_000
         const val GUIDE_BATCH = 1000
         const val DAY = 86_400_000L
         const val GUIDE_MAX_AGE = 12 * 3_600_000L

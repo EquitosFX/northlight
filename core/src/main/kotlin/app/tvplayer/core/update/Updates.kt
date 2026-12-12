@@ -22,6 +22,11 @@ data class AvailableBuild(
      * the download address for each oldest Android version (API level) it suits.
      */
     val profiles: Map<Int, String> = emptyMap(),
+    /**
+     * GitHub's own addresses for the same files ("api.github.com/…/assets/123"), which work for a
+     * private repository with a token, keyed by the public address.
+     */
+    val viaApi: Map<String, String> = emptyMap(),
 ) {
     /** The profile for a TV box on Android [sdk], if there is one. */
     fun profileFor(sdk: Int): String? = profiles.filterKeys { it <= sdk }.maxByOrNull { it.key }?.value
@@ -76,7 +81,16 @@ object ReleaseParser {
             }
             .toMap()
 
-        return AvailableBuild(build = build, apkUrl = url, sizeBytes = size, sha256 = sha, profiles = profiles)
+        val viaApi = (root["assets"] as? JsonArray).orEmpty()
+            .filterIsInstance<JsonObject>()
+            .mapNotNull { item ->
+                val public = item.string("browser_download_url")?.takeIf { it.startsWith("https://") }
+                val api = item.string("url")?.takeIf { it.startsWith("https://api.github.com/") }
+                if (public != null && api != null) public to api else null
+            }
+            .toMap()
+
+        return AvailableBuild(build = build, apkUrl = url, sizeBytes = size, sha256 = sha, profiles = profiles, viaApi = viaApi)
     }
 
     /** Whether [available] is newer than the installed [currentBuild]. */

@@ -55,7 +55,7 @@ val SidebarPictureHeight = 117.dp
 
 /** The sections in the side menu, top to bottom. */
 val SidebarSections = listOf(
-    Dest.HOME, Dest.GUIDE, Dest.RECENTS, Dest.FILMS, Dest.SERIES, Dest.SPORT, Dest.SEARCH, Dest.MY_LIST, Dest.MOVIE_NIGHT, Dest.SETTINGS,
+    Dest.HOME, Dest.GUIDE, Dest.RECENTS, Dest.FILMS, Dest.SERIES, Dest.DOCUMENTARIES, Dest.SPORT, Dest.SEARCH, Dest.MY_LIST, Dest.MOVIE_NIGHT, Dest.SETTINGS,
 )
 
 /**

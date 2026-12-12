@@ -7,6 +7,7 @@ enum class Dest(val label: String) {
     RECENTS("Recents"),
     FILMS("Films"),
     SERIES("Series"),
+    DOCUMENTARIES("Documentaries"),
     SEARCH("Search"),
     MOVIE_NIGHT("Movie Night Quiz"),
     MY_LIST("My list"),

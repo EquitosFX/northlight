@@ -65,6 +65,44 @@ object Shelves {
         )
     }
 
+    /** The Documentaries section's kind (films and series together). */
+    const val DOCUMENTARIES = "documentaries"
+
+    private const val DOCUMENTARY = 99
+
+    /** A page of TMDB's documentary films or series ([t] "movie" or "tv"), sorted by [sort], with at least [votes] votes. */
+    private fun docs(t: String, page: Int, sort: String = "popularity.desc", votes: Int = 40, extra: String = "") =
+        "$BASE/discover/$t?language=en-GB&with_genres=$DOCUMENTARY&sort_by=$sort&vote_count.gte=$votes&page=$page$extra"
+
+    /** Films and series together, a page of each in turn. */
+    private fun both(pages: Int, page: (t: String, n: Int) -> String) = (1..pages).flatMap { n -> listOf("movie", "tv").map { page(it, n) } }
+
+    /**
+     * The Documentaries section's rows: TMDB's documentary films and series together, matched to the
+     * playlists, plus the playlists' own documentary categories. [today] is "2026-12-12", for the rows
+     * that look at recent ones.
+     */
+    fun documentaries(today: String): List<Shelf> {
+        val year = today.take(4).toIntOrNull() ?: 2026
+        fun dateKey(t: String) = if (t == "movie") "primary_release_date" else "first_air_date"
+        return listOf(
+            Shelf("top-week", "Top 10 documentaries right now", Look.TOP10, urls = both(3) { t, n -> docs(t, n) }),
+            Shelf("recent", "Documentaries in your playlists", Look.POSTER, Source.RECENT),
+            Shelf(
+                "trending-day", "Trending documentaries", Look.WIDE,
+                urls = both(3) { t, n -> docs(t, n, votes = 10, extra = "&${dateKey(t)}.gte=${year - 2}-01-01") },
+                notIn = listOf("top-week"),
+            ),
+            Shelf(
+                "new", "New documentaries", Look.POSTER,
+                urls = both(2) { t, n -> docs(t, n, sort = "${dateKey(t)}.desc", votes = 5, extra = "&${dateKey(t)}.lte=$today") },
+            ),
+            Shelf("series", "Documentary series", Look.POSTER, urls = (1..3).map { docs("tv", it) }, notIn = listOf("top-week")),
+            Shelf("films", "Documentary films", Look.POSTER, urls = (1..3).map { docs("movie", it) }, notIn = listOf("top-week")),
+            Shelf("acclaimed", "Award-winning and acclaimed", Look.POSTER, urls = both(3) { t, n -> docs(t, n, sort = "vote_average.desc", votes = 300) }),
+        )
+    }
+
     /**
      * Fills each shelf from [found] (shelf id → titles in TMDB's order, matched to the playlists),
      * leaving out titles of the shelves it names in notIn and keeping [Shelf.max]. [key] says which

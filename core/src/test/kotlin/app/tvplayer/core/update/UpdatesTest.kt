@@ -27,6 +27,15 @@ class UpdatesTest {
     }
 
     @Test
+    fun keepsGitHubsOwnAddressesForAPrivateRepository() {
+        val asset = """{"name":"northlight.apk","size":5,"url":"https://api.github.com/repos/EquitosFX/northlight/releases/assets/77",""" +
+            """"browser_download_url":"https://github.com/EquitosFX/northlight/releases/download/latest/northlight.apk"}"""
+        val b = ReleaseParser.parse(release(assets = asset))
+        assertEquals("https://api.github.com/repos/EquitosFX/northlight/releases/assets/77", b.viaApi[b.apkUrl])
+        assertTrue("no API address without one", ReleaseParser.parse(release()).viaApi.isEmpty())
+    }
+
+    @Test
     fun picksTheApkAmongOtherFilesAndAcceptsOlderTitles() {
         val b = ReleaseParser.parse(release(name = "Northlight build 12", assets = apk(name = "notes.txt") + "," + apk()))
         assertEquals(12, b.build)

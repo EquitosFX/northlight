@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -112,6 +115,50 @@ fun UpdatesPane(updates: UpdateRepository) {
                 else -> Unit
             }
         }
+
+        // A private repository: updates need a read-only access token, entered here and kept on this box.
+        var tokenText by remember { mutableStateOf(updates.token) }
+        var tokenNote by remember { mutableStateOf<String?>(null) }
+        var savedToken by remember { mutableStateOf(updates.token) }
+        Label(text = "Private repository", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+        Label(
+            text = "While the GitHub repository is private, Skyfall needs a GitHub access token that can read it. " +
+                "On github.com: Settings › Developer settings › Fine-grained tokens › Generate, pick only the northlight " +
+                "repository, and give it Contents: Read-only. It's kept on this box only.",
+            style = AppType.body,
+            color = colors.textDim,
+            maxLines = 4,
+        )
+        Label(
+            text = if (savedToken.isEmpty()) "No token saved." else "A token is saved.",
+            style = AppType.body,
+            color = colors.accent,
+        )
+        app.tvplayer.ui.components.TvTextField(
+            value = tokenText,
+            onValueChange = { tokenText = it },
+            label = "GitHub access token",
+            placeholder = "Press OK to type or paste",
+            isPassword = true,
+            modifier = Modifier.width(430.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AppButton("Save and check") {
+                updates.token = tokenText
+                savedToken = updates.token
+                tokenNote = "Saved. Checking GitHub with it…"
+                updates.check()
+            }
+            if (savedToken.isNotEmpty()) {
+                AppButton("Remove token") {
+                    updates.token = ""
+                    savedToken = ""
+                    tokenText = ""
+                    tokenNote = "Token removed."
+                }
+            }
+        }
+        tokenNote?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 2) }
 
         Label(
             text = "Updates come from the same GitHub release as the Downloader link and install over this copy, " +

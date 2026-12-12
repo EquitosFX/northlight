@@ -552,8 +552,14 @@ class MetadataRepository(
     suspend fun shelves(kind: String, because: VodRow?, recent: List<VodRow>): Map<String, List<VodRow>> = withContext(Dispatchers.IO) {
         val started = android.os.SystemClock.uptimeMillis()
         val series = kind == ChannelEntity.KIND_SERIES
+        // Documentaries: films and series together, each address saying which it asks for.
+        val documentaries = kind == app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES
         val type = if (series) "tv" else "movie"
-        val shelves = app.tvplayer.core.tmdb.Shelves.of(series)
+        val shelves = if (documentaries) {
+            app.tvplayer.core.tmdb.Shelves.documentaries(java.time.LocalDate.now().toString())
+        } else {
+            app.tvplayer.core.tmdb.Shelves.of(series)
+        }
         val key = settings.tmdbKey.first().trim()
         val index = libraryIndex()
         val found = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
@@ -566,16 +572,17 @@ class MetadataRepository(
                         app.tvplayer.core.tmdb.Shelves.Source.TMDB -> if (key.isEmpty()) emptyList() else shelf.urls.map { url ->
                             async {
                                 gate.withPermit {
-                                    runCatching { index.find(TmdbParser.parseRecommendations(get(url, key), type)) }
+                                    val asks = if (url.contains("/tv")) "tv" else if (documentaries) "movie" else type
+                                    runCatching { index.find(TmdbParser.parseRecommendations(get(url, key), asks)) }
                                         .onFailure { failures.incrementAndGet() }.getOrDefault(emptyList())
                                 }
                             }
                         }.awaitAll().flatten()
                         app.tvplayer.core.tmdb.Shelves.Source.BECAUSE -> because?.let { runCatching { like(it) }.getOrNull() }.orEmpty()
                         app.tvplayer.core.tmdb.Shelves.Source.RECENT -> recent
-                        app.tvplayer.core.tmdb.Shelves.Source.FOUR_K ->
+                        app.tvplayer.core.tmdb.Shelves.Source.FOUR_K -> if (documentaries) emptyList() else
                             db.channels().fourK(kind).filter { app.tvplayer.core.vod.VodVersions.quality(it.name) == 4 }
-                    }.map { ChannelsRepository.asShow(it) }.filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
+                    }.map { ChannelsRepository.asShow(it) }.filter { documentaries || (it.kind == ChannelEntity.KIND_SERIES) == series }
                 }
             }.awaitAll()
         }

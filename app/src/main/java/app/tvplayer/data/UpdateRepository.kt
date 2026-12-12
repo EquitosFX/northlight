@@ -101,14 +101,39 @@ class UpdateRepository(
         }
     }
 
+    /**
+     * A GitHub access token, entered on this box only (Settings › Updates), so updates still come
+     * through while the repository is private. Never part of the app itself.
+     */
+    var token: String
+        get() = prefs.getString(TOKEN, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(TOKEN, value.trim()).apply()
+        }
+
+    /** A request to GitHub, with the token when there is one. */
+    private fun github(url: String, accept: String? = null): Request = Request.Builder().url(url).apply {
+        accept?.let { header("Accept", it) }
+        // OkHttp leaves this off when GitHub hands the download on to its file store.
+        token.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") }
+        header("X-GitHub-Api-Version", "2022-11-28")
+    }.build()
+
+    /** A file of the release: from GitHub's API with the token (works while private), else its public address. */
+    private fun fileRequest(update: AvailableBuild, publicUrl: String): Request {
+        val api = update.viaApi[publicUrl]
+        return if (token.isNotEmpty() && api != null) github(api, "application/octet-stream") else Request.Builder().url(publicUrl).build()
+    }
+
     private fun fetchLatest(): AvailableBuild {
-        val request = Request.Builder()
-            .url(ReleaseParser.LATEST_RELEASE_URL)
-            .header("Accept", "application/vnd.github+json")
-            .build()
+        val request = github(ReleaseParser.LATEST_RELEASE_URL, "application/vnd.github+json")
         http.newCall(request).execute().use { response ->
             when {
-                response.code == 404 -> throw UpdateException("No release found on GitHub. If the repository is private, the app can't see it.")
+                response.code == 401 -> throw UpdateException("GitHub didn't accept the access token. Check it in Settings › Updates and diagnostics.")
+                response.code == 404 && token.isEmpty() -> throw UpdateException(
+                    "Skyfall can't see the releases: the repository is private. Add a GitHub access token below to get updates.",
+                )
+                response.code == 404 -> throw UpdateException("No release found on GitHub, or the access token can't read this repository.")
                 response.code == 403 || response.code == 429 -> throw UpdateException("GitHub is limiting checks for now. Try again in an hour.")
                 !response.isSuccessful -> throw UpdateException("GitHub replied with an error (${response.code}). Try again later.")
             }
@@ -157,7 +182,7 @@ class UpdateRepository(
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, "skyfall-${update.build}.apk")
         _state.value = UpdateState.Downloading(update, 0f)
-        http.newCall(Request.Builder().url(update.apkUrl).build()).execute().use { response ->
+        http.newCall(fileRequest(update, update.apkUrl)).execute().use { response ->
             if (!response.isSuccessful) throw UpdateException("GitHub couldn't send the update (${response.code}). Try again later.")
             val body = response.body ?: throw UpdateException("GitHub sent an empty download. Try again.")
             val total = update.sizeBytes.takeIf { it > 0 } ?: body.contentLength()
@@ -193,7 +218,7 @@ class UpdateRepository(
     private fun downloadProfile(update: AvailableBuild, dir: File): File? = runCatching {
         val url = update.profileFor(Build.VERSION.SDK_INT) ?: return null
         val file = File(dir, "skyfall.dm")
-        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+        http.newCall(fileRequest(update, url)).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body ?: return null
             file.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
@@ -250,6 +275,7 @@ class UpdateRepository(
 
     private companion object {
         const val LAST_CHECK = "last_check"
+        const val TOKEN = "github_token"
     }
 }
 

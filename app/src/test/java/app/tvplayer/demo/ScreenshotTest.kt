@@ -1406,6 +1406,39 @@ class ScreenshotTest {
         expectPanel(open = true, step = "Left from the library's buttons to the menu")
     }
 
+    /** Documentaries: films and series together, as a library of their own, in the menu after Series. */
+    @Test fun documentaries() {
+        open(Dest.DOCUMENTARIES)
+        expectShown("Documentaries", "Documentaries is in the menu")
+        press("right")
+        expectShown("Top 10 documentaries right now", "Documentaries has its own Top 10")
+        expectShown("NO. 1 · TOP 10 DOCUMENTARIES RIGHT NOW", "Into Documentaries at number one")
+        expectHidden("All categories", "Documentaries gathers everything itself, with no categories view")
+        shot("11e-documentaries")
+        press("ok")
+        expectFocus("Play", "A documentary opens its page")
+        press("back")
+        expectShown("Top 10 documentaries right now", "Back from the page returns to Documentaries")
+    }
+
+    /** Removing a playlist takes it off the list at once, then clears its channels in the background. */
+    @Test fun playlistRemovesAtOnce() {
+        open(Dest.HOME)
+        val playlists = app.container.playlists
+        val id = runBlocking { playlists.playlists.first() }.firstOrNull()?.id
+        if (id == null) {
+            problems += "The demo should have a playlist to remove"
+            return
+        }
+        playlists.remove(id)
+        if (runBlocking { playlists.playlists.first() }.any { it.id == id }) problems += "A removed playlist should leave the list straight away"
+        val finished = runBlocking(Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(30_000) { while (id in playlists.removing.value) kotlinx.coroutines.delay(100) }
+        }
+        if (finished == null) problems += "Removing the demo playlist should finish within 30 seconds"
+        if (runBlocking { playlists.playlists.first() }.any { it.id == id }) problems += "The removed playlist came back"
+    }
+
     /** Holding OK on a Continue watching tile and choosing Remove takes it off the row. */
     @Test fun libraryRemoveFromContinueWatching() {
         open(Dest.FILMS)
@@ -1786,6 +1819,7 @@ class ScreenshotTest {
         press("right")
         // Right from a section name lands on the page's first control: here, Check for updates.
         expectFocus("Check for updates", "Right from Updates and diagnostics lands on Check for updates")
+        expectShown("GitHub access token", "Updates can use a GitHub access token while the repository is private")
         // Left from a button low on the page comes back to this section, not whichever name is level with it.
         repeat(8) { if (!focusedText().contains("Run speed test", ignoreCase = true)) press("down") }
         press("left")

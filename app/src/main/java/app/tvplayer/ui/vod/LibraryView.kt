@@ -150,9 +150,15 @@ internal fun LibraryView(
     val autoFocus = LocalAutoFocus.current
     val series = kind == ChannelEntity.KIND_SERIES
 
-    val shelfList = remember(series) { app.tvplayer.core.tmdb.Shelves.of(series) }
+    // Documentaries: films and series together, from TMDB and the playlists' documentary categories.
+    val documentaries = kind == app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES
+    val shelfList = remember(series, documentaries) {
+        if (documentaries) app.tvplayer.core.tmdb.Shelves.documentaries(java.time.LocalDate.now().toString()) else app.tvplayer.core.tmdb.Shelves.of(series)
+    }
     // "Because you watched": the film (or series) watched most lately.
-    val becauseOf = remember(kind) { runCatching { watched?.ranked()?.firstOrNull { it.isSeries == series } }.getOrNull() }
+    val becauseOf = remember(kind) {
+        if (documentaries) null else runCatching { watched?.ranked()?.firstOrNull { it.isSeries == series } }.getOrNull()
+    }
     val hasKey by produceState<Boolean?>(initialValue = null) { value = metadata.hasKey() }
     val shelves by produceState<Map<String, List<VodRow>>?>(initialValue = state.libraryShelves, kind) {
         val saved = metadata.savedShelves(kind)
@@ -164,7 +170,9 @@ internal fun LibraryView(
             if (saved != null) app.tvplayer.ui.components.Quiet.await()
             // Only its name and kind are needed to find what TMDB suggests for it.
             val because = becauseOf?.let { VodRow(0, 0, kind, it.name, "", null, "", null, null, null) }
-            val recent = if (groups.any { it.groupName == ChannelsRepository.RECENTLY_ADDED }) {
+            val recent = if (documentaries) {
+                runCatching { documentaryCategories(channels) }.getOrDefault(emptyList())
+            } else if (groups.any { it.groupName == ChannelsRepository.RECENTLY_ADDED }) {
                 runCatching { channels.inGroup(kind, ChannelsRepository.RECENTLY_ADDED).take(20) }.getOrDefault(emptyList())
             } else emptyList()
             val fresh = runCatching { metadata.shelves(kind, because, recent) }.getOrNull()
@@ -194,7 +202,7 @@ internal fun LibraryView(
         if (resume.isNotEmpty()) add("resume")
         filled.forEach { add("s:" + it.id) }
         // Without TMDB (no key), a few of the playlist's own categories fill in.
-        if (hasKey == false) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
+        if (hasKey == false && !documentaries) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
         if (groups.size > 1) add("categories")
     }
     val firstContent = rowKeys.firstOrNull()
@@ -297,7 +305,7 @@ internal fun LibraryView(
         ) {
             val pick = shown ?: return@Column
             Label(
-                text = (pick.from ?: if (series) "Series" else "Film").uppercase(),
+                text = (pick.from ?: if (documentaries) "Documentary" else if (series) "Series" else "Film").uppercase(),
                 style = AppType.overline,
                 color = colors.accent,
             )
@@ -339,7 +347,7 @@ internal fun LibraryView(
                     onMyList()
                 },
             )
-            app.tvplayer.ui.components.AppButton(
+            if (!documentaries) app.tvplayer.ui.components.AppButton(
                 text = "All categories",
                 modifier = Modifier.restoreFocus(state, "bar/all", null),
                 onClick = {
@@ -439,7 +447,7 @@ internal fun LibraryView(
                                             }
                                         }
                                         // New on Skyfall ends with everything recently added, in the categories view.
-                                        if (shelf.source == app.tvplayer.core.tmdb.Shelves.Source.RECENT) {
+                                        if (shelf.source == app.tvplayer.core.tmdb.Shelves.Source.RECENT && !documentaries) {
                                             item(key = "see-all") {
                                                 val focusKey = "$rowKey/see-all"
                                                 SeeAllTile(
@@ -519,6 +527,24 @@ internal fun LibraryView(
             )
         }
     }
+}
+
+/** Words that mark a playlist category as documentaries, in the languages providers commonly use. */
+private val DocumentaryWords = Regex("documentar|docu|doku|docs\\b|documentaire|documental", RegexOption.IGNORE_CASE)
+
+/**
+ * The playlists' own documentary categories, films and series together: a few of each category's titles
+ * in turn, so one big category doesn't crowd out the rest.
+ */
+private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {
+    val lists = listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES).flatMap { kind ->
+        channels.groups(kind).filter { it.groupName?.let(DocumentaryWords::containsMatchIn) == true }.map { group ->
+            channels.inGroup(kind, group.groupName).take(10)
+        }
+    }
+    val out = ArrayList<VodRow>()
+    for (i in 0 until 10) lists.forEach { list -> list.getOrNull(i)?.let(out::add) }
+    return out.distinctBy { it.id }.take(30)
 }
 
 private fun categoryLabel(group: String?): String = when (group) {

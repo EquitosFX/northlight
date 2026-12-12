@@ -16,6 +16,17 @@ class ShelvesTest {
         }
     }
 
+    @Test fun documentariesMixFilmsAndSeries() {
+        val shelves = Shelves.documentaries("2026-12-12")
+        assertTrue(shelves.size in 5..10)
+        assertEquals(shelves.size, shelves.map { it.id }.toSet().size)
+        val urls = shelves.flatMap { it.urls }
+        assertTrue(urls.all { it.contains("with_genres=99") })
+        assertTrue(urls.any { it.contains("/discover/movie") } && urls.any { it.contains("/discover/tv") })
+        assertTrue("one sort per address", urls.all { Regex("sort_by=").findAll(it).count() == 1 })
+        assertTrue(urls.any { it.contains("first_air_date.gte=2024-01-01") })
+    }
+
     @Test fun chartsDoNotRepeatEachOther() {
         val shelves = Shelves.of(false)
         val found = mapOf(
