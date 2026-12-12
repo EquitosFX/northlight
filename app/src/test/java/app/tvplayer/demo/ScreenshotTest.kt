@@ -1401,7 +1401,9 @@ class ScreenshotTest {
         press("back")
         expectFocus("All categories", "Back returns to the library")
         press("left")
-        expectPanel(open = true, step = "Left from the library to the menu")
+        expectFocus("My list", "Left from All categories to My list, beside it")
+        press("left")
+        expectPanel(open = true, step = "Left from the library's buttons to the menu")
     }
 
     /** Holding OK on a Continue watching tile and choosing Remove takes it off the row. */
