@@ -187,8 +187,8 @@ fun AppDialog(
         Column(
             modifier = Modifier
                 .width(width)
-                .clip(RoundedCornerShape(Dimens.panelCorner))
-                .background(colors.groundMid)
+                // Frosted glass, mostly solid: it sits over busy screens and must stay readable.
+                .glass(colors.groundMid, RoundedCornerShape(Dimens.panelCorner), solid = 0.9f)
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

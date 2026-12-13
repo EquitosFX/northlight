@@ -1,5 +1,6 @@
 package app.tvplayer.player
 
+import app.tvplayer.ui.components.glass
 import app.tvplayer.data.SubtitleLook
 import app.tvplayer.core.display.FrameRateMatch
 import androidx.compose.runtime.DisposableEffect
@@ -828,8 +829,7 @@ private fun StatusMessage(
         Column(
             modifier = modifier
                 .widthIn(max = 620.dp)
-                .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.panelCorner))
-                .background(colors.scrim)
+                .glass(colors.groundBottom, RoundedCornerShape(app.tvplayer.ui.components.Dimens.panelCorner), solid = 0.86f)
                 .padding(horizontal = 24.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -846,8 +846,7 @@ private fun StatusMessage(
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
-            .background(colors.scrim)
+            .glass(colors.groundBottom, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner), solid = 0.8f)
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Label(text = text, style = AppType.body, maxLines = 3)
@@ -1088,8 +1087,7 @@ private fun SkipPill(label: String, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
-            .background(colors.scrim)
+            .glass(colors.groundBottom, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner), solid = 0.8f, edge = false)
             .border(2.dp, colors.accent, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1107,8 +1105,7 @@ private fun UpNextCard(title: String, seconds: Int, modifier: Modifier = Modifie
     Column(
         modifier = modifier
             .width(380.dp)
-            .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
-            .background(colors.scrim)
+            .glass(colors.groundBottom, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner), solid = 0.8f, edge = false)
             .border(2.dp, colors.accent, RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),

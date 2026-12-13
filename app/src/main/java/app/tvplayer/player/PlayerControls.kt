@@ -1,5 +1,6 @@
 package app.tvplayer.player
 
+import app.tvplayer.ui.components.glass
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.layout.layout
@@ -340,7 +341,8 @@ fun PlayerControls(
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
                     .width(360.dp)
-                    .background(colors.scrim)
+                    // Frosted glass over the picture.
+                    .glass(colors.groundBottom, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp), solid = 0.82f)
                     .padding(horizontal = 20.dp, vertical = 28.dp),
             ) {
                 when (panel) {
