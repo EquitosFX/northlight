@@ -242,7 +242,8 @@ class ScreenshotTest {
                 sendKey(android.view.KeyEvent(t, t + 700, android.view.KeyEvent.ACTION_UP, code, 0))
             }
         }.onFailure { problems += "Holding the key wasn't delivered: $it" }
-        settle(4)
+        // Briefly: what shows while it's held only stays up a moment.
+        settle(1)
         println("  after holding $code: focus on \"${focusedText()}\"")
     }
 
@@ -1254,13 +1255,13 @@ class ScreenshotTest {
 
     /** Favourites can be put in any order (Settings › TV guide), and the guide follows it. */
     @Test fun arrangeFavourites() {
+        // The demo's favourites, in the playlist's order.
         val lineup = runBlocking(Dispatchers.IO) { app.container.channels.lineup() }
-        val first = lineup.channels[0]
-        val second = lineup.channels[1]
-        runBlocking(Dispatchers.IO) {
-            app.container.channels.toggleFavourite(first.key)
-            app.container.channels.toggleFavourite(second.key)
-        }
+        val saved = runBlocking(Dispatchers.IO) { app.container.channels.favouriteKeys.first() }
+        val favourites = lineup.channels.filter { it.key in saved }
+        if (favourites.size < 2) problems += "The demo should have at least two favourites to arrange (it has ${favourites.size})"
+        val first = favourites[0]
+        val second = favourites[1]
         open(Dest.SETTINGS)
         press("right", "down")
         expectFocus("TV guide", "Down to the TV guide section")
@@ -1725,7 +1726,7 @@ class ScreenshotTest {
         press("back")
         expectHidden("Next: ", "Back closes the episode list")
         // Speed, under the sound settings in Audio.
-        moveTo("Audio", "left", max = 14, step = "Back along the controls to Audio")
+        moveTo("Audio", "right", max = 14, step = "Along the controls to Audio")
         press("ok")
         expectShown("Speed", "Films and episodes can play faster or slower (OK › Audio)")
         moveTo("1.5×", "down", max = 24, step = "Down the Audio panel to 1.5×")

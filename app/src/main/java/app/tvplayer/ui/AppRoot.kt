@@ -467,7 +467,7 @@ fun AppRoot(
             }
             if (opening != dest) dest = opening
         }
-        runCatching { menuFocus.getValue(opening).requestFocus() }
+        runCatching { menuFocus.getValue(opening).requestFocus() }.onFailure { println("Start-up: the menu couldn't take focus: $it") }
         // Whether or not the menu took focus, start-up is over: the panel follows focus from here on.
         withFrameNanos { }
         startupPending = false
