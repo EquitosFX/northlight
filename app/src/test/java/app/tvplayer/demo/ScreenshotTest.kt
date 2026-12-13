@@ -58,6 +58,8 @@ import androidx.test.core.app.ApplicationProvider
 import app.tvplayer.NorthlightApp
 import app.tvplayer.ui.AppRoot
 import app.tvplayer.ui.components.Dest
+import app.tvplayer.data.FavouriteOrder
+import app.tvplayer.data.ViewingHabits
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.ThemeId
 import coil.Coil
@@ -1270,10 +1272,10 @@ class ScreenshotTest {
         press("up")
         expectFocus(second.name, "Moving a favourite keeps it highlighted")
         press("ok")
-        val order = app.tvplayer.data.FavouriteOrder.order.value
+        val order = FavouriteOrder.order.value
         if (order.firstOrNull() != second.key) problems += "Moving ${second.name} up should put it first, but the order was $order"
         shot("22g-arrange-favourites")
-        val sorted = app.tvplayer.data.FavouriteOrder.sort(listOf(first, second))
+        val sorted = FavouriteOrder.sort(listOf(first, second))
         if (sorted.first().key != second.key) problems += "The guide's Favourites should follow the arranged order"
     }
 
@@ -1301,7 +1303,7 @@ class ScreenshotTest {
     /** Channels watched at this time of the week before are offered on Home. */
     @Test fun usualChannelsOnHome() {
         val channel = runBlocking(Dispatchers.IO) { app.container.channels.lineup() }.channels[2]
-        repeat(3) { app.tvplayer.data.ViewingHabits.record(channel.key) }
+        repeat(3) { ViewingHabits.record(channel.key) }
         open(Dest.HOME)
         settle()
         expectShown("Usually on around now", "Home offers the channels usually watched at this time")
