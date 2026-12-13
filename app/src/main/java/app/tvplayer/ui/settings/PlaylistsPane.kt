@@ -59,6 +59,18 @@ fun PlaylistsPane(
     val playlists by repo.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
     val importState by repo.importState.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf<AddMode?>(null) }
+    var byPhone by remember { mutableStateOf(false) }
+
+    if (byPhone) {
+        PhoneAdd(
+            onAdd = { xtream, name, server, username, password ->
+                if (xtream) repo.addXtream(name, server, username, password) else repo.addM3u(name, server)
+                byPhone = false
+            },
+            onCancel = { byPhone = false },
+        )
+        return
+    }
 
     val mode = adding
     if (mode != null) {
@@ -118,6 +130,10 @@ fun PlaylistsPane(
             AppButton(text = "Add M3U link") {
                 repo.acknowledge()
                 adding = AddMode.M3U
+            }
+            AppButton(text = "Add from your phone") {
+                repo.acknowledge()
+                byPhone = true
             }
         }
     }
@@ -335,4 +351,54 @@ fun subscriptionText(subscription: PlaylistRepository.Subscription): String {
     }
     subscription.status?.takeIf { !it.equals("Active", ignoreCase = true) }?.let { parts += it }
     return parts.joinToString(" · ")
+}
+
+/**
+ * Adding a playlist from a phone: a QR code to scan (and its address to type, as a fallback), and a
+ * page there to type the details into. It runs only while this is on screen.
+ */
+@Composable
+private fun PhoneAdd(
+    onAdd: (xtream: Boolean, name: String, server: String, username: String, password: String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = AppTheme.colors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var address by remember { mutableStateOf<String?>(null) }
+    var started by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val server = app.tvplayer.data.PhoneLinkServer(scope) { xtream, name, url, username, password ->
+            onAdd(xtream, name, url, username, password)
+        }
+        address = server.start()
+        started = true
+        onDispose { server.stop() }
+    }
+    androidx.activity.compose.BackHandler(onBack = onCancel)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Label(text = "Add from your phone", style = AppType.titleLarge)
+        val url = address
+        if (url == null) {
+            if (started) Label(text = "This TV box isn't on a network, so this isn't available.", style = AppType.body, color = colors.textDim)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                app.tvplayer.ui.components.QrCode(url)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(420.dp)) {
+                    Label(
+                        text = "Point your phone's camera at the code, open the page, and type your playlist's details " +
+                            "there. Your phone must be on the same Wi-Fi as this TV box.",
+                        style = AppType.body,
+                        color = colors.textDim,
+                        maxLines = 4,
+                    )
+                    Label(text = "Or type this address into the phone's browser:", style = AppType.body, color = colors.textDim)
+                    Label(text = url, style = AppType.title, color = colors.text, maxLines = 2)
+                }
+            }
+        }
+        AppButton(text = "Cancel", onClick = onCancel)
+    }
 }

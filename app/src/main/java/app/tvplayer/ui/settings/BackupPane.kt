@@ -103,6 +103,8 @@ fun BackupPane(backup: BackupRepository) {
                 maxLines = 3,
             )
             Label(text = url, style = AppType.display.copy(fontSize = 28.sp, lineHeight = 34.sp), color = colors.text, modifier = Modifier.padding(vertical = 6.dp))
+            // Or scan it with the phone's camera.
+            app.tvplayer.ui.components.QrCode(url, size = 140.dp)
         }
         phoneStatus?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
     }

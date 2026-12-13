@@ -21,6 +21,7 @@ import java.time.LocalDate
 import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
+import app.tvplayer.data.PhoneLinkServer
 import app.tvplayer.core.mylist.Reminder
 import org.junit.rules.TestName
 import android.graphics.Bitmap
@@ -381,6 +382,22 @@ class ScreenshotTest {
         expectShown("Add Xtream Codes account", "Add a playlist opens Settings › Playlists")
         expectHidden("Welcome to Skyfall", "Add a playlist leaves Home")
         shot("00b-welcome-to-playlists")
+        // Adding from a phone: a QR code and a page to type the details into.
+        expectShown("Add from your phone", "Playlists offers adding from a phone")
+        rule.onNodeWithText("Add from your phone").performClick()
+        settle()
+        if (!isShown("Point your phone's camera") && !isShown("isn't on a network")) {
+            problems += "Add from your phone should show the QR code (or say there's no network)"
+        }
+        shot("00c-add-from-phone")
+        rule.onNodeWithText("Cancel").performClick()
+        settle()
+        expectShown("Add Xtream Codes account", "Cancel returns to the playlists")
+        // What the phone sends is read as typed, spaces and symbols included.
+        val form = PhoneLinkServer.parseForm("type=xtream&name=My+TV&server=http%3A%2F%2Fexample.com%3A8080&username=a%40b&password=p%26ss")
+        if (form != mapOf("type" to "xtream", "name" to "My TV", "server" to "http://example.com:8080", "username" to "a@b", "password" to "p&ss")) {
+            problems += "The phone's form should be read as typed: $form"
+        }
     }
 
     @Test fun homeShortcuts() {

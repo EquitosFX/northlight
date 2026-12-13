@@ -101,6 +101,8 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.okhttp)
+    // Draws QR codes (adding a playlist from a phone).
+    implementation("com.google.zxing:core:3.5.3")
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
