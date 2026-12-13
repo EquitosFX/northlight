@@ -1,6 +1,7 @@
 package app.tvplayer.ui.guide
 
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -190,6 +191,8 @@ fun GuideScreen(
     memory: GuideMemory = remember { GuideMemory() },
     /** For the guide's sizes (Settings › TV guide). */
     settings: app.tvplayer.data.SettingsRepository? = null,
+    /** For the highlighted programme's picture in the details at the top (with a TMDB key). */
+    metadata: app.tvplayer.data.MetadataRepository? = null,
 ) {
     val colors = AppTheme.colors
     val now = remember { System.currentTimeMillis() }
@@ -446,6 +449,38 @@ fun GuideScreen(
         moveWindow(liveStart)
     }
 
+    // Holding Left or Right on a programme jumps a whole day, to the same time (and the same channel).
+    // The listings dip for a moment and the day's name shows in the middle, so the jump is easy to follow.
+    var dayShown by remember { mutableStateOf<Long?>(null) }
+    var dayShownTick by remember { mutableIntStateOf(0) }
+    val dayDip = remember { Animatable(1f) }
+    fun jumpDay(direction: Int) {
+        val row = focusedRow[0]
+        if (row < 0) return
+        val target = (windowStart + direction * DAY).coerceIn(earliest, liveStart + 7 * 24 * HOUR - WINDOW)
+        if (target == windowStart) return
+        val time = (anchor[0].takeIf { it > 0 } ?: System.currentTimeMillis()) + (target - windowStart)
+        anchor[0] = time
+        holdingForJump = true
+        holdFocus()
+        movingVertically[0] = true
+        jumpState.value = Jump(row, time)
+        moveWindow(target)
+        dayShown = time
+        dayShownTick++
+        gridScope.launch {
+            dayDip.snapTo(0.35f)
+            dayDip.animateTo(1f, tween(DAY_DIP_MILLIS, easing = FastOutSlowInEasing))
+        }
+    }
+    val latestJumpDay by androidx.compose.runtime.rememberUpdatedState<(Int) -> Unit>(::jumpDay)
+    val onDayJump: (Int) -> Unit = remember { { direction -> latestJumpDay(direction) } }
+    LaunchedEffect(dayShownTick) {
+        if (dayShown == null) return@LaunchedEffect
+        delay(DAY_TOAST_MILLIS)
+        dayShown = null
+    }
+
     // The listings are always laid out at their full width; with the categories showing they're just
     // drawn further right. Showing or hiding the categories slides the two along together, so
     // nothing is measured or laid out again (that was the jolt going in and out of the listings).
@@ -488,7 +523,7 @@ fun GuideScreen(
             .onFocusChanged { if (it.hasFocus) listings = true },
     ) {
         if (look.details) {
-            Header(focusedState = focusedState, reminders = reminders, favourites = favourites, modifier = Modifier.padding(horizontal = SideMargin))
+            Header(focusedState = focusedState, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
         }
         DayBar(
             earliest = earliest,
@@ -522,6 +557,8 @@ fun GuideScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .weight(1f)
+                // Dips for a moment as a held Left or Right jumps a day.
+                .graphicsLayer { alpha = dayDip.value }
                 // The row cut off at the bottom fades away, so it's clear there are more channels below.
                 .fadeBottomEdge(height = 40.dp) { rowsList.canScrollForward }
                 // A line down through every channel at the time now, so it's easy to see how far into each
@@ -609,6 +646,7 @@ fun GuideScreen(
                     jumpState = jumpState,
                     index = index,
                     onShift = onShift,
+                    onDayJump = onDayJump,
                     onPlay = { onPlay(channel) },
                     onCatchup = { programme -> onCatchup(channel, programme) },
                     reminders = reminders,
@@ -623,6 +661,26 @@ fun GuideScreen(
     }
     // Drawn over the listings' left edge, sliding off to the left as they slide in. While sliding
     // away they can't be highlighted, so Left from the listings still goes to the side menu.
+    // The day a held Left or Right has jumped to, in the middle of the listings.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = dayShown != null,
+        enter = androidx.compose.animation.fadeIn(tween(120)) + androidx.compose.animation.scaleIn(tween(160), initialScale = 0.92f),
+        exit = androidx.compose.animation.fadeOut(tween(260)),
+        modifier = Modifier.align(Alignment.Center),
+    ) {
+        val at = remember(dayShownTick) { dayShown ?: System.currentTimeMillis() }
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(18.dp))
+                .background(colors.scrim)
+                .padding(horizontal = 30.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Label(text = "◀  " + (relativeDay(at, now) ?: "Today") + "  ▶", style = AppType.headline)
+            Label(text = dayLabel(at) + " · from " + clockTime(at - at % HALF_HOUR), style = AppType.label, color = colors.textDim)
+            Label(text = "Keep holding to go further · Back for now", style = AppType.caption, color = colors.textFaint)
+        }
+    }
     if (keepCategories) {
         Categories(
             groups = current.groups,
@@ -745,14 +803,30 @@ private fun Header(
     focusedState: androidx.compose.runtime.State<Focused?>,
     reminders: Set<String>,
     favourites: Set<String>,
+    metadata: app.tvplayer.data.MetadataRepository? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
     val focused = focusedState.value
+    // A picture of the highlighted programme (from TMDB, when a key is set), found once the highlight
+    // has rested on it for a moment, so moving quickly through the guide doesn't look up every one.
+    val pictureFor = focused?.programme?.takeIf { metadata != null }
+    val picture by produceState<String?>(initialValue = null, pictureFor?.title) {
+        value = null
+        val p = pictureFor ?: return@produceState
+        delay(PICTURE_SETTLE_MILLIS)
+        val kind = if (p.season != null || p.episode != null || p.category?.contains("film", ignoreCase = true) != true) {
+            app.tvplayer.data.db.ChannelEntity.KIND_SERIES
+        } else {
+            app.tvplayer.data.db.ChannelEntity.KIND_MOVIE
+        }
+        value = runCatching { metadata?.lookup(p.title, kind)?.backdrop?.replace("/w1280/", "/w300/") }.getOrNull()
+    }
+    Row(modifier = modifier.fillMaxWidth().height(124.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(124.dp)
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
             .padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -763,7 +837,8 @@ private fun Header(
             Logo(url = channel.logo, modifier = Modifier.size(width = 38.dp, height = 26.dp))
             Label(text = "${channel.number} · ${channel.name}", style = AppType.title, color = colors.textDim)
             Label(
-                text = if (channel.key in favourites) "★ Favourite · hold OK to remove" else "Hold OK to make it a favourite",
+                text = (if (channel.key in favourites) "★ Favourite · hold OK to remove" else "Hold OK to make it a favourite") +
+                    "  ·  Hold ◀ ▶ to change day",
                 style = AppType.label,
                 color = if (channel.key in favourites) colors.accent else colors.textFaint,
                 maxLines = 1,
@@ -798,10 +873,31 @@ private fun Header(
             else -> "OK to set a reminder"
         }
         Label(text = listOfNotNull(meta, hint).joinToString("  ·  "), style = GuideMetaText, color = colors.accent, maxLines = 1)
+        // How far into it, for what's on now.
+        if (now in programme.start until programme.stop) {
+            val done = (now - programme.start).toFloat() / (programme.stop - programme.start).coerceAtLeast(1)
+            Box(Modifier.width(260.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(colors.glassStrong)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(done.coerceIn(0f, 1f)).background(colors.accent))
+            }
+        }
         val description = programme.description
         if (description != null) {
             Label(text = description, style = GuideBodyText, color = colors.textDim, maxLines = 2)
         }
+    }
+    val shown = picture
+    if (shown != null) {
+        coil.compose.AsyncImage(
+            model = shown,
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier
+                .padding(vertical = 6.dp)
+                .fillMaxHeight()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp)),
+        )
+    }
     }
 }
 
@@ -882,6 +978,7 @@ private fun GuideRow(
     entry: FocusRequester?,
     onFocus: (ProgrammeEntity?) -> Unit,
     onShift: (Long) -> Unit,
+    onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
     onCatchup: (ProgrammeEntity) -> Unit,
     reminders: Set<String>,
@@ -954,6 +1051,7 @@ private fun GuideRow(
             onJumped = onJumped,
             onFocus = onFocus,
             onShift = onShift,
+            onDayJump = onDayJump,
             onPlay = onPlay,
             onCatchup = onCatchup,
             onRemind = onRemind,
@@ -994,6 +1092,7 @@ private fun ProgrammeRow(
     onJumped: () -> Unit,
     onFocus: (ProgrammeEntity?) -> Unit,
     onShift: (Long) -> Unit,
+    onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
     onCatchup: (ProgrammeEntity) -> Unit,
     onRemind: (ProgrammeEntity) -> Unit,
@@ -1006,6 +1105,8 @@ private fun ProgrammeRow(
     var selectedId by remember(channel.key) { mutableStateOf<Long?>(null) }
     // A hold that's been acted on: letting go mustn't also count as a press.
     val held = remember { booleanArrayOf(false) }
+    // When a held Left or Right last jumped a day.
+    val lastDayJump = remember { longArrayOf(0L) }
     val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 48)
     val latestList by androidx.compose.runtime.rememberUpdatedState(list)
     val latestOnFocus by androidx.compose.runtime.rememberUpdatedState(onFocus)
@@ -1105,6 +1206,16 @@ private fun ProgrammeRow(
                         return@onPreviewKeyEvent true
                     }
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // Held Left or Right: a day at a time (the first repeat, then every so often while held).
+                    val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+                    val native = event.nativeKeyEvent
+                    if (sideways && onDayJump != null && native.repeatCount > 0) {
+                        if (native.repeatCount == 1 || native.eventTime - lastDayJump[0] >= DAY_REPEAT_MILLIS) {
+                            lastDayJump[0] = native.eventTime
+                            onDayJump(if (event.key == Key.DirectionRight) 1 else -1)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                     val w = window()
                     val all = latestList.orEmpty()
                     val current = selected()
@@ -1554,6 +1665,14 @@ private const val JUMP_GIVE_UP_MILLIS = 1_500L
 
 /** How long a move up or down may take to land before the next press starts afresh from the highlighted channel. */
 private const val JUMP_TIMEOUT_MILLIS = 600L
+
+/** How long the highlight rests on a programme before its picture is looked up. */
+private const val PICTURE_SETTLE_MILLIS = 450L
+
+/** While Left or Right is held in the guide, how often it jumps another day. */
+private const val DAY_REPEAT_MILLIS = 650L
+private const val DAY_DIP_MILLIS = 280
+private const val DAY_TOAST_MILLIS = 1_400L
 
 /**
  * Draws its content shifted along by the slide in progress. (A function of its own, not an inline

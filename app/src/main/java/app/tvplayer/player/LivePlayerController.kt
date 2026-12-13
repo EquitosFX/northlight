@@ -59,6 +59,8 @@ sealed interface PlaybackStatus {
     data class UpNext(val title: String, val seconds: Int) : PlaybackStatus
     /** Episodes have played on their own for a long while with no remote press: paused, asking before the next. */
     data class StillWatching(val title: String) : PlaybackStatus
+    /** Live TV ran for hours with no remote press: stopped (saving the connection), OK starts it again. */
+    data class LiveIdle(val channel: String, val hours: Int) : PlaybackStatus
 }
 
 /** The group name that stands for the viewer's favourite channels. */
@@ -349,13 +351,34 @@ class LivePlayerController(
         // remembered choices are put back as soon as its tracks are known (applyRememberedTracks).
         if (key != tracksFor) {
             tracksFor = key
+            // The everyday language choices (Settings › Player): sound in that language where the stream has
+            // it, and subtitles turned on by themselves where there are some in the chosen language.
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .clearOverrides()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                .setPreferredTextLanguage(null)
+                .setPreferredAudioLanguage(soundLanguage.ifEmpty { null })
+                .setPreferredTextLanguage(subtitlesShown.ifEmpty { null })
                 .build()
+            // Speed belongs to the film or series it was set for: a new one starts at normal speed.
+            if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
+            speed = 1f
         }
+    }
+
+    @Volatile private var soundLanguage = ""
+    @Volatile private var subtitlesShown = ""
+    @Volatile private var liveIdleHours = SettingsRepository.DEFAULT_LIVE_IDLE_HOURS
+
+    /** How fast a film or episode plays (1 = normal). Live TV always plays at normal speed. */
+    var speed by mutableStateOf(1f)
+        private set
+
+    fun chooseSpeed(value: Float) {
+        if (vod == null) return
+        speed = value
+        player.setPlaybackSpeed(value)
+        controlsToken++
     }
 
     /** The title the player's track choices were last set for. */
@@ -559,6 +582,9 @@ class LivePlayerController(
         .also { exo ->
             scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
             scope.launch { settings.askStillWatching.collect { askStillWatching = it } }
+            scope.launch { settings.soundLanguage.collect { soundLanguage = it } }
+            scope.launch { settings.subtitlesShown.collect { subtitlesShown = it } }
+            scope.launch { settings.liveIdleHours.collect { liveIdleHours = it } }
             // Follows the setting, whether it's changed here or in Settings › Player.
             scope.launch {
                 settings.audioDelayMs.collect { saved ->
@@ -664,7 +690,7 @@ class LivePlayerController(
     }
 
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
-    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
+    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
         clearTrouble()
         versionNotice = null
         backupWanted = 0
@@ -688,7 +714,7 @@ class LivePlayerController(
         controlsToken++
         tuneJob = scope.launch {
             val saved = channels.progressFor(item.url)
-            resumeAt = if (item.fromStart) 0L else saved?.positionMs?.takeIf { position ->
+            resumeAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else saved?.positionMs?.takeIf { position ->
                 position > MIN_RESUME_MILLIS && (saved.durationMs <= 0 || position < saved.durationMs - END_MARGIN_MILLIS)
             } ?: 0L
             startVod(item, resumeAt)
@@ -783,6 +809,10 @@ class LivePlayerController(
     fun togglePause() {
         // By what it's meant to be doing, not whether a picture is moving this instant, so a press
         // while it's loading still pauses.
+        if (status is PlaybackStatus.LiveIdle) {
+            retry()
+            return
+        }
         if (player.playWhenReady) player.pause() else player.play()
         // Carrying on with this one after being asked whether anyone's still watching.
         if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
@@ -902,9 +932,35 @@ class LivePlayerController(
         watchForStall()
     }
 
+    /**
+     * Set by the app: plays [LineupChannel]'s catch-up from a moment (wall-clock milliseconds), so
+     * rewinding live TV carries on back into the provider's catch-up. False when there's none for then.
+     */
+    var rewindIntoCatchup: (suspend (LineupChannel, Long) -> Boolean)? = null
+    private var rewindJob: Job? = null
+
+    /** Whether rewinding the live channel can carry on back into its catch-up. */
+    val canRewindIntoCatchup: Boolean
+        get() = vod == null && (current?.catchupDays ?: 0) > 0 && rewindIntoCatchup != null
+
     fun seekBy(millis: Long) {
         if (vod != null) {
             seekToMedia(mediaPosition() + millis)
+            return
+        }
+        val channel = current
+        val into = rewindIntoCatchup
+        // Rewinding further back than this box has kept (or on a channel it isn't keeping): into catch-up.
+        if (millis < 0 && channel != null && into != null && (channel.catchupDays ?: 0) > 0 &&
+            (!liveSeekable || player.currentPosition + millis < 0)
+        ) {
+            if (rewindJob?.isActive == true) return
+            val at = System.currentTimeMillis() - LIVE_OFFSET_MILLIS - behindLiveMillis() + millis
+            controlsToken++
+            rewindJob = scope.launch {
+                val worked = runCatching { into(channel, at) }.getOrDefault(false)
+                if (!worked && liveSeekable && current?.key == channel.key) player.seekTo(0)
+            }
             return
         }
         val duration = player.duration
@@ -1208,6 +1264,7 @@ class LivePlayerController(
             progressJob?.cancel()
         }
         stopped = true
+        idleJob?.cancel()
         cancelRecovery()
         tuneJob?.cancel()
         // Nothing starts playing while the app is away: the next episode's countdown, a catch-up skip
@@ -1245,6 +1302,7 @@ class LivePlayerController(
         tuneJob?.cancel()
         guideJob?.cancel()
         nowNext = emptyList()
+        idleJob?.cancel()
         cancelRecovery()
         stopTimeshift()
         player.stop()
@@ -1616,6 +1674,40 @@ class LivePlayerController(
         }
     }
 
+    private var idleJob: Job? = null
+
+    /**
+     * On live TV, checks every minute whether anyone has pressed the remote in the last few hours
+     * (Settings › Player › Still watching?). If not, the channel stops, so a box left on with the TV
+     * switched off doesn't stream all night, and OK starts it again.
+     */
+    private fun watchForIdle() {
+        if (idleJob?.isActive == true) return
+        idleJob = scope.launch {
+            while (true) {
+                delay(IDLE_CHECK_MILLIS)
+                val hours = liveIdleHours
+                val channel = current
+                if (vod != null || channel == null) return@launch
+                if (hours <= 0 || !player.playWhenReady) continue
+                val idle = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Quiet.lastKeyAt
+                if (idle > hours * 3_600_000L) {
+                    stopForIdle(channel.name, hours)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun stopForIdle(name: String, hours: Int) {
+        cancelRecovery()
+        tuneJob?.cancel()
+        pictureJob?.cancel()
+        stopTimeshift()
+        player.stop()
+        status = PlaybackStatus.LiveIdle(name, hours)
+    }
+
     private fun cancelRecovery() {
         retryJob?.cancel()
         stallJob?.cancel()
@@ -1782,6 +1874,7 @@ class LivePlayerController(
                     status = PlaybackStatus.Playing
                     updateStreamInfo()
                     if (vod == null && !firstFrameSeen) watchForPicture()
+                    if (vod == null) watchForIdle() else idleJob?.cancel()
                     if (vod != null && !firstFrameSeen) watchForFilmPicture()
                     // A catch-up request from a whole minute: move to the exact point if the stream lets us.
                     catchupExact?.let { exact ->
@@ -1902,6 +1995,7 @@ class LivePlayerController(
 
         /** How long without a remote press before asking "Are you still watching?" (as Netflix does). */
         const val STILL_WATCHING_MS = 90 * 60_000L
+        const val IDLE_CHECK_MILLIS = 60_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
         const val TIMESHIFT_START_MILLIS = 8_000L
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */

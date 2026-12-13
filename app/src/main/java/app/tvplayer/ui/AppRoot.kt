@@ -261,9 +261,9 @@ fun AppRoot(
         return container.channels.findTitle("series", item.title.substringBefore(" · ").trim(), "")
     }
 
-    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item)) {
+    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
         if (!item.catchup) container.watched.record(item.title, item.url)
-        controller.playVod(item, episodes)
+        controller.playVod(item, episodes, startAt)
         mode = PlayerMode.FULL
         // An episode started on its own (Continue watching, Recents, the Shield's home screen): find
         // the rest of its series while it plays, so Next episode and Up next carry on into it.
@@ -305,6 +305,30 @@ fun AppRoot(
                     playVod(item)
                 }
             }
+        }
+    }
+    // Rewinding live TV further back than this box has kept carries on into the channel's catch-up.
+    LaunchedEffect(controller) {
+        controller.rewindIntoCatchup = into@{ channel, at ->
+            val programme = container.channels.programmes(channel, at - 6 * 3_600_000L, at + 60_000)
+                .lastOrNull { it.start <= at && it.stop > at }
+            if (programme == null) {
+                withContext(Dispatchers.Main) { notice = "There's no catch-up for that time on ${channel.name}." }
+                return@into false
+            }
+            val item = try {
+                val shift = container.settings.catchupOffsetMinutes.first()
+                container.playlists.catchupItem(channel, programme, shift, preferId = controller.playingRow?.id)
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { notice = container.playlists.explainError(e) }
+                return@into false
+            }
+            withContext(Dispatchers.Main) {
+                catchupChannel = channel
+                notice = "Rewound into catch-up: ${programme.title}."
+                playVod(item, startAt = at - programme.start)
+            }
+            true
         }
     }
     // My list opened from a library's button: Back returns there (rather than to the menu).
@@ -1311,6 +1335,7 @@ fun AppRoot(
                             watching = controller.current?.key?.takeIf { controller.vod == null && mode != PlayerMode.NONE },
                             memory = guideMemory,
                             settings = container.settings,
+                            metadata = container.metadata,
                             onCatchup = { channel, programme ->
                                 catchupChannel = channel
                                 scope.launch {

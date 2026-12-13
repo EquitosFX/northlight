@@ -241,8 +241,8 @@ fun PlayerControls(
                         .focusProperties { canFocus = resting }
                         .focusable(),
                 )
-                ControlButton(ControlIcon.REWIND, "5 min", enabled = seekable) { controller.seekBy(-BIG_STEP_MILLIS) }
-                ControlButton(ControlIcon.REWIND, "30 s", enabled = seekable) { controller.seekBy(-STEP_MILLIS) }
+                ControlButton(ControlIcon.REWIND, "5 min", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-BIG_STEP_MILLIS) }
+                ControlButton(ControlIcon.REWIND, "30 s", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-STEP_MILLIS) }
                 ControlButton(
                     if (playing) ControlIcon.PAUSE else ControlIcon.PLAY,
                     if (playing) "Pause" else "Play",
@@ -368,7 +368,7 @@ fun PlayerControls(
                             onDone = { panel = Panel.NONE },
                         )
                         AudioSyncRows(controller)
-                        if (live) PictureRows(controller)
+                        if (live) PictureRows(controller) else SpeedRows(controller)
                     }
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.EPISODES -> EpisodesPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
@@ -821,6 +821,24 @@ private fun AudioSyncRows(controller: LivePlayerController) {
         )
     }
 }
+
+/** Playback speed for films and episodes, under the sound settings in Audio. */
+@Composable
+private fun SpeedRows(controller: LivePlayerController) {
+    val colors = AppTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Speed", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
+        for (value in SPEEDS) {
+            PanelRow(text = speedLabel(value), selected = controller.speed == value) { controller.chooseSpeed(value) }
+        }
+        Label(text = "Kept for this film or series until you watch something else.", style = AppType.caption, color = colors.textFaint, maxLines = 2)
+    }
+}
+
+private val SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+
+internal fun speedLabel(value: Float): String = if (value == 1f) "Normal" else
+    (if (value % 1f == 0f) value.toInt().toString() else value.toString().trimEnd('0')) + "×"
 
 /** The picture choices on live TV, under the sound settings in Audio. */
 @Composable

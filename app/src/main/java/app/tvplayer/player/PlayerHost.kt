@@ -302,7 +302,7 @@ private fun FullScreenLayer(
                     }
                     // OK opens the player controls: pause, rewind, live, subtitles, audio, channels.
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (controller.status == PlaybackStatus.Failed) controller.retry() else controlsOpen = true
+                        if (controller.status == PlaybackStatus.Failed || controller.status is PlaybackStatus.LiveIdle) controller.retry() else controlsOpen = true
                         true
                     }
                     // Left opens the channel list.
@@ -319,7 +319,7 @@ private fun FullScreenLayer(
                         true
                     }
                     Key.MediaRewind -> {
-                        if (controller.liveSeekable) controller.seekBy(-30_000)
+                        if (controller.liveSeekable || controller.canRewindIntoCatchup) controller.seekBy(-30_000)
                         true
                     }
                     Key.MediaFastForward -> {
@@ -573,7 +573,8 @@ private fun VodLayer(
                     Label(
                         text = "${playTime(position)} / ${if (duration > 0) playTime(duration) else "--:--"}" +
                             // When it'll finish at this rate (films and episodes; catch-up has its programme times).
-                            if (duration > position && !item.catchup) "  ·  Ends at ${app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + duration - position)}" else "",
+                            (if (duration > position && !item.catchup) "  ·  Ends at ${app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + ((duration - position) / controller.speed).toLong())}" else "") +
+                            (if (controller.speed != 1f) "  ·  " + speedLabel(controller.speed) else ""),
                         style = AppType.label,
                         color = colors.textDim,
                     )
@@ -820,6 +821,7 @@ private fun StatusMessage(
         PlaybackStatus.Finished -> "Finished · Back to return"
         is PlaybackStatus.UpNext -> "Next: ${status.title} in ${status.seconds} s\nOK to play now · Back to stop"
         is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Play to carry on with this one · Back to stop"
+        is PlaybackStatus.LiveIdle -> "Still watching ${status.channel}?\nStopped after ${status.hours} hours without a press of the remote, to save your connection. OK to carry on"
         PlaybackStatus.Idle, PlaybackStatus.Playing -> null
     } ?: return
 

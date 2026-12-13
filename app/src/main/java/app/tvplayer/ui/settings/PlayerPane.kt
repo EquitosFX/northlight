@@ -72,6 +72,9 @@ fun PlayerPane(
     val matchFrameRate by settings.matchFrameRate.collectAsStateWithLifecycle(initialValue = false)
     val decodeSurround by settings.decodeSurround.collectAsStateWithLifecycle(initialValue = false)
     val askStillWatching by settings.askStillWatching.collectAsStateWithLifecycle(initialValue = true)
+    val soundLanguage by settings.soundLanguage.collectAsStateWithLifecycle(initialValue = "")
+    val subtitlesShown by settings.subtitlesShown.collectAsStateWithLifecycle(initialValue = "")
+    val liveIdleHours by settings.liveIdleHours.collectAsStateWithLifecycle(initialValue = SettingsRepository.DEFAULT_LIVE_IDLE_HOURS)
     val look by settings.subtitleLook.collectAsStateWithLifecycle(initialValue = SubtitleLook())
     fun setLook(change: SubtitleLook) {
         scope.launch { settings.setSubtitleLook(change) }
@@ -196,7 +199,36 @@ fun PlayerPane(
                 ChoiceChip(label = "This box decodes it", selected = decodeSurround) { scope.launch { settings.setDecodeSurround(true) } }
             }
 
-            Label(text = "Still watching?", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(text = "Sound language", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Where a film, episode or channel has its sound in more than one language, play it in this one. " +
+                    "A language you pick in the player (OK › Audio) for one title still wins for that title.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { ChoiceChip(label = "As the stream sets", selected = soundLanguage.isEmpty()) { scope.launch { settings.setSoundLanguage("") } } }
+                items(SettingsRepository.LANGUAGES) { (code, name) ->
+                    ChoiceChip(label = name, selected = soundLanguage == code) { scope.launch { settings.setSoundLanguage(code) } }
+                }
+            }
+
+            Label(text = "Still watching? (live TV)", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "When a channel has been on for hours without a press of the remote, stop it and ask, so a box left on " +
+                    "with the TV switched off doesn't stream all night. OK carries on.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(2 to "After 2 hours", 4 to "After 4 hours", 6 to "After 6 hours", 0 to "Never").forEach { (hours, label) ->
+                    ChoiceChip(label = label, selected = liveIdleHours == hours) { scope.launch { settings.setLiveIdleHours(hours) } }
+                }
+            }
+
+            Label(text = "Still watching? (series)", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
             Label(
                 text = "When episodes have played one after another for 90 minutes without a press of the remote, pause and " +
                     "ask before playing the next, so a series doesn't run all night if you've dozed off.",
@@ -255,6 +287,21 @@ fun PlayerPane(
         }
 
         if (PlayerPart.SUBTITLES in parts) {
+            Label(text = "Subtitles on by themselves", style = AppType.titleLarge)
+            Label(
+                text = "Turn subtitles on automatically whenever there are some in this language. Turning them off in the " +
+                    "player (OK › Subtitles) is remembered for that film, series or channel.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { ChoiceChip(label = "Off", selected = subtitlesShown.isEmpty()) { scope.launch { settings.setSubtitlesShown("") } } }
+                items(SettingsRepository.LANGUAGES) { (code, name) ->
+                    ChoiceChip(label = name, selected = subtitlesShown == code) { scope.launch { settings.setSubtitlesShown(code) } }
+                }
+            }
+
             Label(text = "How subtitles look", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
             Label(
                 text = "Live channels show the subtitles they send. For films and series, Skyfall can also find subtitles on " +

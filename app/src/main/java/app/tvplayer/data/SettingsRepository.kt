@@ -39,6 +39,9 @@ class SettingsRepository(private val context: Context) {
     private val startScreenKey = stringPreferencesKey("start_screen")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
     private val subtitleLookKey = stringPreferencesKey("subtitle_look")
+    private val soundLanguageKey = stringPreferencesKey("sound_language")
+    private val subtitlesShownKey = stringPreferencesKey("subtitles_shown")
+    private val liveIdleHoursKey = intPreferencesKey("live_idle_hours")
     private val osKeyKey = stringPreferencesKey("opensubtitles_key")
     private val osUserKey = stringPreferencesKey("opensubtitles_user")
     private val osPasswordKey = stringPreferencesKey("opensubtitles_password")
@@ -110,6 +113,27 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAskStillWatching(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[askStillWatchingKey] = on }
+    }
+
+    /** The language films, series and channels play their sound in, where they offer it ("" = as the stream sets). */
+    val soundLanguage: Flow<String> = context.settingsStore.data.map { prefs -> prefs[soundLanguageKey].orEmpty() }
+
+    suspend fun setSoundLanguage(code: String) {
+        context.settingsStore.edit { prefs -> prefs[soundLanguageKey] = code }
+    }
+
+    /** Subtitles turned on by themselves in this language where there are some ("" = off unless chosen). */
+    val subtitlesShown: Flow<String> = context.settingsStore.data.map { prefs -> prefs[subtitlesShownKey].orEmpty() }
+
+    suspend fun setSubtitlesShown(code: String) {
+        context.settingsStore.edit { prefs -> prefs[subtitlesShownKey] = code }
+    }
+
+    /** Hours of live TV without a remote press before it stops and asks; 0 = never. */
+    val liveIdleHours: Flow<Int> = context.settingsStore.data.map { prefs -> prefs[liveIdleHoursKey] ?: DEFAULT_LIVE_IDLE_HOURS }
+
+    suspend fun setLiveIdleHours(hours: Int) {
+        context.settingsStore.edit { prefs -> prefs[liveIdleHoursKey] = hours }
     }
 
     val decodeSurround: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[decodeSurroundKey] ?: false }
@@ -243,6 +267,14 @@ class SettingsRepository(private val context: Context) {
         const val DEFAULT_TIMESHIFT_MINUTES = 30
         const val MAX_CATCHUP_OFFSET = 12 * 60
         const val MAX_AUDIO_DELAY_MS = 1_000
+        const val DEFAULT_LIVE_IDLE_HOURS = 4
+
+        /** Languages offered for sound and subtitles: code to name. */
+        val LANGUAGES = listOf(
+            "en" to "English", "es" to "Spanish", "fr" to "French", "de" to "German", "it" to "Italian",
+            "pt" to "Portuguese", "pl" to "Polish", "nl" to "Dutch", "tr" to "Turkish", "ar" to "Arabic",
+            "hi" to "Hindi", "ur" to "Urdu",
+        )
     }
 }
 
