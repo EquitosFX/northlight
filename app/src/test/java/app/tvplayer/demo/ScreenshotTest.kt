@@ -22,6 +22,11 @@ import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.PhoneLinkServer
+import app.tvplayer.data.db.VodRow
+import app.tvplayer.core.vod.VodVersions
+import app.tvplayer.core.vod.RealQuality
+import app.tvplayer.ui.vod.versionLabel
+import app.tvplayer.data.SeenQuality
 import app.tvplayer.ui.vod.CategoryHidden
 import app.tvplayer.core.mylist.Reminder
 import org.junit.rules.TestName
@@ -1484,6 +1489,23 @@ class ScreenshotTest {
         if (app.container.myList.watchlist.value.none { title.contains(it.name) || it.name.contains(title) }) {
             problems += "\"$title\" should be on My list after Add to My list: ${app.container.myList.watchlist.value.map { it.name }}"
         }
+    }
+
+    /** A copy whose name says 4K but played at 1080p is called out, and copies are tried best picture first. */
+    @Test fun realQualityCheck() {
+        open(Dest.HOME)
+        val fake = VodRow(0, 0, ChannelEntity.KIND_MOVIE, "4K - Lantern Test (2020)", "", null, "http://demo.invalid/fake4k.mkv", null, null, null)
+        val real = VodRow(1, 0, ChannelEntity.KIND_MOVIE, "FHD - Lantern Test (2020)", "", null, "http://demo.invalid/real.mkv", null, null, null)
+        SeenQuality.record(app, fake.url, 1080)
+        SeenQuality.record(app, real.url, 2160)
+        val label = versionLabel(fake, listOf(fake, real))
+        if (!label.contains("really 1080p")) problems += "A 4K that played at 1080p should say so: \"$label\""
+        val order = RealQuality.order(
+            listOf(fake, real),
+            { SeenQuality.heightOf(app, it.url) },
+            { VodVersions.quality(it.name) },
+        )
+        if (order.first() != real) problems += "The copy that really played in 4K should come first: ${order.map { it.name }}"
     }
 
     /** Removing a playlist takes it off the list at once, then clears its channels in the background. */

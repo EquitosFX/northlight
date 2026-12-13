@@ -753,6 +753,10 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
                 copy.provider,
                 when {
                     copy.playing -> listOfNotNull("Playing now", copy.seenHeight?.let { "${it}p" }).joinToString(" · ")
+                    // Its name says 4K (or FHD) but it played at less.
+                    copy.seenHeight != null && copy.quality != null &&
+                        app.tvplayer.core.vod.RealQuality.notAsClaimed(qualityRank(copy.quality), copy.seenHeight) ->
+                        "Not really ${copy.quality}: ${app.tvplayer.core.vod.RealQuality.label(copy.seenHeight)} when last played"
                     copy.seenHeight != null -> "${copy.seenHeight}p when last played"
                     else -> "Not played yet"
                 },
@@ -1066,3 +1070,7 @@ private val InfoName = AppType.detailTitle
 private val InfoTitle = AppType.title.copy(fontSize = 20.sp, lineHeight = 24.sp)
 private val InfoMeta = AppType.metaLarge
 private val InfoBody = AppType.bodyLarge
+
+/** A quality label ("4K", "FHD") back to its rank. */
+private fun qualityRank(label: String): Int =
+    app.tvplayer.core.channels.Quality.entries.firstOrNull { it.label == label }?.rank ?: 0

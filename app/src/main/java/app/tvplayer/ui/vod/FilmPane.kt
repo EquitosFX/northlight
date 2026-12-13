@@ -77,8 +77,14 @@ internal fun FilmPane(
     val watchlist by (myList?.watchlist ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val saved = watchlist.any { it.key == watchKey }
     // Every version of this film (qualities, languages, providers), best first: English at the best quality.
-    val versions by produceState(initialValue = channels.versionsKnown(film).ifEmpty { listOf(film) }, film.id) {
-        value = runCatching { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) }
+    // Best picture first: what each version was seen playing at, where it has played, before what its name says.
+    fun bestFirst(list: List<VodRow>) = app.tvplayer.core.vod.RealQuality.order(
+        list,
+        { app.tvplayer.data.SeenQuality.heightOf(context, it.url) },
+        { app.tvplayer.core.vod.VodVersions.quality(it.name) },
+    )
+    val versions by produceState(initialValue = bestFirst(channels.versionsKnown(film).ifEmpty { listOf(film) }), film.id) {
+        value = bestFirst(runCatching { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) })
     }
     // Part-watched in any version: the latest, which is also the version Resume plays.
     val progress by produceState<ProgressEntity?>(initialValue = null, versions) {

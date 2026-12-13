@@ -1276,6 +1276,26 @@ class LivePlayerController(
         }
         if (preferPending) {
             preferPending = false
+            // No copy chosen by hand: the copies are tried best picture first, by what each was seen
+            // playing at (where it has played before), not just what its name says.
+            if (channel.variantIds.size > 1 && streamChoices.getString(PICK + channel.key, null) == null && variantIndex == 0) {
+                tuneJob?.cancel()
+                status = showing
+                tuneJob = scope.launch {
+                    val rows = channel.variantIds.map { id -> id to channels.row(id) }
+                    val ordered = app.tvplayer.core.vod.RealQuality.order(
+                        rows,
+                        { (_, row) -> app.tvplayer.data.SeenQuality.heightOf(context, row?.url) },
+                        { (_, row) -> row?.quality ?: 0 },
+                    ).map { it.first }
+                    if (ordered != channel.variantIds && current?.key == channel.key) {
+                        current = channel.copy(variantIds = ordered)
+                        variantIndex = 0
+                    }
+                    playVariant(showing)
+                }
+                return
+            }
             if (channel.variantIds.size > 1 && streamChoices.getString(PICK + channel.key, null) != null) {
                 // Put the chosen copy first (reading the copies' names takes a moment), then play.
                 tuneJob?.cancel()
@@ -1688,6 +1708,9 @@ class LivePlayerController(
                 if (channel != null && copy != null && channel.variantIds.size > 1) {
                     streamChoices.edit().putInt(SEEN + channel.key + "|" + copy, video.height).apply()
                 }
+                // And against the address, so films' versions and channels' copies can be tried best
+                // picture first next time, whatever their names claim.
+                (vod?.url ?: playingRow?.url)?.let { app.tvplayer.data.SeenQuality.record(context, it, video.height) }
             }
             val fps = video.frameRate.takeIf { it > 0f } ?: frameRate
             if (fps != null) parts.add("${fps.roundToInt()}fps")

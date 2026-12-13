@@ -73,6 +73,7 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        app.tvplayer.data.SeenQuality.app = this
         CrashLog.noteExitReason(this)
         container = AppContainer(this)
         app.tvplayer.player.ConnectAhead.load(this)

@@ -20,7 +20,14 @@ import app.tvplayer.ui.components.Names
 
 /** "4K · EN", "Standard" when nothing's marked; with the provider when [versions] come from more than one. */
 internal fun versionLabel(row: VodRow, versions: List<VodRow>): String {
-    val label = VodVersions.label(row.name).ifEmpty { "Standard" }
+    val claimed = VodVersions.label(row.name).ifEmpty { "Standard" }
+    // A version whose name claims more than it turned out to be when played ("4K", really 1080p).
+    val seen = app.tvplayer.data.SeenQuality.heightOf(row.url)
+    val label = if (app.tvplayer.core.vod.RealQuality.notAsClaimed(VodVersions.quality(row.name), seen)) {
+        "$claimed (really ${app.tvplayer.core.vod.RealQuality.label(seen ?: 0)})"
+    } else {
+        claimed
+    }
     val provider = if (versions.map { it.playlistId }.distinct().size > 1) Names.providers[row.playlistId] else null
     return listOfNotNull(label, provider).joinToString(" · ")
 }
