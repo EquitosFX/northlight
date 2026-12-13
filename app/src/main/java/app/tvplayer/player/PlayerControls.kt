@@ -359,15 +359,19 @@ fun PlayerControls(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        // With no other audio to choose, the panel opens on its first setting below instead
+                        // (otherwise the highlight stayed on the Audio button and nothing here could be reached).
+                        val tracks = remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_AUDIO).isNotEmpty() }
+                        val spare = remember { FocusRequester() }
                         TrackPanel(
                             heading = "Audio",
                             controller = controller,
                             type = C.TRACK_TYPE_AUDIO,
-                            focus = panelFocus,
+                            focus = if (tracks) panelFocus else spare,
                             extra = null,
                             onDone = { panel = Panel.NONE },
                         )
-                        AudioSyncRows(controller)
+                        AudioSyncRows(controller, focus = if (tracks) null else panelFocus)
                         if (live) PictureRows(controller) else SpeedRows(controller)
                     }
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
@@ -789,7 +793,7 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
 
 /** Lip sync: move the sound earlier or later against the picture, in 50 ms steps. */
 @Composable
-private fun AudioSyncRows(controller: LivePlayerController) {
+private fun AudioSyncRows(controller: LivePlayerController, focus: FocusRequester? = null) {
     val colors = AppTheme.colors
     val ms = controller.audioDelayMs
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -803,7 +807,7 @@ private fun AudioSyncRows(controller: LivePlayerController) {
             style = AppType.label,
             color = if (ms == 0) colors.textDim else colors.accent,
         )
-        PanelRow(text = "Sound earlier (− 50 ms)", selected = false) { controller.changeAudioDelay(-50) }
+        PanelRow(text = "Sound earlier (− 50 ms)", selected = false, modifier = if (focus != null) Modifier.focusRequester(focus) else Modifier) { controller.changeAudioDelay(-50) }
         PanelRow(text = "Sound later (+ 50 ms)", selected = false) { controller.changeAudioDelay(+50) }
         if (controller.soundIsOwn) PanelRow(text = "Back to the usual setting", selected = false) { controller.resetAudioDelay() }
 

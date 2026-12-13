@@ -467,10 +467,13 @@ fun AppRoot(
             }
             if (opening != dest) dest = opening
         }
-        runCatching { menuFocus.getValue(opening).requestFocus() }.onFailure { println("Start-up: the menu couldn't take focus: $it") }
-        // Whether or not the menu took focus, start-up is over: the panel follows focus from here on.
-        withFrameNanos { }
-        startupPending = false
+        // Back on the main thread (reading the settings may have finished on another): only it can move focus.
+        withContext(Dispatchers.Main) {
+            runCatching { menuFocus.getValue(opening).requestFocus() }
+            // Whether or not the menu took focus, start-up is over: the panel follows focus from here on.
+            withFrameNanos { }
+            startupPending = false
+        }
     }
     LaunchedEffect(menuFocused) { if (menuFocused) startupPending = false }
     // Leaving full-screen live TV puts the picture in the side panel and focus on the menu.
