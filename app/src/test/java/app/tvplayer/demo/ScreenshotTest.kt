@@ -1903,6 +1903,9 @@ class ScreenshotTest {
         press("down")
         expectFocus("Appearance", "Down to Appearance")
         expectShown("Lagoon", "Appearance section has the themes")
+        expectShown("Start on", "Appearance chooses where Skyfall opens")
+        expectShown("Last channel", "Skyfall can open on the last channel")
+        expectShown("Films and Series", "Appearance chooses the library or the categories")
         shot("22-settings-appearance")
 
         press("down")

@@ -66,8 +66,31 @@ fun AppearancePane(
                 )
             }
         }
+        if (themes && settings != null) StartScreenOptions(settings)
         if (themes && settings != null) LibraryLayoutOptions(settings)
         if (guide && settings != null) GuideLookOptions(settings)
+    }
+}
+
+/** Settings › Appearance: where Skyfall opens. */
+@Composable
+private fun StartScreenOptions(settings: app.tvplayer.data.SettingsRepository) {
+    val colors = AppTheme.colors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val start by settings.startScreen.collectAsStateWithLifecycle(initialValue = "home")
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp, bottom = 18.dp)) {
+        Label(text = "Start on", style = AppType.titleLarge)
+        Label(
+            text = "Where Skyfall opens when you start it. Last channel starts playing the channel you watched last.",
+            style = AppType.body,
+            color = colors.textDim,
+            maxLines = 2,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, label) in listOf("home" to "Home", "last" to "Last channel", "guide" to "TV guide", "films" to "Films", "series" to "Series")) {
+                ChoiceChip(label, start == value) { scope.launch { settings.setStartScreen(value) } }
+            }
+        }
     }
 }
 

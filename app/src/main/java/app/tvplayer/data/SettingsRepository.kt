@@ -36,6 +36,7 @@ class SettingsRepository(private val context: Context) {
     private val askStillWatchingKey = androidx.datastore.preferences.core.booleanPreferencesKey("ask_still_watching")
     private val linkProvidersKey = androidx.datastore.preferences.core.booleanPreferencesKey("link_providers")
     private val libraryViewKey = androidx.datastore.preferences.core.booleanPreferencesKey("library_view")
+    private val startScreenKey = stringPreferencesKey("start_screen")
     private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
     private val subtitleLookKey = stringPreferencesKey("subtitle_look")
     private val osKeyKey = stringPreferencesKey("opensubtitles_key")
@@ -126,6 +127,13 @@ class SettingsRepository(private val context: Context) {
 
     /** Films and Series open as a library (featured title and rows) unless the categories view is chosen. */
     val libraryView: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[libraryViewKey] ?: true }
+
+    /** Where Skyfall opens: "home" (the usual), "last" (the last channel, playing), "guide", "films" or "series". */
+    val startScreen: Flow<String> = context.settingsStore.data.map { prefs -> prefs[startScreenKey] ?: "home" }
+
+    suspend fun setStartScreen(screen: String) {
+        context.settingsStore.edit { prefs -> prefs[startScreenKey] = screen }
+    }
 
     suspend fun setLibraryView(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[libraryViewKey] = on }

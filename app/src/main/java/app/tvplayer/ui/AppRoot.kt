@@ -420,10 +420,24 @@ fun AppRoot(
         val from = if (opened > 0 && opened - process > 3_000) opened else process
         app.tvplayer.ui.components.Timing.record("Start-up", android.os.SystemClock.uptimeMillis() - from)
     }
-    // The app opens with the menu focused on Home.
+    // The app opens with the menu focused on Home, or where Settings › Appearance › Start on says:
+    // the TV guide, Films or Series, or the last channel playing. (Only when Skyfall starts, not each
+    // time the screen is rebuilt.)
+    var startHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { menuFocus.getValue(if (startAt in SidebarSections) startAt else Dest.HOME).requestFocus() }
+        var opening = if (startAt in SidebarSections) startAt else Dest.HOME
+        if (!startHandled && startAt == Dest.HOME) {
+            startHandled = true
+            when (runCatching { container.settings.startScreen.first() }.getOrDefault("home")) {
+                "guide" -> opening = Dest.GUIDE
+                "films" -> opening = Dest.FILMS
+                "series" -> opening = Dest.SERIES
+                "last" -> container.settings.lastChannel.first()?.let { key -> playKey(key) }
+            }
+            if (opening != dest) dest = opening
+        }
+        runCatching { menuFocus.getValue(opening).requestFocus() }
         // Whether or not the menu took focus, start-up is over: the panel follows focus from here on.
         withFrameNanos { }
         startupPending = false
