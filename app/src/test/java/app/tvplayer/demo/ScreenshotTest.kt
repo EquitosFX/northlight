@@ -229,6 +229,21 @@ class ScreenshotTest {
         println("  after holding ok: focus on \"${focusedText()}\"")
     }
 
+    /** Holds a direction down for most of a second, as the remote sends it (the press, repeats, the release). */
+    private fun holdKey(code: Int) {
+        runCatching {
+            rule.runOnUiThread {
+                val t = android.os.SystemClock.uptimeMillis()
+                for ((after, repeat) in listOf(0L to 0, 500L to 1, 550L to 2, 600L to 3)) {
+                    sendKey(android.view.KeyEvent(t, t + after, android.view.KeyEvent.ACTION_DOWN, code, repeat))
+                }
+                sendKey(android.view.KeyEvent(t, t + 700, android.view.KeyEvent.ACTION_UP, code, 0))
+            }
+        }.onFailure { problems += "Holding the key wasn't delivered: $it" }
+        settle(4)
+        println("  after holding $code: focus on \"${focusedText()}\"")
+    }
+
     /** Where a piece of text starts across the screen, in pixels. */
     private fun leftOf(text: String): Float =
         rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.left ?: Float.NaN
@@ -1217,6 +1232,82 @@ class ScreenshotTest {
         expectShown("Favourites", "Back again goes to the categories")
     }
 
+    /** Holding Left on a programme jumps back a day, to the same time; Back returns to now. */
+    @Test fun guideHoldForDays() {
+        open(Dest.GUIDE)
+        press("right", "ok")
+        press("down")
+        expectShown("Hold ◀ ▶ to change day", "The guide says Left and Right can be held to change day")
+        val channel = focusedText()
+        holdKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        expectShown("Keep holding to go further", "Holding Left shows the day jumped to")
+        expectShown("◀  Yesterday  ▶", "Holding Left jumps to yesterday")
+        shot("07j-guide-hold-for-yesterday")
+        settle()
+        if (focusCount() == 0) problems += "After jumping a day, a programme should still be highlighted"
+        if (focusedText() == channel) println("  (same programme text after the jump: $channel)")
+        press("back")
+        expectShown("On now", "Back after jumping a day returns to what's on now")
+    }
+
+    /** Favourites can be put in any order (Settings › TV guide), and the guide follows it. */
+    @Test fun arrangeFavourites() {
+        val lineup = runBlocking(Dispatchers.IO) { app.container.channels.lineup() }
+        val first = lineup.channels[0]
+        val second = lineup.channels[1]
+        runBlocking(Dispatchers.IO) {
+            app.container.channels.toggleFavourite(first.key)
+            app.container.channels.toggleFavourite(second.key)
+        }
+        open(Dest.SETTINGS)
+        press("right", "down")
+        expectFocus("TV guide", "Down to the TV guide section")
+        expectShown("Arrange favourites", "TV guide section can arrange favourites")
+        press("right")
+        moveTo(second.name, "down", max = 40, step = "Down to the second favourite")
+        press("ok")
+        expectShown("move · OK to put down", "OK picks a favourite up to move it")
+        press("up")
+        expectFocus(second.name, "Moving a favourite keeps it highlighted")
+        press("ok")
+        val order = app.tvplayer.data.FavouriteOrder.order.value
+        if (order.firstOrNull() != second.key) problems += "Moving ${second.name} up should put it first, but the order was $order"
+        shot("22g-arrange-favourites")
+        val sorted = app.tvplayer.data.FavouriteOrder.sort(listOf(first, second))
+        if (sorted.first().key != second.key) problems += "The guide's Favourites should follow the arranged order"
+    }
+
+    /** Settings › Backup › Sync: start syncing shows a code to type on the other boxes; it can be stopped again. */
+    @Test fun syncBetweenBoxes() {
+        open(Dest.SETTINGS)
+        press("right")
+        repeat(7) { if (!focusedText().contains("Backup and restore")) press("down") }
+        expectFocus("Backup and restore", "Down to Backup and restore")
+        expectShown("Sync with your other boxes", "Backup section offers sync between boxes")
+        press("right")
+        moveTo("Start syncing on this box", "right", max = 3, step = "Onto Start syncing")
+        press("ok")
+        val code = app.container.sync.code.value
+        if (code == null || code.length != 6) problems += "Starting sync should make a six-character code, but it was $code"
+        expectShown("Sync code", "The sync code is shown to type on the other boxes")
+        code?.let { expectShown(it.chunked(3).joinToString(" "), "The code itself is on screen") }
+        shot("22h-sync-code")
+        moveTo("Stop syncing on this box", "right", max = 4, step = "Along to Stop syncing")
+        press("ok")
+        if (app.container.sync.code.value != null) problems += "Stop syncing should turn it off"
+        expectShown("Join with a code", "After stopping, this box can join with a code instead")
+    }
+
+    /** Channels watched at this time of the week before are offered on Home. */
+    @Test fun usualChannelsOnHome() {
+        val channel = runBlocking(Dispatchers.IO) { app.container.channels.lineup() }.channels[2]
+        repeat(3) { app.tvplayer.data.ViewingHabits.record(channel.key) }
+        open(Dest.HOME)
+        settle()
+        expectShown("Usually on around now", "Home offers the channels usually watched at this time")
+        shot("01d-home-usually-on")
+    }
+
     /** Quit part-way through the questions. */
     @Test fun movieNightQuit() {
         open(Dest.MOVIE_NIGHT)
@@ -1631,6 +1722,14 @@ class ScreenshotTest {
         shot("17f-player-episodes")
         press("back")
         expectHidden("Next: ", "Back closes the episode list")
+        // Speed, under the sound settings in Audio.
+        moveTo("Audio", "left", max = 14, step = "Back along the controls to Audio")
+        press("ok")
+        expectShown("Speed", "Films and episodes can play faster or slower (OK › Audio)")
+        moveTo("1.5×", "down", max = 24, step = "Down the Audio panel to 1.5×")
+        press("ok")
+        shot("17g-player-speed")
+        press("back")
         press("back")
         // Back on the page, the button offers to resume it (skipping the intro moved it to 1:30).
         press("back")
@@ -1864,6 +1963,7 @@ class ScreenshotTest {
         expectShown("Catch-up timing", "TV guide section has the catch-up timing")
         expectShown("No change", "Catch-up timing starts unchanged")
         expectShown("Check channels", "TV guide section has the channel check")
+        expectShown("Arrange favourites", "TV guide section can arrange favourites")
         expectShown("Sport channels (", "The channel check offers every sport channel together")
         // Every channel is the first choice, before favourites and each category.
         val chips = rule.onAllNodesWithText("(", substring = true).fetchSemanticsNodes()
@@ -1884,6 +1984,9 @@ class ScreenshotTest {
         expectShown("This box decodes it", "Player section lets the box decode surround sound (for soundbars that pop when paused)")
         expectShown("Still watching?", "Player section can ask whether anyone's still watching before more episodes play")
         expectShown("Keep playing", "Player section can turn the still-watching question off")
+        expectShown("Sound language", "Player section has the sound language")
+        expectShown("As the stream sets", "Sound language starts as the stream sets it")
+        expectShown("After 4 hours", "Live TV asks whether anyone's still watching after 4 hours unless changed")
         expectShown("Buffer", "Player section has the buffer size")
         expectShown("Largest", "Player section offers a bigger buffer")
         shot("22a-settings-player")
@@ -1891,6 +1994,7 @@ class ScreenshotTest {
         press("down")
         expectFocus("Subtitles", "Down to the Subtitles section")
         expectShown("How subtitles look", "Subtitles section")
+        expectShown("Subtitles on by themselves", "Subtitles can turn on by themselves in a chosen language")
         expectShown("Netflix style", "Subtitles section has the subtitle look")
         shot("22f-settings-subtitles")
 
@@ -1911,6 +2015,7 @@ class ScreenshotTest {
 
         press("down")
         expectShown("Save a backup now", "Backup section")
+        expectShown("Sync with your other boxes", "Backup section offers sync between boxes")
         shot("22d-settings-backup")
 
         DemoData.offerUpdate = true

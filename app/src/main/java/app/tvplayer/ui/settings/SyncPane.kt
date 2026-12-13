@@ -9,7 +9,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,6 +44,14 @@ fun SyncPane(sync: SyncRepository) {
     var joining by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
+    // A button pressed here swaps what's shown: focus goes to the first thing in the new view, not off the page.
+    val firstFocus = remember { FocusRequester() }
+    var refocus by remember { mutableIntStateOf(0) }
+    LaunchedEffect(refocus) {
+        if (refocus == 0) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
     // For "synced 2 min ago".
     var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -62,10 +74,14 @@ fun SyncPane(sync: SyncRepository) {
         if (current == null) {
             if (!joining) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AppButton("Start syncing on this box", style = ButtonStyle.PRIMARY) { sync.startNew() }
+                    AppButton("Start syncing on this box", style = ButtonStyle.PRIMARY, modifier = Modifier.focusRequester(firstFocus)) {
+                        sync.startNew()
+                        refocus++
+                    }
                     AppButton("Join with a code") {
                         joining = true
                         problem = null
+                        refocus++
                     }
                 }
             } else {
@@ -75,18 +91,22 @@ fun SyncPane(sync: SyncRepository) {
                     onValueChange = { typed = it.take(12) },
                     label = "Sync code",
                     placeholder = "Press OK to type",
-                    modifier = Modifier.width(300.dp),
+                    modifier = Modifier.width(300.dp).focusRequester(firstFocus),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AppButton("Join", style = ButtonStyle.PRIMARY) {
                         if (sync.join(typed)) {
                             joining = false
                             typed = ""
+                            refocus++
                         } else {
                             problem = "That doesn't look like a sync code: it's six letters and numbers."
                         }
                     }
-                    AppButton("Cancel") { joining = false }
+                    AppButton("Cancel") {
+                        joining = false
+                        refocus++
+                    }
                 }
                 problem?.let { Label(text = it, style = AppType.body, color = colors.live) }
             }
@@ -118,8 +138,11 @@ fun SyncPane(sync: SyncRepository) {
                 status?.let { Label(text = it, style = AppType.body, color = colors.textFaint, maxLines = 2) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AppButton("Sync now") { sync.nudge() }
-                AppButton("Stop syncing on this box") { sync.stop() }
+                AppButton("Sync now", modifier = Modifier.focusRequester(firstFocus)) { sync.nudge() }
+                AppButton("Stop syncing on this box") {
+                    sync.stop()
+                    refocus++
+                }
             }
         }
     }

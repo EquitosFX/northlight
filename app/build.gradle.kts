@@ -90,6 +90,8 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // The same JSON reader core uses, for what boxes send each other when syncing.
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
