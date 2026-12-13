@@ -74,13 +74,15 @@ fun FocusSurface(
                     if (!ok) return@onPreviewKeyEvent false
                     when (event.type) {
                         // Held: the remote repeats the key; the first repeat counts as holding.
-                        KeyEventType.KeyDown -> if (event.nativeKeyEvent.repeatCount == 0) {
+                        KeyEventType.KeyDown -> if (event.nativeKeyEvent.repeatCount == 0) held[0] = false else held[0] = true
+                        // Acted on only once OK is let go: anything it opens (a pop-up asking to confirm)
+                        // then waits for a fresh press, rather than the letting go choosing for you.
+                        KeyEventType.KeyUp -> if (held[0]) {
                             held[0] = false
-                        } else if (!held[0]) {
-                            held[0] = true
                             onLongClick()
+                        } else {
+                            onClick()
                         }
-                        KeyEventType.KeyUp -> if (held[0]) held[0] = false else onClick()
                     }
                     true
                 },

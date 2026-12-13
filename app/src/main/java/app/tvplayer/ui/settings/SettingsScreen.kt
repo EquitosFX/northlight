@@ -148,7 +148,7 @@ fun SettingsScreen(
             val pageTop = remember { FocusRequester() }
             val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
             val pageScope = androidx.compose.runtime.rememberCoroutineScope()
-            Column(
+            app.tvplayer.ui.components.PageColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .focusProperties { enter = { pageTop } }

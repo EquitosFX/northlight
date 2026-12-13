@@ -479,7 +479,7 @@ fun VodScreen(
             onDismiss = { choosingLabel = false },
         ) {
             val first = remember { FocusRequester() }
-            Column(
+            app.tvplayer.ui.components.PageColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .heightIn(max = 340.dp)

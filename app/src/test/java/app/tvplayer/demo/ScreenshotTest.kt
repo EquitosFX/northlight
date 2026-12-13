@@ -1394,6 +1394,12 @@ class ScreenshotTest {
         // All categories, above the rows.
         repeat(20) { if (!focusedText().contains("All categories") && !focusedText().contains("My list")) press("up") }
         expectShown("My list (1)", "My list sits at the top right, with how many are on it")
+        if (focusedText().contains("All categories")) press("left")
+        expectFocus("My list", "My list is beside All categories")
+        // Down from the buttons goes to the start of the first row, not whichever tile is below them.
+        press("down")
+        expectFocus("Ember Valley", "Down from My list lands on the first tile of Continue watching")
+        press("up")
         if (focusedText().contains("My list")) press("right")
         expectFocus("All categories", "Up to All categories")
         press("ok")

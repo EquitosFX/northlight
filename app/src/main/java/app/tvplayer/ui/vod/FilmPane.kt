@@ -32,6 +32,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -130,12 +132,15 @@ internal fun FilmPane(
             }
         }
 
-        // The page scrolls, so "Films like" can sit below the cast.
-        Column(
+        // The page scrolls, so "Films like" can sit below the cast. Back up to the buttons, it returns to
+        // the top so the title shows again.
+        val pageScroll = androidx.compose.foundation.rememberScrollState()
+        val pageScope = androidx.compose.runtime.rememberCoroutineScope()
+        app.tvplayer.ui.components.PageColumn(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxSize()
-                .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                .verticalScroll(pageScroll)
                 .padding(start = 48.dp, top = 56.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -156,7 +161,12 @@ internal fun FilmPane(
             details?.overview?.let {
                 Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 5, modifier = Modifier.width(470.dp))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), modifier = Modifier.padding(top = 10.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .onFocusChanged { if (it.hasFocus && pageScroll.value > 0) pageScope.launch { pageScroll.animateScrollTo(0) } },
+            ) {
                 AppButton(
                     text = if (resumeMinutes != null) "Resume from $resumeMinutes min" else "Play",
                     style = ButtonStyle.PRIMARY,

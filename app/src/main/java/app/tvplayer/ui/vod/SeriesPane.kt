@@ -52,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -231,6 +233,10 @@ internal fun SeriesPane(
         if (seasonsOpen) closeSeasons() else onBack()
     }
 
+    // The page scrolls down to the seasons; back up to the buttons, it returns to the top so the
+    // show's name shows again (it can't be highlighted, so moving up wouldn't otherwise reach it).
+    val pageScroll = rememberScrollState()
+    val pageScope = androidx.compose.runtime.rememberCoroutineScope()
     Box(modifier = Modifier.fillMaxSize().background(colors.groundBottom)) {
         // The show's artwork across the screen, fading into the page on the left and at the bottom.
         val backdrop = info?.backdrop
@@ -267,10 +273,10 @@ internal fun SeriesPane(
                 ),
         )
 
-        Column(
+        app.tvplayer.ui.components.PageColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(pageScroll),
         ) {
             // ── The hero: logo at the top, buttons and description at the bottom ──
             Box(modifier = Modifier.fillMaxWidth().height(440.dp)) {
@@ -333,7 +339,13 @@ internal fun SeriesPane(
                             event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
                             runCatching { episodeRowFocus.requestFocus() }.isSuccess
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap), verticalAlignment = Alignment.Top) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.onFocusChanged {
+                            if (it.hasFocus && pageScroll.value > 0) pageScope.launch { pageScroll.animateScrollTo(0) }
+                        },
+                    ) {
                         // The seasons always first, on the left, so it's clear how many there are.
                         if (seasons.isNotEmpty()) {
                             AppButton(

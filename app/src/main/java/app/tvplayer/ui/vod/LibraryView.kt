@@ -47,6 +47,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.launch
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -331,10 +338,22 @@ internal fun LibraryView(
         }
 
         // My list and All categories, at the top right, so the rows start straight away underneath.
+        // Down from them goes to the start of the first row (not whichever tile happens to be below).
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 28.dp, end = SideMargin),
+                .padding(top = 28.dp, end = SideMargin)
+                .onPreviewKeyEvent { event ->
+                    if (event.key != Key.DirectionDown || firstContent == null) return@onPreviewKeyEvent false
+                    if (event.type == KeyEventType.KeyDown) scope.launch {
+                        runCatching { listState.scrollToItem(0) }
+                        runCatching { state.rowState(firstContent).scrollToItem(0) }
+                        withFrameNanos { }
+                        runCatching { firstFocus.requestFocus() }
+                    }
+                    true
+                },
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             app.tvplayer.ui.components.AppButton(
@@ -361,18 +380,15 @@ internal fun LibraryView(
         // The rows. Moving down brings the row with focus up under the featured title, as the streaming apps do.
         val density = LocalDensity.current
         val usual = LocalBringIntoViewSpec.current
+        // The rows don't scroll themselves to keep a focused tile in view (moving along a row asked them
+        // to, which made them bob); instead the row that takes focus is brought to the top, whole, its
+        // name included, and only when focus moves to another row.
         val rowsSpec = remember(density) {
-            val room = with(density) { 34.dp.toPx() }
-            // Moving along a row asks the rows to scroll too; small nudges are ignored so the rows stay
-            // still (a move to another row is always more than this).
-            val steady = with(density) { 56.dp.toPx() }
             object : BringIntoViewSpec {
-                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                    val distance = offset - room
-                    return if (kotlin.math.abs(distance) < steady) 0f else distance
-                }
+                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
             }
         }
+        val focusedRow = remember { arrayOfNulls<String>(1) }
         CompositionLocalProvider(LocalBringIntoViewSpec provides rowsSpec) {
             LazyColumn(
                 state = listState,
@@ -382,8 +398,18 @@ internal fun LibraryView(
                 contentPadding = PaddingValues(bottom = 280.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                for (rowKey in rowKeys) {
+                for ((rowIndex, rowKey) in rowKeys.withIndex()) {
                     item(key = rowKey) {
+                        Box(
+                            modifier = Modifier.onFocusChanged { focus ->
+                                if (focus.hasFocus && focusedRow[0] != rowKey) {
+                                    focusedRow[0] = rowKey
+                                    scope.launch { runCatching { listState.animateScrollToItem(rowIndex) } }
+                                } else if (!focus.hasFocus && focusedRow[0] == rowKey) {
+                                    focusedRow[0] = null
+                                }
+                            },
+                        ) {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
                             val entry = if (rowKey == firstContent) firstFocus else null
                             when {
@@ -498,6 +524,7 @@ internal fun LibraryView(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -683,10 +710,13 @@ private fun LibraryPoster(row: VodRow, onClick: () -> Unit, onFocus: () -> Unit,
 @Composable
 private fun Top10Tile(rank: Int, row: VodRow, onClick: () -> Unit, onFocus: () -> Unit, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
-    Box(modifier = Modifier.width(if (rank == 10) 196.dp else 172.dp).height(PosterWidth * 1.5f)) {
+    // "10" is two digits: a wider space, slightly smaller and closer set, so both show beside the poster.
+    val twoDigits = rank >= 10
+    Box(modifier = Modifier.width(if (twoDigits) 236.dp else 172.dp).height(PosterWidth * 1.5f)) {
         val number = androidx.compose.ui.text.TextStyle(
-            fontSize = 132.sp,
+            fontSize = if (twoDigits) 118.sp else 132.sp,
             lineHeight = 132.sp,
+            letterSpacing = if (twoDigits) (-10).sp else 0.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
         )
         // Filled with the page colour and outlined, so it reads against any artwork behind.

@@ -95,7 +95,9 @@ fun Sidebar(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(start = SidebarPictureSide, end = SidebarPictureSide, top = 18.dp, bottom = 20.dp),
+                // (Eleven sections, the clock and the picture must all fit a 540-high screen: the menu
+                // items are sized so they do, with a little to spare.)
+                .padding(start = SidebarPictureSide, end = SidebarPictureSide, top = 18.dp, bottom = 12.dp),
         ) {
             Label(text = rememberClock(), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(SidebarPictureTop - 18.dp - 24.dp))
@@ -218,7 +220,7 @@ private fun MenuItem(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(29.dp)
             .focusRequester(focusRequester),
         shape = RoundedCornerShape(3.dp),
         container = Color.Transparent,
