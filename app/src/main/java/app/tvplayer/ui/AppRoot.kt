@@ -282,6 +282,8 @@ fun AppRoot(
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
     val documentariesState = remember { VodBrowseState() }
+    // My list opened from a library's button: Back returns there (rather than to the menu).
+    var myListFrom by remember { mutableStateOf<Dest?>(null) }
     // Films and Series as a library (rows under a featured title) unless the categories view is chosen.
     val libraryChosen by container.settings.libraryView.collectAsStateWithLifecycle(initialValue = null)
     // The speed test looks at the library even when the categories view is chosen.
@@ -315,6 +317,7 @@ fun AppRoot(
             }
         }
         dest = section
+        myListFrom = null
     }
 
     fun openTitle(row: VodRow) {
@@ -1100,7 +1103,10 @@ fun AppRoot(
                         resume = continueWatching.filter { !EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
                         onResume = { tile -> openTile(tile) },
                         moving = !container.lowPower,
-                        onMyList = { goTo(Dest.MY_LIST) },
+                        onMyList = {
+                            goTo(Dest.MY_LIST)
+                            myListFrom = Dest.FILMS
+                        },
                         onRemoveResume = { tile -> tile.vod?.url?.let { url -> scope.launch { container.channels.clearProgress(url) } } },
                         kind = ChannelEntity.KIND_MOVIE,
                         state = filmsState,
@@ -1121,7 +1127,10 @@ fun AppRoot(
                         resume = continueWatching.filter { EPISODE_SUFFIX.containsMatchIn(it.vod?.title ?: it.title) },
                         onResume = { tile -> openTile(tile) },
                         moving = !container.lowPower,
-                        onMyList = { goTo(Dest.MY_LIST) },
+                        onMyList = {
+                            goTo(Dest.MY_LIST)
+                            myListFrom = Dest.SERIES
+                        },
                         onRemoveResume = { tile -> tile.vod?.url?.let { url -> scope.launch { container.channels.clearProgress(url) } } },
                         kind = ChannelEntity.KIND_SERIES,
                         state = seriesState,
@@ -1159,9 +1168,16 @@ fun AppRoot(
                         moving = !container.lowPower,
                         watched = container.watched,
                         myList = container.myList,
-                        onMyList = { goTo(Dest.MY_LIST) },
+                        onMyList = {
+                            goTo(Dest.MY_LIST)
+                            myListFrom = Dest.DOCUMENTARIES
+                        },
                     )
                     Dest.MY_LIST -> TopInset {
+                        BackHandler(enabled = myListFrom != null && !onMenuSide) {
+                            val back = myListFrom ?: return@BackHandler
+                            goTo(back)
+                        }
                         MyListScreen(
                             myList = container.myList,
                             onOpenTitle = { item ->

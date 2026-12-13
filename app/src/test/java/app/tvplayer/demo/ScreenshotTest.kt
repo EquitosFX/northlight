@@ -1399,8 +1399,15 @@ class ScreenshotTest {
         // Down from the buttons goes to the start of the first row, not whichever tile is below them.
         press("down")
         expectFocus("Ember Valley", "Down from My list lands on the first tile of Continue watching")
+        // My list from the library: Back returns to the library, on the My list button.
         press("up")
-        if (focusedText().contains("My list")) press("right")
+        if (focusedText().contains("My list")) {
+            press("ok")
+            expectShown("Kingfisher", "My list opens with the saved film")
+            press("back")
+            expectFocus("My list", "Back from My list returns to the library's My list button")
+            press("right")
+        }
         expectFocus("All categories", "Up to All categories")
         press("ok")
         shot("11d-library-all-categories")

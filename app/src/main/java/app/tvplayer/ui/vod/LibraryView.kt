@@ -380,6 +380,21 @@ internal fun LibraryView(
         // The rows. Moving down brings the row with focus up under the featured title, as the streaming apps do.
         val density = LocalDensity.current
         val usual = LocalBringIntoViewSpec.current
+        // Nothing to show yet: say where the rows come from, rather than an empty page.
+        if (rowKeys.isEmpty() && shelves != null && hasKey != null) {
+            Label(
+                text = if (hasKey == false) {
+                    "Nothing here yet. These rows come from TMDB: add a TMDB key in Settings › Online services."
+                } else {
+                    "Nothing here yet: none of TMDB's lists matched titles in your playlists."
+                },
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+                modifier = Modifier.padding(start = SideMargin, top = RowsTop + 20.dp).width(520.dp),
+            )
+        }
+
         // The rows don't scroll themselves to keep a focused tile in view (moving along a row asked them
         // to, which made them bob); instead the row that takes focus is brought to the top, whole, its
         // name included, and only when focus moves to another row.
