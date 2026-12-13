@@ -517,6 +517,8 @@ class MetadataRepository(
     }
 
     private val shelvesFound = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Map<String, List<VodRow>>>>()
+    /** The playlists' newest title number when each kind's rows were found, so a playlist reload is noticed. */
+    private val shelvesFoundAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun shelvesFile(kind: String): java.io.File? = extrasFile?.parentFile?.resolve("shelves-$kind.txt")
 
@@ -525,7 +527,9 @@ class MetadataRepository(
      * straight away: kept in memory, and on disk for the next start.
      */
     suspend fun savedShelves(kind: String): Pair<Long, Map<String, List<VodRow>>>? = withContext(Dispatchers.IO) {
-        shelvesFound[kind]?.let { return@withContext it }
+        // A playlist loaded again since (its titles are stored afresh under new numbers): look them up again.
+        val newest = db.channels().newestId()
+        shelvesFound[kind]?.let { if (shelvesFoundAt[kind] == newest) return@withContext it }
         val file = shelvesFile(kind)?.takeIf { it.exists() } ?: return@withContext null
         runCatching {
             val lines = file.readLines()
@@ -536,7 +540,13 @@ class MetadataRepository(
             }
             val byId = db.channels().vodRows(wanted.flatMap { it.second }.distinct()).associateBy { it.id }
             val map = wanted.associate { (id, ids) -> id to ids.mapNotNull { byId[it] }.map { ChannelsRepository.asShow(it) } }
-            (at to map).also { shelvesFound[kind] = it }
+            // Most of the saved titles gone (the playlist was loaded again since): what's left is shown, but
+            // marked as old so the rows are worked out again straight away instead of staying empty for hours.
+            val savedCount = wanted.sumOf { it.second.size }
+            // (Nothing found at all last time, say while a playlist was loading, counts as old too.)
+            val stale = savedCount == 0 || byId.size < savedCount * 8 / 10
+            shelvesFoundAt[kind] = newest
+            ((if (stale) 0L else at) to map).also { shelvesFound[kind] = it }
         }.getOrNull()
     }
 
@@ -590,11 +600,12 @@ class MetadataRepository(
         // TMDB unreachable: keep last time's charts rather than losing them.
         val tmdbIds = shelves.filter { it.source == app.tvplayer.core.tmdb.Shelves.Source.TMDB }.map { it.id }
         val previous = savedShelves(kind)?.second
-        if (key.isNotEmpty() && previous != null && tmdbIds.all { filled[it].isNullOrEmpty() }) {
+        if (key.isNotEmpty() && previous != null && tmdbIds.all { filled[it].isNullOrEmpty() } && tmdbIds.any { !previous[it].isNullOrEmpty() }) {
             filled = filled.mapValues { (id, rows) -> if (id in tmdbIds) previous[id].orEmpty() else rows }
         }
         val now = System.currentTimeMillis()
         shelvesFound[kind] = now to filled
+        shelvesFoundAt[kind] = db.channels().newestId()
         runCatching {
             shelvesFile(kind)?.writeText(now.toString() + "\n" + filled.entries.joinToString("\n") { (id, rows) -> id + "\t" + rows.joinToString(",") { it.id.toString() } })
         }

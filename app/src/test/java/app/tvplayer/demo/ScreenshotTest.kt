@@ -1549,6 +1549,20 @@ class ScreenshotTest {
         expectFocus("Play", "A documentary opens its page")
         press("back")
         expectShown("Top 10 documentaries right now", "Back from the page returns to Documentaries")
+        // A playlist loaded again stores its titles under new numbers: the rows must still be there after.
+        runBlocking(Dispatchers.IO) {
+            app.container.database.openHelper.writableDatabase.execSQL("UPDATE channels SET id = id + 1000000")
+        }
+        press("left")
+        moveTo("Films", "up", max = 8, step = "Up the menu to Films")
+        press("right")
+        settle()
+        press("left")
+        moveTo("Documentaries", "down", max = 8, step = "Back down the menu to Documentaries")
+        press("right")
+        settle(6)
+        expectHidden("Nothing here yet", "Documentaries keeps its rows after a playlist is loaded again")
+        expectShown("Top 10 documentaries right now", "Documentaries' Top 10 is back after a playlist is loaded again")
     }
 
     /**

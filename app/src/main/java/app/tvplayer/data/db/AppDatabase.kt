@@ -222,6 +222,10 @@ interface ChannelDao {
     @Query("SELECT COUNT(*) FROM channels WHERE kind IN ('movie', 'series')")
     suspend fun vodCount(): Int
 
+    /** Changes whenever a playlist is loaded again (its titles are put back with new numbers). */
+    @Query("SELECT COALESCE(MAX(id), 0) FROM channels")
+    suspend fun newestId(): Long
+
     @Query("UPDATE channels SET epgId = :epgId WHERE playlistId = :playlistId AND variantKey = :variantKey")
     fun setEpgIdBlocking(playlistId: Long, variantKey: String, epgId: String?)
 
