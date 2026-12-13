@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tvplayer.AppContainer
 import app.tvplayer.R
@@ -169,6 +170,11 @@ fun AppRoot(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Sync with the viewer's other boxes (Settings › Backup) while Skyfall is on screen.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { container.sync.run() }
     }
 
     // A trailer playing inside Skyfall (full screen, over everything), and what to do when it closes.
@@ -534,10 +540,11 @@ fun AppRoot(
     }
 
     // Favourites, or the first channels when there are none yet, with what's on each.
-    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList, linkProvidersOn) {
+    val favouriteOrder by app.tvplayer.data.FavouriteOrder.order.collectAsStateWithLifecycle()
+    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList, linkProvidersOn, favouriteOrder) {
         val started = android.os.SystemClock.uptimeMillis()
         val lineup = container.channels.lineup()
-        val favourites = favouriteKeys.mapNotNull { lineup.findByKey(it) }.distinctBy { it.key }
+        val favourites = app.tvplayer.data.FavouriteOrder.sort(favouriteKeys.mapNotNull { lineup.findByKey(it) }.distinctBy { it.key }, favouriteOrder)
         val shown = favourites.ifEmpty { lineup.channels.take(30) }
         val now = System.currentTimeMillis()
         suspend fun tileFor(channel: LineupChannel): Tile {
@@ -552,6 +559,36 @@ fun AppRoot(
         }
         value = favourites.isNotEmpty() to shown.map { tileFor(it) }
         app.tvplayer.ui.components.Timing.note("Home: channel row", "${shown.size} channels in ${android.os.SystemClock.uptimeMillis() - started} ms")
+    }
+
+    // Channels usually watched around this time of the week (learnt as channels are watched), with
+    // what's on each now. Looked at again every quarter of an hour and whenever something new is learnt.
+    val habitsChanged by app.tvplayer.data.ViewingHabits.changed.collectAsStateWithLifecycle()
+    var habitClock by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            habitClock = System.currentTimeMillis() / (15 * 60_000L)
+            delay(60_000)
+        }
+    }
+    val usualTiles by produceState(initialValue = emptyList<Tile>(), habitsChanged, habitClock, playlistList, linkProvidersOn) {
+        val keys = app.tvplayer.data.ViewingHabits.around()
+        if (keys.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        val lineup = container.channels.lineup()
+        val now = System.currentTimeMillis()
+        value = keys.mapNotNull { lineup.findByKey(it) }.distinctBy { it.key }.take(8).map { channel ->
+            val programme = container.channels.nowAndNext(channel).firstOrNull { it.start <= now }
+            Tile(
+                title = channel.name,
+                caption = programme?.title ?: channel.group ?: "Live",
+                color = tileColor(channel.key),
+                channelKey = channel.key,
+                logo = channel.logo,
+            )
+        }
     }
 
     fun openTile(tile: Tile) {
@@ -998,6 +1035,7 @@ fun AppRoot(
     }
     val homeRails = listOf(
         HomeRail("Continue watching", continueWatching),
+        HomeRail("Usually on around now", usualTiles),
         HomeRail("My list", savedRail),
         HomeRail("On TV today", airingRail),
         HomeRail("Christmas films and series", christmasRail),
@@ -1364,6 +1402,7 @@ fun AppRoot(
                             updates = container.updates,
                             subtitles = container.subtitles,
                             backup = container.backup,
+                            sync = container.sync,
                             channels = container.channels,
                             check = container.channelCheck,
                             onWatch = { play(null) },

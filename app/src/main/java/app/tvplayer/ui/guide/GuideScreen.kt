@@ -361,7 +361,8 @@ fun GuideScreen(
     val favouritesSeen = remember(group) { HashSet<String>() }
     val rows = remember(current, group, favourites) {
         if (group == FAVOURITES) {
-            current.channels.filter { it.key in favourites || it.key in favouritesSeen }.also { shown -> shown.forEach { favouritesSeen += it.key } }
+            app.tvplayer.data.FavouriteOrder.sort(current.channels.filter { it.key in favourites || it.key in favouritesSeen })
+                .also { shown -> shown.forEach { favouritesSeen += it.key } }
         } else {
             channelsIn(current, group, favourites)
         }
@@ -1615,7 +1616,7 @@ private const val PANEL_MILLIS = 220
 
 private fun channelsIn(lineup: Lineup, group: String?, favourites: Set<String>): List<LineupChannel> = when (group) {
     null -> lineup.channels
-    FAVOURITES -> lineup.channels.filter { it.key in favourites }
+    FAVOURITES -> app.tvplayer.data.FavouriteOrder.sort(lineup.channels.filter { it.key in favourites })
     else -> lineup.inGroup(group)
 }
 

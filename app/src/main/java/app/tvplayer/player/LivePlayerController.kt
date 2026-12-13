@@ -253,7 +253,7 @@ class LivePlayerController(
 
     val visibleChannels: List<LineupChannel>
         get() = if (group == FAVOURITES_GROUP) {
-            lineup.channels.filter { it.key in favourites }
+            app.tvplayer.data.FavouriteOrder.sort(lineup.channels.filter { it.key in favourites })
         } else {
             lineup.inGroup(group)
         }
@@ -1265,6 +1265,7 @@ class LivePlayerController(
         }
         stopped = true
         idleJob?.cancel()
+        habitJob?.cancel()
         cancelRecovery()
         tuneJob?.cancel()
         // Nothing starts playing while the app is away: the next episode's countdown, a catch-up skip
@@ -1303,6 +1304,7 @@ class LivePlayerController(
         guideJob?.cancel()
         nowNext = emptyList()
         idleJob?.cancel()
+        habitJob?.cancel()
         cancelRecovery()
         stopTimeshift()
         player.stop()
@@ -1675,6 +1677,20 @@ class LivePlayerController(
     }
 
     private var idleJob: Job? = null
+    private var habitJob: Job? = null
+
+    /** Every 10 minutes a channel plays, a mark for it at this time of the week (Home's "Usually on around now"). */
+    private fun learnHabits() {
+        if (habitJob?.isActive == true) return
+        habitJob = scope.launch {
+            while (true) {
+                delay(HABIT_MILLIS)
+                if (vod != null) return@launch
+                val key = current?.key ?: return@launch
+                if (player.isPlaying) app.tvplayer.data.ViewingHabits.record(key)
+            }
+        }
+    }
 
     /**
      * On live TV, checks every minute whether anyone has pressed the remote in the last few hours
@@ -1875,6 +1891,7 @@ class LivePlayerController(
                     updateStreamInfo()
                     if (vod == null && !firstFrameSeen) watchForPicture()
                     if (vod == null) watchForIdle() else idleJob?.cancel()
+                    if (vod == null) learnHabits()
                     if (vod != null && !firstFrameSeen) watchForFilmPicture()
                     // A catch-up request from a whole minute: move to the exact point if the stream lets us.
                     catchupExact?.let { exact ->
@@ -1996,6 +2013,7 @@ class LivePlayerController(
         /** How long without a remote press before asking "Are you still watching?" (as Netflix does). */
         const val STILL_WATCHING_MS = 90 * 60_000L
         const val IDLE_CHECK_MILLIS = 60_000L
+        const val HABIT_MILLIS = 10 * 60_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
         const val TIMESHIFT_START_MILLIS = 8_000L
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */

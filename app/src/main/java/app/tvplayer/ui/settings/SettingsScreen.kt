@@ -74,6 +74,8 @@ fun SettingsScreen(
     updates: UpdateRepository,
     subtitles: SubtitlesRepository,
     backup: BackupRepository? = null,
+    /** Keeping favourites, My list and Continue watching the same on the viewer's other boxes. */
+    sync: app.tvplayer.data.SyncRepository? = null,
     channels: ChannelsRepository? = null,
     check: ChannelCheckRepository? = null,
     /** After adding a playlist: start live TV, or open the guide. */
@@ -177,6 +179,7 @@ fun SettingsScreen(
                     SettingsSection.GUIDE -> {
                         AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = false, guide = true)
                         PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.CATCHUP))
+                        if (channels != null) FavouritesPane(channels)
                         if (channels != null && check != null) {
                             MaintenancePane(settings, channels, check, playlists, refresh = false, channelCheck = true, speed = false)
                         }
@@ -188,7 +191,10 @@ fun SettingsScreen(
                         PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.SUBTITLE_KEY))
                     }
                     SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = true, guide = false)
-                    SettingsSection.BACKUP -> backup?.let { BackupPane(it) }
+                    SettingsSection.BACKUP -> {
+                        sync?.let { SyncPane(it) }
+                        backup?.let { BackupPane(it) }
+                    }
                     SettingsSection.UPDATES -> {
                         UpdatesPane(updates = updates)
                         if (speedTest != null && onRunSpeedTest != null) SpeedTestPart(speedTest, onRunSpeedTest)

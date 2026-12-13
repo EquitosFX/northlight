@@ -276,6 +276,9 @@ interface ProgressDao {
     @Query("SELECT * FROM progress WHERE url = :url")
     suspend fun get(url: String): ProgressEntity?
 
+    @Query("SELECT * FROM progress")
+    suspend fun all(): List<ProgressEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun save(progress: ProgressEntity)
 

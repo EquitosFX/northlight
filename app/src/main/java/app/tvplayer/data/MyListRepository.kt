@@ -48,6 +48,11 @@ class MyListRepository(context: Context) {
         return list.any { it.key == item.key }
     }
 
+    /** Replaces the watchlist (kept in step with the viewer's other boxes). */
+    fun setWatchlist(list: List<WatchItem>) {
+        if (list != watchState.value) saveWatchlist(list)
+    }
+
     /** Replaces everything (from a backup). */
     fun restore(reminders: List<Reminder>, watchlist: List<WatchItem>) {
         saveReminders(Reminders.upcoming(reminders, System.currentTimeMillis()))

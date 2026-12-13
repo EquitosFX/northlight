@@ -74,6 +74,8 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         super.onCreate()
         CrashLog.install(this)
         app.tvplayer.data.SeenQuality.app = this
+        app.tvplayer.data.FavouriteOrder.init(this)
+        app.tvplayer.data.ViewingHabits.init(this)
         CrashLog.noteExitReason(this)
         container = AppContainer(this)
         app.tvplayer.player.ConnectAhead.load(this)
@@ -151,6 +153,8 @@ class AppContainer(context: Context) {
     val airingToday: AiringToday by lazy { AiringToday(appContext, http, metadata) }
 
     val backup: BackupRepository by lazy { BackupRepository(appContext, database, settings, myList, playlists) }
+
+    val sync: app.tvplayer.data.SyncRepository by lazy { app.tvplayer.data.SyncRepository(appContext, database, myList, channels, http, scope) }
 
     val channelCheck: ChannelCheckRepository by lazy { ChannelCheckRepository(appContext, database, http, scope) }
     /** Live scores for Sport (ESPN's free feeds). */
