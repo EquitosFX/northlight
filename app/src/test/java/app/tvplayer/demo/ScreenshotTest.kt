@@ -1463,7 +1463,8 @@ class ScreenshotTest {
      */
     @Test fun holdOkQuickActions() {
         open(Dest.FILMS)
-        press("right", "down")
+        // Past Recently added and Trending now (Skyfall's own lists, which can't be hidden).
+        press("right", "down", "down")
         val category = focusedText()
         holdOk()
         expectShown("Hide this category", "Holding OK on a category offers to hide it")
