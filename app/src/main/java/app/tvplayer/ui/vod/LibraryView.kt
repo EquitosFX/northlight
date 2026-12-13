@@ -216,12 +216,15 @@ internal fun LibraryView(
     // Holding OK on a Continue watching tile asks whether to take it off the row.
     var removing by remember { mutableStateOf<Tile?>(null) }
     var removed by remember { mutableStateOf(0) }
+    // Holding OK on a wide tile: My list and watched.
+    var actionsFor by remember { mutableStateOf<VodRow?>(null) }
     // Browse by category leads with the categories used most lately, then the rest in the playlist's order.
     val context = androidx.compose.ui.platform.LocalContext.current
     val browseOrder = remember(groups, kind) {
         val scores = runCatching { CategoryUse.scores(context, kind) }.getOrDefault(emptyMap())
         val label = CategoryFilter.get(context, kind)?.takeIf { l -> app.tvplayer.core.vod.CategoryPrefix.inUse(groups.map { it.groupName }).any { it.first == l } }
-        CategoryFilter.keep(groups, label) { it.groupName }.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
+        val hiddenOnes = runCatching { CategoryHidden.get(context, kind) }.getOrDefault(emptySet())
+        CategoryFilter.keep(groups, label) { it.groupName }.filter { it.groupName !in hiddenOnes }.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
     }
 
     var highlighted by remember(kind) { mutableStateOf(state.libraryHero) }
@@ -478,6 +481,7 @@ internal fun LibraryView(
                                                     modifier = Modifier.restoreFocus(state, focusKey, first),
                                                     onFocus = { highlight(row.pick(title)) },
                                                     onClick = { openRow(row, focusKey) },
+                                                    onLongClick = { actionsFor = row },
                                                 )
                                                 app.tvplayer.core.tmdb.Shelves.Look.POSTER -> LibraryPoster(
                                                     row = row,
@@ -546,6 +550,8 @@ internal fun LibraryView(
             }
         }
     }
+
+    actionsFor?.let { row -> TitleActionsDialog(row) { actionsFor = null } }
 
     removing?.let { tile ->
         app.tvplayer.ui.components.AppDialog(
@@ -703,8 +709,12 @@ private val PosterWidth = 112.dp
 @Composable
 private fun LibraryPoster(row: VodRow, onClick: () -> Unit, onFocus: () -> Unit, modifier: Modifier = Modifier) {
     val watched = LocalWatched.current
+    // Holding OK: My list and watched, without opening the page.
+    var actions by remember { mutableStateOf(false) }
+    if (actions) TitleActionsDialog(row) { actions = false }
     FocusSurface(
         onClick = onClick,
+        onLongClick = { actions = true },
         modifier = modifier
             .width(PosterWidth)
             .aspectRatio(2f / 3f),

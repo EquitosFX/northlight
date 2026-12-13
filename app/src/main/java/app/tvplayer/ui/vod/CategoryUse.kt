@@ -67,3 +67,23 @@ object CategoryFilter {
         }
     }
 }
+
+/** Categories hidden by holding OK on them, per section, until shown again. */
+object CategoryHidden {
+    private const val FILE = "category_hidden"
+
+    private fun key(group: String?) = group ?: "\u0000"
+
+    fun get(context: Context, kind: String): Set<String?> =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getStringSet(kind, emptySet()).orEmpty()
+            .map { if (it == "\u0000") null else it }.toSet()
+
+    fun hide(context: Context, kind: String, group: String?) {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(kind, prefs.getStringSet(kind, emptySet()).orEmpty() + key(group)).apply()
+    }
+
+    fun showAll(context: Context, kind: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().remove(kind).apply()
+    }
+}

@@ -1072,6 +1072,7 @@ fun AppRoot(
                 )
                 CompositionLocalProvider(
                     LocalWatched provides watchedMarks,
+                    app.tvplayer.ui.vod.LocalMyList provides container.myList,
                     LocalPosterLookup provides posterLookup,
                     LocalNewEpisodes provides newEpisodeMarks,
                     LocalAutoFocus provides autoFocusAllowed,

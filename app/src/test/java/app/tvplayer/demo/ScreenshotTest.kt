@@ -22,6 +22,7 @@ import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.PhoneLinkServer
+import app.tvplayer.ui.vod.CategoryHidden
 import app.tvplayer.core.mylist.Reminder
 import org.junit.rules.TestName
 import android.graphics.Bitmap
@@ -1449,6 +1450,40 @@ class ScreenshotTest {
         expectFocus("Play", "A documentary opens its page")
         press("back")
         expectShown("Top 10 documentaries right now", "Back from the page returns to Documentaries")
+    }
+
+    /**
+     * Holding OK: on a category, hide it (and bring hidden ones back); on a poster, My list and watched
+     * without opening the page.
+     */
+    @Test fun holdOkQuickActions() {
+        open(Dest.FILMS)
+        press("right", "down")
+        val category = focusedText()
+        holdOk()
+        expectShown("Hide this category", "Holding OK on a category offers to hide it")
+        rule.onNodeWithText("Hide this category").performClick()
+        settle()
+        val hidden = CategoryHidden.get(app, ChannelEntity.KIND_MOVIE)
+        if (hidden.none { it != null && category.startsWith(it) }) problems += "\"$category\" should be hidden: $hidden"
+        expectShown("1 hidden · OK to show", "Hidden categories can be brought back")
+        rule.onNodeWithText("1 hidden · OK to show").performClick()
+        settle()
+        if (CategoryHidden.get(app, ChannelEntity.KIND_MOVIE).isNotEmpty()) problems += "OK to show should bring the hidden categories back"
+        expectHidden("1 hidden", "Nothing hidden any more")
+
+        // A poster: My list and watched.
+        press("right")
+        val title = focusedText()
+        holdOk()
+        expectShown("Add to My list", "Holding OK on a poster offers My list")
+        expectShown("Mark as watched", "Holding OK on a film's poster offers to mark it watched")
+        shot("19a-poster-quick-actions")
+        rule.onNodeWithText("Add to My list").performClick()
+        settle()
+        if (app.container.myList.watchlist.value.none { title.contains(it.name) || it.name.contains(title) }) {
+            problems += "\"$title\" should be on My list after Add to My list: ${app.container.myList.watchlist.value.map { it.name }}"
+        }
     }
 
     /** Removing a playlist takes it off the list at once, then clears its channels in the background. */

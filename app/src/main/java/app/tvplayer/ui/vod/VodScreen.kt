@@ -268,9 +268,13 @@ fun VodScreen(
     val labels = remember(list) { app.tvplayer.core.vod.CategoryPrefix.inUse(list.map { it.groupName }) }
     var label by remember(kind) { mutableStateOf(CategoryFilter.get(context, kind)) }
     val activeLabel = label?.takeIf { l -> labels.any { it.first == l } }
+    // Categories hidden by holding OK on them.
+    var hidden by remember(kind) { mutableStateOf(CategoryHidden.get(context, kind)) }
+    var hiding by remember { mutableStateOf<GroupCount?>(null) }
     // The chosen category always stays in the list (it may have been opened from the library).
-    val shownGroups = remember(list, activeLabel, state.group) {
-        CategoryFilter.keep(list, activeLabel) { it.groupName }.let { kept -> if (kept.any { it.groupName == state.group }) kept else list.filter { it.groupName == state.group } + kept }
+    val shownGroups = remember(list, activeLabel, state.group, hidden) {
+        CategoryFilter.keep(list, activeLabel) { it.groupName }.filter { it.groupName !in hidden }
+            .let { kept -> if (kept.any { it.groupName == state.group }) kept else list.filter { it.groupName == state.group } + kept }
     }
     var choosingLabel by remember { mutableStateOf(false) }
 
@@ -341,6 +345,32 @@ fun VodScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            // Hidden categories: one line to bring them all back.
+            if (hidden.isNotEmpty()) {
+                item(key = "hidden") {
+                    FocusSurface(
+                        onClick = {
+                            CategoryHidden.showAll(context, kind)
+                            hidden = emptySet()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .height(36.dp),
+                        container = colors.glass,
+                        focusedContainer = colors.accent,
+                        outlined = false,
+                        focusScale = 1.02f,
+                    ) { focused ->
+                        Label(
+                            text = "${hidden.size} hidden · OK to show",
+                            style = AppType.label,
+                            color = if (focused) colors.onAccent else colors.textDim,
+                            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp),
+                        )
+                    }
+                }
+            }
             if (labels.isNotEmpty()) {
                 item(key = "label-filter") {
                     FocusSurface(
@@ -380,6 +410,7 @@ fun VodScreen(
                 }
                 FocusSurface(
                     onClick = { state.group = group.groupName },
+                    onLongClick = if (group.groupName == TRENDING || group.groupName == ChannelsRepository.RECENTLY_ADDED) null else ({ hiding = group }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(36.dp)
@@ -469,6 +500,28 @@ fun VodScreen(
                 )
             }
         }
+        }
+    }
+    hiding?.let { group ->
+        app.tvplayer.ui.components.AppDialog(
+            title = group.groupName ?: "Other",
+            overline = "CATEGORY",
+            buttons = listOf(
+                app.tvplayer.ui.components.DialogButton("Hide this category", onClick = {
+                    CategoryHidden.hide(context, kind, group.groupName)
+                    hidden = CategoryHidden.get(context, kind)
+                    hiding = null
+                }),
+                app.tvplayer.ui.components.DialogButton("Cancel", onClick = { hiding = null }),
+            ),
+            onDismiss = { hiding = null },
+        ) {
+            Label(
+                text = "It leaves this list and Browse by category. \"Hidden · OK to show\" at the top brings it back.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
         }
     }
     if (choosingLabel) {
@@ -565,6 +618,9 @@ internal fun PosterCard(
 ) {
     val colors = AppTheme.colors
     val watched = LocalWatched.current
+    // Holding OK: My list and watched, without opening the page.
+    var actions by remember { mutableStateOf(false) }
+    if (actions) TitleActionsDialog(row) { actions = false }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FocusSurface(
             onClick = onClick,
@@ -573,6 +629,7 @@ internal fun PosterCard(
                 .aspectRatio(2f / 3f),
             shape = RoundedCornerShape(8.dp),
             outlined = false,
+            onLongClick = { actions = true },
         ) { focused ->
             LaunchedEffect(focused) { if (focused) onFocus() }
             PosterArt(row)
