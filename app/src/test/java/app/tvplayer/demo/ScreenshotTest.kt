@@ -1564,6 +1564,16 @@ class ScreenshotTest {
         shot("17c-skip-intro")
         press("ok")
         expectHidden("Skip intro", "OK skips the intro")
+        // The episodes inside the player: the next one first, then every episode.
+        press("ok")
+        moveTo("Episodes", "right", max = 14, step = "Along the episode's controls to Episodes")
+        press("ok")
+        expectShown("Next: ", "The player's episode list starts with the next episode")
+        expectFocus("Next: ", "The next episode is highlighted, so OK plays it")
+        shot("17f-player-episodes")
+        press("back")
+        expectHidden("Next: ", "Back closes the episode list")
+        press("back")
         // Back on the page, the button offers to resume it (skipping the intro moved it to 1:30).
         press("back")
         expectFocus("Resume S1 E1", "Back from an episode offers to resume it")

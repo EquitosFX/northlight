@@ -78,7 +78,7 @@ private val ButtonRowOverhang = 36.dp
 
 enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE }
 
-private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE }
+private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, EPISODES }
 
 /** A button that's just an icon: what it does is said under the buttons while it's highlighted. */
 private enum class ControlHint { STAR, COPIES, PICTURE }
@@ -295,7 +295,12 @@ fun PlayerControls(
                 ControlButton(ControlIcon.SLEEP, sleepLabel(controller.sleepMinutes), modifier = Modifier.width(108.dp)) {
                     controller.cycleSleep()
                 }
-                if (!live && controller.hasNextEpisode) ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
+                // A series: every episode, to jump to any (the next one first, so OK twice still plays it).
+                if (!live && controller.episodes.isNotEmpty()) {
+                    ControlButton(ControlIcon.CHANNELS, "Episodes") { panel = Panel.EPISODES }
+                } else if (!live && controller.hasNextEpisode) {
+                    ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
+                }
                 // Plays it in the second player instead, from the same point: to compare, or when this one struggles.
                 if (!live && controller.vod?.catchup != true) {
                     ControlButton(ControlIcon.COPIES, "Backup player") {
@@ -364,6 +369,7 @@ fun PlayerControls(
                         if (live) PictureRows(controller)
                     }
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
+                    Panel.EPISODES -> EpisodesPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.STREAMS -> StreamPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.FIND -> FindSubtitles(controller = controller, subtitles = subtitles, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.NONE -> Unit
@@ -820,6 +826,42 @@ private fun PictureRows(controller: LivePlayerController) {
             PanelRow(text = fit.label, selected = controller.pictureFit == fit) { controller.choosePictureFit(fit) }
         }
         Label(text = "Zoom or stretch, kept for this channel.", style = AppType.caption, color = colors.textFaint)
+    }
+}
+
+/**
+ * The series' episodes, to play any of them without leaving the player: the next one first (so OK on
+ * Episodes then OK plays it, as Next episode did), then every episode, the one playing ticked.
+ */
+@Composable
+private fun EpisodesPanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
+    val colors = AppTheme.colors
+    val all = controller.episodes
+    val playing = all.indexOfFirst { it.url == controller.vod?.url }
+    val next = all.getOrNull(playing + 1)
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (playing - 2).coerceAtLeast(0))
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Episodes", style = AppType.title)
+        if (next != null) {
+            PanelRow(text = "Next: " + next.title.substringAfter(" · ", next.title), selected = false, modifier = Modifier.focusRequester(focus)) {
+                controller.playEpisode(next)
+                onDone()
+            }
+        }
+        androidx.compose.foundation.lazy.LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(all.size) { index ->
+                val item = all[index]
+                PanelRow(
+                    text = item.title.substringAfter(" · ", item.title),
+                    selected = index == playing,
+                    modifier = if (next == null && index == playing) Modifier.focusRequester(focus) else Modifier,
+                ) {
+                    if (index != playing) controller.playEpisode(item)
+                    onDone()
+                }
+            }
+        }
+        if (all.isEmpty()) Label(text = "No other episodes.", style = AppType.caption, color = colors.textFaint)
     }
 }
 

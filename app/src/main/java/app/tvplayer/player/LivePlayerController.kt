@@ -267,6 +267,12 @@ class LivePlayerController(
     private var progressJob: Job? = null
     private var resumeAt = 0L
     private var queue: List<VodItem> = emptyList()
+
+    /**
+     * What follows a catch-up programme that's finished: set by the app to play the channel's next
+     * programme from catch-up, or the channel live once catch-up has caught up with now.
+     */
+    var catchupNext: (suspend (VodItem) -> Unit)? = null
     private var upNextJob: Job? = null
     private var timeshift: TimeshiftSession? = null
     // Recordings left behind by a previous run are cleared away in the background.
@@ -758,6 +764,14 @@ class LivePlayerController(
         } else {
             playVod(target, queue)
         }
+    }
+
+    /** The series' episodes in order (empty for a film), for the player's episode list. */
+    val episodes: List<VodItem> get() = if (queue.size > 1) queue else emptyList()
+
+    /** Plays [item], one of [episodes]. */
+    fun playEpisode(item: VodItem) {
+        if (queue.any { it.url == item.url }) playVod(item, queue)
     }
 
     fun skipEpisode(delta: Int) {
@@ -1764,7 +1778,12 @@ class LivePlayerController(
                             leaveNextEpisode(item)
                         }
                         val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
-                        if (next == null) {
+                        val carryOn = catchupNext
+                        if (next == null && item.catchup && carryOn != null) {
+                            // A catch-up programme that's finished: on to the next one, or back to live.
+                            status = PlaybackStatus.Loading
+                            scope.launch { runCatching { carryOn(item) }.onFailure { status = PlaybackStatus.Finished } }
+                        } else if (next == null) {
                             status = PlaybackStatus.Finished
                         } else {
                             upNextJob?.cancel()

@@ -282,6 +282,31 @@ fun AppRoot(
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
     val documentariesState = remember { VodBrowseState() }
+    // Catch-up carries on: the channel being watched from catch-up, and what follows each programme.
+    var catchupChannel by remember { mutableStateOf<app.tvplayer.core.live.LineupChannel?>(null) }
+    LaunchedEffect(controller) {
+        controller.catchupNext = next@{ finished ->
+            val plan = finished.catchupPlan ?: return@next
+            val channel = catchupChannel ?: throw IllegalStateException("no channel")
+            val now = System.currentTimeMillis()
+            val following = container.channels.programmes(channel, plan.endMs - 60_000, plan.endMs + 6 * 3_600_000L)
+                .filter { it.start >= plan.endMs - 60_000 && it.start > plan.startMs }
+                .minByOrNull { it.start }
+            withContext(Dispatchers.Main) {
+                if (following == null || following.stop > now) {
+                    // Caught up with what's on now: back to the channel, live.
+                    notice = "Caught up: back to ${channel.name} live."
+                    catchupChannel = null
+                    play(channel.variantIds.first())
+                } else {
+                    val shift = container.settings.catchupOffsetMinutes.first()
+                    val item = container.playlists.catchupItem(channel, following, shift, preferId = controller.playingRow?.id)
+                    notice = "Carrying on with ${following.title}."
+                    playVod(item)
+                }
+            }
+        }
+    }
     // My list opened from a library's button: Back returns there (rather than to the menu).
     var myListFrom by remember { mutableStateOf<Dest?>(null) }
     // Films and Series as a library (rows under a featured title) unless the categories view is chosen.
@@ -1272,6 +1297,7 @@ fun AppRoot(
                             memory = guideMemory,
                             settings = container.settings,
                             onCatchup = { channel, programme ->
+                                catchupChannel = channel
                                 scope.launch {
                                     try {
                                         val shift = container.settings.catchupOffsetMinutes.first()
