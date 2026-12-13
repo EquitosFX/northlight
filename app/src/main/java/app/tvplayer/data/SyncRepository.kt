@@ -136,7 +136,7 @@ class SyncRepository(
                         launch { runCatching { serve(client, syncLock) } }
                     }
                 }
-                val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+                val nsd = runCatching { context.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
                 val registration = nsd?.let { register(it, server.localPort, syncLock.group) }
                 val discovery = nsd?.let { discover(it, syncLock.group) }
                 // Changes here: favourites, their order, My list, Continue watching.

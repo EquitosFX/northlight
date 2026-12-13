@@ -775,6 +775,13 @@ class LivePlayerController(
 
     @Volatile private var askStillWatching = true
 
+    /** When Skyfall last came on screen: opening it counts as someone being there, like a key press. */
+    @Volatile private var awakeSince = android.os.SystemClock.uptimeMillis()
+
+    /** How long since anyone pressed the remote in Skyfall (or opened it). */
+    private fun idleMillis(): Long =
+        android.os.SystemClock.uptimeMillis() - maxOf(app.tvplayer.ui.components.Quiet.lastKeyAt, awakeSince)
+
     /**
      * Plays the next episode on its own (after Up next's countdown), unless nobody has pressed the remote
      * for 90 minutes: then it stops and asks "Are you still watching?", so a series doesn't play on all
@@ -783,8 +790,7 @@ class LivePlayerController(
     fun autoNext() {
         val index = queue.indexOfFirst { it.url == vod?.url }
         val target = queue.getOrNull(index + 1) ?: return
-        val idle = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Quiet.lastKeyAt
-        if (askStillWatching && idle > STILL_WATCHING_MS) {
+        if (askStillWatching && idleMillis() > STILL_WATCHING_MS) {
             player.pause()
             status = PlaybackStatus.StillWatching(target.title)
         } else {
@@ -1280,6 +1286,7 @@ class LivePlayerController(
 
     /** The app came back: pick the stream up again at the live point. */
     fun onStart() {
+        awakeSince = android.os.SystemClock.uptimeMillis()
         if (!stopped) return
         stopped = false
         val item = vod
@@ -1706,8 +1713,7 @@ class LivePlayerController(
                 val channel = current
                 if (vod != null || channel == null) return@launch
                 if (hours <= 0 || !player.playWhenReady) continue
-                val idle = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Quiet.lastKeyAt
-                if (idle > hours * 3_600_000L) {
+                if (idleMillis() > hours * 3_600_000L) {
                     stopForIdle(channel.name, hours)
                     return@launch
                 }
