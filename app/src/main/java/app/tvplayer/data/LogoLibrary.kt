@@ -86,7 +86,7 @@ class LogoLibrary(private val http: OkHttpClient?, private val dir: File) {
                 var logos: okhttp3.Response? = null
                 try {
                     ChannelLogos.build(
-                        channels = channels.body!!.charStream(),
+                        channels = (channels.body ?: return null).charStream(),
                         logos = {
                             client.newCall(Request.Builder().url(ChannelLogos.LOGOS_URL).build()).execute()
                                 .also { logos = it }.takeIf { it.isSuccessful }?.body?.charStream()

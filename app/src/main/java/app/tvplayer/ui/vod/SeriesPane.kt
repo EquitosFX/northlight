@@ -19,6 +19,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -351,9 +353,16 @@ internal fun SeriesPane(
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
                         verticalAlignment = Alignment.Top,
-                        modifier = Modifier.onFocusChanged {
-                            if (it.hasFocus && pageScroll.value > 0) pageScope.launch { pageScroll.animateScrollTo(0) }
-                        },
+                        // Too many buttons for the width slide along instead of being squashed (the last
+                        // one was squeezed to a dot).
+                        modifier = Modifier
+                            .offset(x = (-6).dp)
+                            .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                            // Room for the highlighted button to grow without its edges being cut off.
+                            .padding(horizontal = 6.dp)
+                            .onFocusChanged {
+                                if (it.hasFocus && pageScroll.value > 0) pageScope.launch { pageScroll.animateScrollTo(0) }
+                            },
                     ) {
                         // The seasons always first, on the left, so it's clear how many there are.
                         if (seasons.isNotEmpty()) {
@@ -414,7 +423,7 @@ internal fun SeriesPane(
                                 modifier = toEpisodes,
                             ) { marks.mark(episode.url, !seen) }
                         }
-                        AppButton(text = "Wrong details?", modifier = toEpisodes) { matching = true }
+                        AppButton(text = "Wrong info?", modifier = toEpisodes) { matching = true }
                     }
                 }
             }

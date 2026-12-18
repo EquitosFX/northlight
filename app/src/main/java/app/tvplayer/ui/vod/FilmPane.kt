@@ -12,6 +12,8 @@ import app.tvplayer.ui.components.fadeIntoBackground
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -175,6 +177,11 @@ internal fun FilmPane(
                 horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
                 modifier = Modifier
                     .padding(top = 10.dp)
+                    // Too many buttons for the width slide along instead of being squashed.
+                    .offset(x = (-6).dp)
+                            .horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                            // Room for the highlighted button to grow without its edges being cut off.
+                            .padding(horizontal = 6.dp)
                     .onFocusChanged { if (it.hasFocus && pageScroll.value > 0) pageScope.launch { pageScroll.animateScrollTo(0) } },
             ) {
                 AppButton(
@@ -205,7 +212,7 @@ internal fun FilmPane(
                 val watched = LocalWatched.current
                 val seen = film.url in watched
                 AppButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
-                AppButton(text = "Wrong details?") { matching = true }
+                AppButton(text = "Wrong info?") { matching = true }
             }
             // Down from the buttons reaches the director and cast; selecting one shows their other titles.
             // The row runs to the screen edge and scrolls, so no name is cut short.

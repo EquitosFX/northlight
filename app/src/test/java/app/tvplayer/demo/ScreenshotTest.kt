@@ -1805,6 +1805,11 @@ class ScreenshotTest {
         expectFocus("Resume S1 E1", "Back from an episode offers to resume it")
         expectShown("Start over", "A part-watched episode can be started over")
         shot("17e-series-resume")
+        // Every button in the row full size (a long row slides along rather than squashing the last one).
+        val wrongInfo = rule.onAllNodesWithText("Wrong info?").fetchSemanticsNodes().firstOrNull()
+        if (wrongInfo == null || wrongInfo.size.width < 60) {
+            problems += "The series page's last button should be full size, not squashed (width ${wrongInfo?.size?.width})"
+        }
     }
 
     /**
@@ -2048,6 +2053,7 @@ class ScreenshotTest {
         expectShown("No change", "Catch-up timing starts unchanged")
         expectShown("Check channels", "TV guide section has the channel check")
         expectShown("Arrange favourites", "TV guide section can arrange favourites")
+        expectShown("Category order", "TV guide section can list categories A to Z")
         expectShown("Sport channels (", "The channel check offers every sport channel together")
         // Every channel is the first choice, before favourites and each category.
         val chips = rule.onAllNodesWithText("(", substring = true).fetchSemanticsNodes()
