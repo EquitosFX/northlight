@@ -167,14 +167,18 @@ internal fun LibraryView(
         if (documentaries) null else runCatching { watched?.ranked()?.firstOrNull { it.isSeries == series } }.getOrNull()
     }
     val hasKey by produceState<Boolean?>(initialValue = null) { value = metadata.hasKey() }
+    // Working the rows out now (with none to show yet, that's what the page says, not "nothing here").
+    var refreshing by remember { mutableStateOf(false) }
     val shelves by produceState<Map<String, List<VodRow>>?>(initialValue = state.libraryShelves, kind) {
         val saved = metadata.savedShelves(kind)
         suspend fun gathered(found: Map<String, List<VodRow>>) =
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { found.mapValues { channels.gatherVersions(it.value) } }
         if (saved != null) value = gathered(saved.second).also { state.libraryShelves = it }
         if (saved == null || System.currentTimeMillis() - saved.first > SHELVES_FRESH_MS) {
-            // Last time's rows are showing: work the new ones out once the box is quiet.
-            if (saved != null) app.tvplayer.ui.components.Quiet.await()
+            refreshing = true
+            // Last time's rows are showing: work the new ones out once the box is quiet. With nothing
+            // worth showing (none saved, or they're out of date after a playlist reload), straight away.
+            if (saved != null && saved.first != 0L && saved.second.values.any { it.isNotEmpty() }) app.tvplayer.ui.components.Quiet.await()
             // Only its name and kind are needed to find what TMDB suggests for it.
             val because = becauseOf?.let { VodRow(0, 0, kind, it.name, "", null, "", null, null, null) }
             val recent = if (documentaries) {
@@ -184,6 +188,7 @@ internal fun LibraryView(
             } else emptyList()
             val fresh = runCatching { metadata.shelves(kind, because, recent) }.getOrNull()
             if (fresh != null) value = gathered(fresh).also { state.libraryShelves = it }
+            refreshing = false
         }
     }
 
@@ -386,7 +391,9 @@ internal fun LibraryView(
         // Nothing to show yet: say where the rows come from, rather than an empty page.
         if (rowKeys.isEmpty() && shelves != null && hasKey != null) {
             Label(
-                text = if (hasKey == false) {
+                text = if (refreshing && hasKey == true) {
+                    if (documentaries) "Finding documentaries in your playlists…" else "Finding titles in your playlists…"
+                } else if (hasKey == false) {
                     "Nothing here yet. These rows come from TMDB: add a TMDB key in Settings › Online services."
                 } else {
                     "Nothing here yet: none of TMDB's lists matched titles in your playlists."
@@ -584,6 +591,18 @@ private val DocumentaryWords = Regex("documentar|docu|doku|docs\\b|documentaire|
  * The playlists' own documentary categories, films and series together: a few of each category's titles
  * in turn, so one big category doesn't crowd out the rest.
  */
+/**
+ * Works out the Documentaries rows in the background (shortly after Skyfall opens) when the saved ones
+ * are missing or out of date, so the section is filled the moment it's opened.
+ */
+internal suspend fun warmDocumentaries(channels: ChannelsRepository, metadata: MetadataRepository) {
+    if (!metadata.hasKey()) return
+    val saved = metadata.savedShelves(app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES)
+    if (saved != null && saved.first != 0L && System.currentTimeMillis() - saved.first <= SHELVES_FRESH_MS) return
+    val recent = runCatching { documentaryCategories(channels) }.getOrDefault(emptyList())
+    runCatching { metadata.shelves(app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES, null, recent) }
+}
+
 private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {
     val lists = listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES).flatMap { kind ->
         channels.groups(kind).filter { it.groupName?.let(DocumentaryWords::containsMatchIn) == true }.map { group ->

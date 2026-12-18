@@ -560,6 +560,18 @@ class MetadataRepository(
      * its 4K titles. TMDB's rows are empty without a key; if TMDB can't be reached, last time's are kept.
      */
     suspend fun shelves(kind: String, because: VodRow?, recent: List<VodRow>): Map<String, List<VodRow>> = withContext(Dispatchers.IO) {
+        // One at a time per kind: the background warm-up and the page opening can ask together.
+        shelfLocks.getOrPut(kind) { kotlinx.coroutines.sync.Mutex() }.withLock {
+            val newest = db.channels().newestId()
+            shelvesFound[kind]?.takeIf { System.currentTimeMillis() - it.first < JUST_WORKED_OUT_MS && shelvesFoundAt[kind] == newest }
+                ?.let { return@withContext it.second }
+            workOutShelves(kind, because, recent)
+        }
+    }
+
+    private val shelfLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    private suspend fun workOutShelves(kind: String, because: VodRow?, recent: List<VodRow>): Map<String, List<VodRow>> {
         val started = android.os.SystemClock.uptimeMillis()
         val series = kind == ChannelEntity.KIND_SERIES
         // Documentaries: films and series together, each address saying which it asks for.
@@ -612,7 +624,7 @@ class MetadataRepository(
         lastShelfSteps = "${filled.values.count { it.isNotEmpty() }} rows, ${filled.values.sumOf { it.size }} titles in " +
             "${android.os.SystemClock.uptimeMillis() - started} ms" + if (failures.get() > 0) " (${failures.get()} TMDB pages failed)" else ""
         app.tvplayer.ui.components.Timing.note("Library rows ($kind)", lastShelfSteps!!)
-        filled
+        return filled
     }
 
     /** One build of the library index at a time: Home's rows, Trending and "Films like" all ask for it at once. */
@@ -660,6 +672,8 @@ class MetadataRepository(
 
     private companion object {
         const val WEEK_MILLIS = 7 * 86_400_000L
+        /** Rows worked out this recently are handed straight to a second asker. */
+        const val JUST_WORKED_OUT_MS = 60_000L
 
         /** A title TMDB didn't know is tried again after a week. */
         const val RETRY_MISS_MILLIS = 7 * 86_400_000L

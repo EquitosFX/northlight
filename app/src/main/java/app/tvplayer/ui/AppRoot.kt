@@ -172,6 +172,17 @@ fun AppRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Documentaries' rows are worked out in the background once the box is quiet (and looked at again now
+    // and then, say after a playlist reload), so the section is full the moment it's opened.
+    LaunchedEffect(Unit) {
+        delay(6_000)
+        while (true) {
+            app.tvplayer.ui.components.Quiet.await()
+            app.tvplayer.ui.vod.warmDocumentaries(container.channels, container.metadata)
+            delay(15 * 60_000L)
+        }
+    }
+
     // Sync with the viewer's other boxes (Settings › Backup) while Skyfall is on screen.
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { container.sync.run() }
