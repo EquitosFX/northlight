@@ -136,7 +136,7 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
 
 private val shortcuts = listOf("Live TV", "TV guide", "Films", "Series", "Search")
-private const val HOLIDAY_SHORTCUT = "❄ Holiday collection"
+private const val HOLIDAY_SHORTCUT = "❄ Christmas"
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */

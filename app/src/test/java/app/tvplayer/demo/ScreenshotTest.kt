@@ -2119,12 +2119,13 @@ class ScreenshotTest {
         if (Christmas.inSeason(LocalDate.now())) {
             // The Holiday Collection, from the shortcuts.
             press("down")
-            moveTo("Holiday collection", "right", max = 8, step = "Along the shortcuts to the Holiday collection")
+            moveTo("Christmas", "right", max = 8, step = "Along the shortcuts to the Holiday collection")
             press("ok")
             settle(6)
             expectShown("Christmas", "The Holiday collection opens with Christmas rows")
             shot("25e-holiday-collection")
-            press("right")
+            moveTo("Paper Moons", "down", max = 4, step = "Down to the Holiday collection's Top 10")
+            settle()
             shot("25f-holiday-collection-tile")
             press("back")
             expectShown("Live TV", "Back from the Holiday collection returns Home")
