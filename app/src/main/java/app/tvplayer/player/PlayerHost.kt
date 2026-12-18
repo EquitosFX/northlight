@@ -209,6 +209,7 @@ fun PlayerHost(
         backup?.takeIf { mode == PlayerMode.FULL }?.let { stream ->
             BackupPlayerLayer(
                 firstProblem = controller.problem?.headline,
+                subtitleLook = subtitleLook,
                 stream = stream,
                 onZap = if (stream.live) { delta: Int ->
                     backup = null

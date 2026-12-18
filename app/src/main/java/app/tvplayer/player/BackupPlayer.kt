@@ -57,6 +57,33 @@ data class BackupStream(
 )
 
 /**
+ * VLC draws subtitles itself (Skyfall's own subtitles can't be shown over it). Its defaults are a narrow
+ * typeface on a heavy outline; these follow the chosen look instead: the standard typeface, its colour
+ * and size, and a soft shadow (Netflix style), a box or an outline.
+ */
+internal fun vlcSubtitleOptions(look: app.tvplayer.data.SubtitleLook): List<String> {
+    val colour = when (look.colour) {
+        "yellow" -> 0xFFE650
+        "grey" -> 0xD9D9D9
+        else -> 0xFFFFFF
+    }
+    // VLC's relative size: a smaller number is bigger text (16 is its normal).
+    val relative = (16f * 100f / look.size.coerceIn(50, 200)).toInt().coerceIn(8, 30)
+    val options = mutableListOf(
+        "--freetype-font=sans-serif",
+        "--freetype-color=$colour",
+        "--freetype-rel-fontsize=$relative",
+    )
+    when (look.style) {
+        "box" -> options += listOf("--freetype-background-opacity=${(look.boxOpacity * 255 / 100).coerceIn(0, 255)}", "--freetype-outline-thickness=0")
+        "netflix", "shadow" -> options += listOf("--freetype-outline-thickness=2", "--freetype-outline-opacity=140", "--freetype-shadow-opacity=200", "--freetype-shadow-distance=0.05")
+        "outline" -> options += listOf("--freetype-outline-thickness=4")
+        else -> options += listOf("--freetype-outline-thickness=0", "--freetype-shadow-opacity=0")
+    }
+    return options
+}
+
+/**
  * The backup player: VLC's engine, used when the normal player can't play a stream. It copes with
  * streams that are slightly out of spec, unusual codecs and odd server behaviour. OK pauses, Left and
  * Right skip 10 seconds (films), Up and Down change channel (live), Back closes it.
@@ -70,6 +97,8 @@ fun BackupPlayerLayer(
     onClose: () -> Unit,
     /** Back to the normal player from this point (films and episodes). */
     onNormalPlayer: ((Long) -> Unit)? = null,
+    /** The subtitle look chosen in Settings, followed as far as VLC's own subtitles allow. */
+    subtitleLook: app.tvplayer.data.SubtitleLook = app.tvplayer.data.SubtitleLook(),
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
@@ -85,7 +114,9 @@ fun BackupPlayerLayer(
     // VLC's engine and player live as long as this layer.
     val engine = remember(stream) {
         runCatching {
-            val vlc = LibVLC(context, arrayListOf("--network-caching=2000", "--http-reconnect", "--no-stats"))
+            val basic = arrayListOf("--network-caching=2000", "--http-reconnect", "--no-stats")
+            // If this box's VLC won't take the subtitle options, it still opens without them.
+            val vlc = runCatching { LibVLC(context, ArrayList(basic + vlcSubtitleOptions(subtitleLook))) }.getOrElse { LibVLC(context, basic) }
             vlc to MediaPlayer(vlc)
         }.onFailure { problem = "The backup player isn't available on this device." }.getOrNull()
     }
