@@ -149,7 +149,7 @@ class ScreenshotTest {
         "down" to Key.DirectionDown, "ok" to Key.DirectionCenter,
     )
 
-    private fun press(vararg names: String) {
+    private fun press(vararg names: String, rounds: Int = 10) {
         for (name in names) {
             if (name == "back") {
                 // Back goes through Android's back handling, as the remote's Back button does.
@@ -160,7 +160,7 @@ class ScreenshotTest {
                 runCatching { target.performKeyInput { pressKey(key) } }
                     .onFailure { problems += "Key $name wasn't delivered: $it" }
             }
-            settle()
+            settle(rounds)
             println("  after $name: focus on \"${focusedText()}\"")
         }
     }
@@ -218,7 +218,7 @@ class ScreenshotTest {
     }
 
     /** Holds OK down for most of a second, as the remote does when OK is held. */
-    private fun holdOk() {
+    private fun holdOk(rounds: Int = 10) {
         // What a remote sends: the press, repeats of it every so often while held, then the release.
         runCatching {
             rule.runOnUiThread {
@@ -230,7 +230,7 @@ class ScreenshotTest {
                 sendKey(android.view.KeyEvent(t, t + 700, android.view.KeyEvent.ACTION_UP, code, 0))
             }
         }.onFailure { problems += "Holding OK wasn't delivered: $it" }
-        settle()
+        settle(rounds)
         println("  after holding ok: focus on \"${focusedText()}\"")
     }
 
@@ -595,13 +595,19 @@ class ScreenshotTest {
         press("right")
         expectShown("again: back to Atlas News", "The banner says Right again goes back to the last channel")
         shot("09a2-banner-back-hint")
-        press("right")
+        // (Briefly: the note only stays up a few seconds.)
+        press("right", rounds = 2)
         expectShown("Back to Atlas News", "Right twice jumps back to the last channel")
+        expectShown("again: back to Atlas Sport 1", "After jumping back, Right twice would return to the other channel")
         // Holding OK makes the channel a favourite (and holding it again takes it off).
-        holdOk()
-        expectShown("favourites", "Holding OK while watching adds or removes a favourite")
+        val favouritesBefore = savedFavourites()
+        // (Briefly: the note only stays up a few seconds.)
+        holdOk(rounds = 2)
+        expectShown("favourites", "Holding OK while watching says the favourite was added or removed")
+        if (savedFavourites() == favouritesBefore) problems += "Holding OK while watching should add or remove the channel from Favourites"
         shot("09a3-hold-ok-favourite")
         holdOk()
+        if (savedFavourites() != favouritesBefore) problems += "Holding OK again while watching should undo it"
         settle(8)
         press("ok")
         expectShown("Subtitles", "OK shows the player controls")

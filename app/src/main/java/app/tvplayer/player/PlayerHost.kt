@@ -267,7 +267,8 @@ private fun FullScreenLayer(
         noticeToken++
     }
     // Right shows the banner; Right again while it's up jumps back to the last channel.
-    val lastRight = remember { longArrayOf(0L) }
+    // (Starts long ago, so the first Right only ever shows the banner.)
+    val lastRight = remember { longArrayOf(Long.MIN_VALUE / 2) }
     // Holding OK (rather than pressing it) makes the channel a favourite, or not.
     val okHeld = remember { booleanArrayOf(false) }
     val okDown = remember { booleanArrayOf(false) }
@@ -358,7 +359,7 @@ private fun FullScreenLayer(
                         val before = controller.previousChannel
                         if (now - lastRight[0] < AGAIN_MILLIS && before != null && controller.backToPrevious()) {
                             say("Back to ${before.name}")
-                            lastRight[0] = 0L
+                            lastRight[0] = Long.MIN_VALUE / 2
                         } else {
                             lastRight[0] = now
                             controller.showBanner()
