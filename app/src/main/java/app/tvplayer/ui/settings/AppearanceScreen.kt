@@ -125,6 +125,7 @@ private fun GuideLookOptions(settings: app.tvplayer.data.SettingsRepository) {
     val size by settings.guideTextSize.collectAsStateWithLifecycle(initialValue = 1)
     val logos by settings.guideLogos.collectAsStateWithLifecycle(initialValue = true)
     val details by settings.guideDetails.collectAsStateWithLifecycle(initialValue = true)
+    val atoZ by settings.categoriesAtoZ.collectAsStateWithLifecycle(initialValue = false)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 24.dp)) {
         Label(text = "How the guide looks", style = AppType.titleLarge)
         Label(text = "Text size (smaller fits more channels)", style = AppType.body, color = colors.textDim)
@@ -142,6 +143,11 @@ private fun GuideLookOptions(settings: app.tvplayer.data.SettingsRepository) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceChip("Show", details) { scope.launch { settings.setGuideDetails(true) } }
             ChoiceChip("Hide", !details) { scope.launch { settings.setGuideDetails(false) } }
+        }
+        Label(text = "Category order", style = AppType.body, color = colors.textDim)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceChip("As the playlist has them", !atoZ) { scope.launch { settings.setCategoriesAtoZ(false) } }
+            ChoiceChip("A to Z", atoZ) { scope.launch { settings.setCategoriesAtoZ(true) } }
         }
     }
 }

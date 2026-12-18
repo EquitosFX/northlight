@@ -31,6 +31,7 @@ class SettingsRepository(private val context: Context) {
     private val guideTextKey = intPreferencesKey("guide_text_size")
     private val guideLogosKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_logos")
     private val guideDetailsKey = androidx.datastore.preferences.core.booleanPreferencesKey("guide_details")
+    private val categoriesAzKey = androidx.datastore.preferences.core.booleanPreferencesKey("categories_a_to_z")
     private val matchFrameRateKey = androidx.datastore.preferences.core.booleanPreferencesKey("match_frame_rate")
     private val decodeSurroundKey = androidx.datastore.preferences.core.booleanPreferencesKey("decode_surround")
     private val askStillWatchingKey = androidx.datastore.preferences.core.booleanPreferencesKey("ask_still_watching")
@@ -183,6 +184,13 @@ class SettingsRepository(private val context: Context) {
 
     /** Whether the TV guide shows the highlighted programme's details at the top (off fits more channels). */
     val guideDetails: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[guideDetailsKey] ?: true }
+
+    /** The TV guide's categories A to Z (rather than in the playlist's order). */
+    val categoriesAtoZ: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[categoriesAzKey] ?: false }
+
+    suspend fun setCategoriesAtoZ(on: Boolean) {
+        context.settingsStore.edit { prefs -> prefs[categoriesAzKey] = on }
+    }
 
     suspend fun setGuideDetails(on: Boolean) {
         context.settingsStore.edit { prefs -> prefs[guideDetailsKey] = on }

@@ -200,6 +200,7 @@ fun GuideScreen(
     // Sizes from Settings › TV guide.
     val textSize by (settings?.guideTextSize ?: kotlinx.coroutines.flow.flowOf(1)).collectAsStateWithLifecycle(initialValue = 1)
     val showLogos by (settings?.guideLogos ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
+    val categoriesAtoZ by (settings?.categoriesAtoZ ?: kotlinx.coroutines.flow.flowOf(false)).collectAsStateWithLifecycle(initialValue = false)
     val showDetails by (settings?.guideDetails ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
     val look = remember(textSize, showLogos, showDetails) { GuideLook.of(textSize, showLogos, showDetails) }
     // Programmes already read (this visit, an earlier one, or in the background), so a row that comes
@@ -684,7 +685,7 @@ fun GuideScreen(
     }
     if (keepCategories) {
         Categories(
-            groups = current.groups,
+            groups = if (categoriesAtoZ) remember(current.groups) { current.groups.sortedBy { it.lowercase() } } else current.groups,
             selected = group,
             // Moving quickly through the categories doesn't build every one's listings on the way:
             // the channels change once the highlight has paused on a category.
