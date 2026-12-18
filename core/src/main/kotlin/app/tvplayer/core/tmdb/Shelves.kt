@@ -65,6 +65,45 @@ object Shelves {
         )
     }
 
+    /** The Holiday Collection's kind (Christmas films and series together, in season). */
+    const val CHRISTMAS = "christmas"
+
+    private const val CHRISTMAS_KEYWORD = 207317
+
+    /** A page of TMDB's Christmas films or series, with [extra] narrowing it (a genre, a time). */
+    private fun xmas(t: String, page: Int, sort: String = "popularity.desc", votes: Int = 20, extra: String = "") =
+        "$BASE/discover/$t?language=en-GB&with_keywords=$CHRISTMAS_KEYWORD&include_adult=false&sort_by=$sort&vote_count.gte=$votes&page=$page$extra"
+
+    /** Kinds whose rows mix films and series (each address says which it asks for). */
+    fun mixed(kind: String): Boolean = kind == DOCUMENTARIES || kind == CHRISTMAS
+
+    /**
+     * The Holiday Collection's rows: TMDB's Christmas films and series matched to the playlists, as the
+     * streaming apps gather theirs each December, plus the playlists' own Christmas titles. [today] is
+     * "2026-12-18", for the newest ones.
+     */
+    fun christmas(today: String): List<Shelf> {
+        val year = today.take(4).toIntOrNull() ?: 2026
+        fun dateKey(t: String) = if (t == "movie") "primary_release_date" else "first_air_date"
+        return listOf(
+            Shelf("top", "Top 10 Christmas films and series", Look.TOP10, urls = both(3) { t, n -> xmas(t, n) }),
+            Shelf("recent", "Christmas in your playlists", Look.POSTER, Source.RECENT),
+            Shelf("family", "Family Christmas", Look.WIDE, urls = both(2) { t, n -> xmas(t, n, extra = "&with_genres=10751") }, notIn = listOf("top")),
+            Shelf(
+                "new", "New this Christmas", Look.POSTER,
+                urls = both(2) { t, n -> xmas(t, n, votes = 5, extra = "&${dateKey(t)}.gte=${year - 1}-01-01") },
+            ),
+            Shelf("comedy", "Festive comedies", Look.POSTER, urls = (1..3).map { xmas("movie", it, extra = "&with_genres=35") }, notIn = listOf("top")),
+            Shelf("animated", "Animated Christmas", Look.POSTER, urls = both(2) { t, n -> xmas(t, n, extra = "&with_genres=16") }),
+            Shelf("romance", "Christmas romance", Look.POSTER, urls = (1..2).map { xmas("movie", it, extra = "&with_genres=10749") }),
+            Shelf("tv", "Christmas TV", Look.WIDE, urls = (1..3).map { xmas("tv", it) }, notIn = listOf("top")),
+            Shelf(
+                "classics", "Christmas classics", Look.POSTER,
+                urls = (1..3).map { xmas("movie", it, sort = "vote_count.desc", votes = 300, extra = "&primary_release_date.lte=2005-12-31") },
+            ),
+        )
+    }
+
     /** The Documentaries section's kind (films and series together). */
     const val DOCUMENTARIES = "documentaries"
 

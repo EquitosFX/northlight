@@ -20,6 +20,9 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** One fairy light in the distance. */
+private class Light(val x: Float, val y: Float, val radius: Float, val drift: Float, val pulse: Float, val phase: Float, val colour: Color)
+
 /** One flake or sparkle. Positions are worked out from the time, so nothing is stored per frame. */
 private class Flake(
     val x: Float,
@@ -87,12 +90,43 @@ fun Snowfall(
             }
         },
     )
+    // Fairy-light bokeh: big soft lights far behind, drifting up very slowly and breathing, as through a
+    // misted window. And a far layer of tiny flakes, slower and fainter, so the snow has depth.
+    val lights = remember {
+        val random = Random(12)
+        val colours = listOf(FestiveGold, FestiveRed, FestiveGreen, FestiveGold, FestiveBlue)
+        List(11) {
+            Light(
+                x = random.nextFloat(),
+                y = random.nextFloat(),
+                radius = 28f + random.nextFloat() * 46f,
+                drift = 0.002f + random.nextFloat() * 0.004f,
+                pulse = 0.25f + random.nextFloat() * 0.5f,
+                phase = random.nextFloat() * 2f * PI.toFloat(),
+                colour = colours[it % colours.size],
+            )
+        }
+    }
+    val far = remember {
+        val random = Random(41)
+        List(if (animate) 46 else 30) { Offset(random.nextFloat(), random.nextFloat()) to (0.004f + random.nextFloat() * 0.008f) }
+    }
     // The snow in a layer of its own, so redrawing it each frame redraws only the snow, not the screen.
     Canvas(modifier.graphicsLayer()) {
         val w = size.width
         val h = size.height
         val t = seconds?.value ?: 0f
         val scale = density
+        for (l in lights) {
+            val y = (((l.y - l.drift * t) % 1f) + 1f) % 1f * h
+            val x = (l.x + sin(t * 0.05f + l.phase) * 0.02f) * w
+            val breathe = 0.5f + 0.5f * sin(t * l.pulse + l.phase)
+            softDot(Offset(x, y), l.radius * scale, l.colour, 0.07f + 0.09f * breathe)
+        }
+        for ((at, speed) in far) {
+            val y = ((at.y + speed * t) % 1f) * h
+            drawCircle(Color.White.copy(alpha = 0.22f), radius = 0.7f * scale, center = Offset(at.x * w, y))
+        }
         for (f in flakes) {
             val y = ((f.y + f.speed * t) % 1f) * (h + 20f) - 10f
             val x = (f.x + sin(t * f.swayRate + f.phase) * f.sway) * w

@@ -168,6 +168,11 @@ object AppTheme {
 }
 
 @Composable
-fun AppTheme(themeId: ThemeId, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalAppColors provides paletteFor(themeId), content = content)
+fun AppTheme(themeId: ThemeId, animate: Boolean = true, content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalAppColors provides paletteFor(themeId),
+        // The Christmas theme's glowing tiles, fairy lights and snow (still on less powerful boxes).
+        LocalFestive provides Festive(on = themeId == ThemeId.CHRISTMAS, animate = animate),
+        content = content,
+    )
 }

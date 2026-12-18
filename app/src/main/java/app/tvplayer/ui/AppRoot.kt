@@ -136,6 +136,8 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
 
 private val shortcuts = listOf("Live TV", "TV guide", "Films", "Series", "Search")
+private const val HOLIDAY_SHORTCUT = "❄ Holiday collection"
+private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
 @Composable
@@ -179,8 +181,25 @@ fun AppRoot(
         while (true) {
             app.tvplayer.ui.components.Quiet.await()
             app.tvplayer.ui.vod.warmDocumentaries(container.channels, container.metadata)
+            // The Holiday Collection too, while it's in season.
+            if (Christmas.inSeason(java.time.LocalDate.now())) {
+                app.tvplayer.ui.vod.warmDocumentaries(container.channels, container.metadata, app.tvplayer.core.tmdb.Shelves.CHRISTMAS)
+            }
             delay(15 * 60_000L)
         }
+    }
+
+    // The Christmas splash: only when Skyfall has just opened in the Christmas theme, once.
+    var christmasSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(themeId) {
+        if (christmasSplash != null) return@LaunchedEffect
+        val justOpened = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Timing.activityCreatedAt < SPLASH_WINDOW_MILLIS
+        if (themeId.snows && justOpened) {
+            christmasSplash = true
+            return@LaunchedEffect
+        }
+        delay(SPLASH_WINDOW_MILLIS)
+        if (christmasSplash == null) christmasSplash = false
     }
 
     // Sync with the viewer's other boxes (Settings › Backup) while Skyfall is on screen.
@@ -299,6 +318,7 @@ fun AppRoot(
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
     val documentariesState = remember { VodBrowseState() }
+    val holidayState = remember { VodBrowseState() }
     // Catch-up carries on: the channel being watched from catch-up, and what follows each programme.
     var catchupChannel by remember { mutableStateOf<app.tvplayer.core.live.LineupChannel?>(null) }
     LaunchedEffect(controller) {
@@ -1187,7 +1207,8 @@ fun AppRoot(
                     Dest.HOME -> HomeScreen(
                         hero = hero,
                         rails = homeRails,
-                        shortcuts = shortcuts,
+                        // In season, the Holiday Collection joins the shortcuts.
+                        shortcuts = if (Christmas.inSeason(java.time.LocalDate.now())) shortcuts + HOLIDAY_SHORTCUT else shortcuts,
                         onTile = { tile -> openTile(tile) },
                         onShortcut = { label ->
                             when (label) {
@@ -1196,6 +1217,7 @@ fun AppRoot(
                                 "Films" -> goTo(Dest.FILMS)
                                 "Series" -> goTo(Dest.SERIES)
                                 "Search" -> goTo(Dest.SEARCH)
+                                HOLIDAY_SHORTCUT -> goTo(Dest.CHRISTMAS)
                             }
                         },
                     )
@@ -1294,6 +1316,32 @@ fun AppRoot(
                             myListFrom = Dest.DOCUMENTARIES
                         },
                     )
+                    // The Holiday Collection: Christmas films and series together, in the library's rows.
+                    Dest.CHRISTMAS -> {
+                        BackHandler(enabled = !onMenuSide) { goTo(Dest.HOME) }
+                        app.tvplayer.ui.vod.LibraryView(
+                            kind = app.tvplayer.core.tmdb.Shelves.CHRISTMAS,
+                            groups = emptyList(),
+                            state = holidayState,
+                            channels = container.channels,
+                            metadata = container.metadata,
+                            resume = emptyList(),
+                            onResume = {},
+                            onOpen = { row ->
+                                openTitle(row)
+                                filmsState.returnTo = Dest.CHRISTMAS
+                                seriesState.returnTo = Dest.CHRISTMAS
+                            },
+                            onSeeAll = { _, _ -> },
+                            moving = !container.lowPower,
+                            watched = container.watched,
+                            myList = container.myList,
+                            onMyList = {
+                                goTo(Dest.MY_LIST)
+                                myListFrom = Dest.CHRISTMAS
+                            },
+                        )
+                    }
                     Dest.MY_LIST -> TopInset {
                         BackHandler(enabled = myListFrom != null && !onMenuSide) {
                             val back = myListFrom ?: return@BackHandler
@@ -1436,7 +1484,8 @@ fun AppRoot(
                 }
             }
             Sidebar(
-                selected = dest,
+                // The Holiday Collection opens from Home, so Home stays marked in the menu.
+                selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
                 onSelect = { chosen ->
                     if (dest != chosen) {
                         person = null
@@ -1563,8 +1612,13 @@ fun AppRoot(
                 closed()
             }
         }
+        // Opening in the Christmas theme: the snowy logo for a moment, over everything (it takes no keys).
+        if (christmasSplash == true && mode != PlayerMode.FULL) ChristmasSplashLayer { christmasSplash = false }
     }
 }
+
+@Composable
+private fun ChristmasSplashLayer(onDone: () -> Unit) = app.tvplayer.ui.theme.ChristmasSplash(onDone)
 
 /** Space above screens without full-bleed artwork. Home, Films and Series run their artwork to the top edge. */
 @Composable

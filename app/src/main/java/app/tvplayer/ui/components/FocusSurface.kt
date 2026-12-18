@@ -15,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import app.tvplayer.ui.theme.festiveGlow
+import app.tvplayer.ui.theme.snowCap
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
@@ -50,6 +52,16 @@ fun FocusSurface(
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (focused && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f, label = "focusScale")
 
+    // The Christmas theme: a highlighted tile glows warm gold and red and gathers a little snow on top.
+    val festive = app.tvplayer.ui.theme.LocalFestive.current
+    val glowClock = if (festive.on && focused) app.tvplayer.ui.theme.rememberFestiveClock(festive.animate, "tile-glow") else null
+    val snow = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (festive.on && focused) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(if (festive.animate) 260 else 0),
+        label = "snowCap",
+    )
+    val corner = (shape as? RoundedCornerShape)?.let { 9f } ?: 9f
+
     val fill = if (focused) focusedContainer ?: colors.glassStrong else container ?: colors.glass
     val ringWidth = if (focused) 2.dp else 1.dp
     val ringColor = when {
@@ -64,6 +76,7 @@ fun FocusSurface(
                 scaleX = scale
                 scaleY = scale
             }
+            .then(if (festive.on) Modifier.festiveGlow(focused, glowClock, corner * androidx.compose.ui.platform.LocalDensity.current.density) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused) KeyTrace.focusMoved()
                 focused = state.isFocused
@@ -90,6 +103,7 @@ fun FocusSurface(
             .clip(shape)
             .background(fill)
             .border(width = ringWidth, color = ringColor, shape = shape)
+            .then(if (festive.on) Modifier.snowCap(snow) else Modifier)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

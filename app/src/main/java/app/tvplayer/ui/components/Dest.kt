@@ -13,4 +13,6 @@ enum class Dest(val label: String) {
     MY_LIST("My list"),
     SETTINGS("Settings"),
     SPORT("Sport"),
+    /** The Holiday Collection (in season, from Home; not in the menu). */
+    CHRISTMAS("Holiday collection"),
 }

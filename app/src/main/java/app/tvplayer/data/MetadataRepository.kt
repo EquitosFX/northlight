@@ -547,6 +547,16 @@ class MetadataRepository(
         found.values.toList().also { christmasFound = stamp to it }
     }
 
+    /** The playlists' own titles whose names say Christmas ("Elf", "A Christmas Carol"), for the Holiday Collection. */
+    suspend fun christmasInPlaylists(count: Int = 30): List<VodRow> = withContext(Dispatchers.IO) {
+        db.channels().allVod().asSequence()
+            .filter { Christmas.looksFestive(ChannelsRepository.asShow(it).name) }
+            .map { ChannelsRepository.asShow(it) }
+            .distinctBy { it.kind + "|" + app.tvplayer.core.vod.VodVersions.key(it.name) }
+            .take(count)
+            .toList()
+    }
+
     private val shelvesFound = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Map<String, List<VodRow>>>>()
     /** The playlists' newest title number when each kind's rows were found, so a playlist reload is noticed. */
     private val shelvesFoundAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -606,9 +616,12 @@ class MetadataRepository(
         val started = android.os.SystemClock.uptimeMillis()
         val series = kind == ChannelEntity.KIND_SERIES
         // Documentaries: films and series together, each address saying which it asks for.
-        val documentaries = kind == app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES
+        // Documentaries and the Holiday Collection mix films and series (each address says which it asks for).
+        val documentaries = app.tvplayer.core.tmdb.Shelves.mixed(kind)
         val type = if (series) "tv" else "movie"
-        val shelves = if (documentaries) {
+        val shelves = if (kind == app.tvplayer.core.tmdb.Shelves.CHRISTMAS) {
+            app.tvplayer.core.tmdb.Shelves.christmas(java.time.LocalDate.now().toString())
+        } else if (documentaries) {
             app.tvplayer.core.tmdb.Shelves.documentaries(java.time.LocalDate.now().toString())
         } else {
             app.tvplayer.core.tmdb.Shelves.of(series)

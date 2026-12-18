@@ -158,9 +158,16 @@ internal fun LibraryView(
     val series = kind == ChannelEntity.KIND_SERIES
 
     // Documentaries: films and series together, from TMDB and the playlists' documentary categories.
-    val documentaries = kind == app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES
-    val shelfList = remember(series, documentaries) {
-        if (documentaries) app.tvplayer.core.tmdb.Shelves.documentaries(java.time.LocalDate.now().toString()) else app.tvplayer.core.tmdb.Shelves.of(series)
+    // The Holiday Collection is gathered the same way (films and series together), from TMDB's Christmas titles.
+    val holiday = kind == app.tvplayer.core.tmdb.Shelves.CHRISTMAS
+    val documentaries = app.tvplayer.core.tmdb.Shelves.mixed(kind)
+    val shelfList = remember(series, kind) {
+        val today = java.time.LocalDate.now().toString()
+        when {
+            holiday -> app.tvplayer.core.tmdb.Shelves.christmas(today)
+            documentaries -> app.tvplayer.core.tmdb.Shelves.documentaries(today)
+            else -> app.tvplayer.core.tmdb.Shelves.of(series)
+        }
     }
     // "Because you watched": the film (or series) watched most lately.
     val becauseOf = remember(kind) {
@@ -181,7 +188,9 @@ internal fun LibraryView(
             if (saved != null && saved.first != 0L && saved.second.values.any { it.isNotEmpty() }) app.tvplayer.ui.components.Quiet.await()
             // Only its name and kind are needed to find what TMDB suggests for it.
             val because = becauseOf?.let { VodRow(0, 0, kind, it.name, "", null, "", null, null, null) }
-            val recent = if (documentaries) {
+            val recent = if (holiday) {
+                runCatching { metadata.christmasInPlaylists() }.getOrDefault(emptyList())
+            } else if (documentaries) {
                 runCatching { documentaryCategories(channels) }.getOrDefault(emptyList())
             } else if (groups.any { it.groupName == ChannelsRepository.RECENTLY_ADDED }) {
                 runCatching { channels.inGroup(kind, ChannelsRepository.RECENTLY_ADDED).take(20) }.getOrDefault(emptyList())
@@ -308,6 +317,12 @@ internal fun LibraryView(
             Crossfade(targetState = backdrop, animationSpec = tween(450), label = "backdrop") { picture ->
                 if (picture != null) DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
             }
+            // The Christmas theme: soft snow falling close in front of the featured picture.
+            if (app.tvplayer.ui.theme.LocalFestive.current.on) app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize())
+        }
+        // …and fairy lights strung across the top of the page.
+        if (app.tvplayer.ui.theme.LocalFestive.current.on) {
+            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
         }
 
         // The featured title's logo (or name), details and description.
@@ -320,7 +335,7 @@ internal fun LibraryView(
         ) {
             val pick = shown ?: return@Column
             Label(
-                text = (pick.from ?: if (documentaries) "Documentary" else if (series) "Series" else "Film").uppercase(),
+                text = (pick.from ?: if (holiday) "Holiday collection" else if (documentaries) "Documentary" else if (series) "Series" else "Film").uppercase(),
                 style = AppType.overline,
                 color = colors.accent,
             )
@@ -392,7 +407,8 @@ internal fun LibraryView(
         if (rowKeys.isEmpty() && shelves != null && hasKey != null) {
             Label(
                 text = if (refreshing && hasKey == true) {
-                    if (documentaries) "Finding documentaries in your playlists…" else "Finding titles in your playlists…"
+                    if (holiday) "Finding Christmas films and series in your playlists…"
+                    else if (documentaries) "Finding documentaries in your playlists…" else "Finding titles in your playlists…"
                 } else if (hasKey == false) {
                     "Nothing here yet. These rows come from TMDB: add a TMDB key in Settings › Online services."
                 } else {
@@ -595,12 +611,20 @@ private val DocumentaryWords = Regex("documentar|docu|doku|docs\\b|documentaire|
  * Works out the Documentaries rows in the background (shortly after Skyfall opens) when the saved ones
  * are missing or out of date, so the section is filled the moment it's opened.
  */
-internal suspend fun warmDocumentaries(channels: ChannelsRepository, metadata: MetadataRepository) {
+internal suspend fun warmDocumentaries(
+    channels: ChannelsRepository,
+    metadata: MetadataRepository,
+    kind: String = app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES,
+) {
     if (!metadata.hasKey()) return
-    val saved = metadata.savedShelves(app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES)
+    val saved = metadata.savedShelves(kind)
     if (saved != null && saved.first != 0L && System.currentTimeMillis() - saved.first <= SHELVES_FRESH_MS) return
-    val recent = runCatching { documentaryCategories(channels) }.getOrDefault(emptyList())
-    runCatching { metadata.shelves(app.tvplayer.core.tmdb.Shelves.DOCUMENTARIES, null, recent) }
+    val recent = if (kind == app.tvplayer.core.tmdb.Shelves.CHRISTMAS) {
+        runCatching { metadata.christmasInPlaylists() }.getOrDefault(emptyList())
+    } else {
+        runCatching { documentaryCategories(channels) }.getOrDefault(emptyList())
+    }
+    runCatching { metadata.shelves(kind, null, recent) }
 }
 
 private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {

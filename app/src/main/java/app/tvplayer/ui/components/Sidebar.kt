@@ -105,7 +105,9 @@ fun Sidebar(
                 modifier = Modifier
                     .size(SidebarPictureWidth, SidebarPictureHeight)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color.Black.copy(alpha = 0.25f)),
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    // The Christmas theme: snow settled along its top.
+                    .then(if (app.tvplayer.ui.theme.LocalFestive.current.on) Modifier.then(app.tvplayer.ui.theme.SettledSnowModifier) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!showingPicture) {

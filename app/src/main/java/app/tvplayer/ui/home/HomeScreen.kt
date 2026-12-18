@@ -250,6 +250,25 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
             }
         }
 
+        // The Christmas theme: soft snow falling close in front of the picture, fairy lights along the top.
+        val festive = app.tvplayer.ui.theme.LocalFestive.current
+        if (festive.on) {
+            app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize())
+            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(36.dp))
+            app.tvplayer.ui.theme.christmasCountdown(java.time.LocalDate.now())?.let { countdown ->
+                Label(
+                    text = "❄  $countdown",
+                    style = AppType.label,
+                    color = colors.onAccent,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 40.dp, end = 32.dp)
+                        .background(colors.accent, androidx.compose.foundation.shape.RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         // Always at least this much room above the first line, so it's clear of the top of the TV
         // (many TVs crop the edges a little); short text sits in the middle as before.
         Box(

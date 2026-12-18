@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
             val themeId by settings.theme.collectAsStateWithLifecycle(initialValue = ThemeId.SKYFALL)
             val scope = rememberCoroutineScope()
 
-            AppTheme(themeId = themeId) {
+            AppTheme(themeId = themeId, animate = !container.lowPower) {
                 AppRoot(
                     themeId = themeId,
                     onThemeChange = { chosen -> scope.launch { settings.setTheme(chosen) } },

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
 import app.tvplayer.CrashLog
 import java.time.LocalDate
+import app.tvplayer.ui.theme.christmasCountdown
 import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
@@ -2113,7 +2114,21 @@ class ScreenshotTest {
         shot("25c-theme-christmas")
         press("right")
         expectFocus("Resume", "The Christmas theme works like any other")
+        christmasCountdown(LocalDate.now())?.let { expectShown(it, "Home counts down to Christmas in the Christmas theme") }
         shot("25d-theme-christmas-browsing")
+        if (Christmas.inSeason(LocalDate.now())) {
+            // The Holiday Collection, from the shortcuts.
+            press("down")
+            moveTo("Holiday collection", "right", max = 8, step = "Along the shortcuts to the Holiday collection")
+            press("ok")
+            settle(6)
+            expectShown("Christmas", "The Holiday collection opens with Christmas rows")
+            shot("25e-holiday-collection")
+            press("right")
+            shot("25f-holiday-collection-tile")
+            press("back")
+            expectShown("Live TV", "Back from the Holiday collection returns Home")
+        }
     }
 }
 
