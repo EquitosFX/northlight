@@ -1964,11 +1964,12 @@ class ScreenshotTest {
         expectShown("The Archivist", "Only series: the series are shown")
         expectHidden("The Quiet Orchard", "Only series: films are left out")
         shot("18c-search-only-series")
-        moveTo("Everything", "left", max = 5, step = "Back to Everything")
-        press("ok")
-        expectShown("The Quiet Orchard", "Everything again: films are back")
+        moveTo("Everything", "left", max = 5, step = "Back along the filter")
+        // Still on only series, a new search with no series in it shows everything rather than an empty page.
         press("left", "left")
         press("ok")
+        type("quiet orchard")
+        expectShown("The Quiet Orchard", "A new search with no series in it shows everything, not an empty page")
         type("the")
         // Finishing typing remembers the search.
         press("back")

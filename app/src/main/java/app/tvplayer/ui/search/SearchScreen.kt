@@ -151,6 +151,15 @@ fun SearchScreen(
         SearchOnly.PEOPLE to people.size,
     )
     val choices = SearchOnly.entries.filter { it == SearchOnly.ALL || it == only || (counts[it] ?: 0) > 0 }
+    // A filter chosen for one search (only series, say) that finds none of those in a new search shows
+    // everything again, rather than an empty page under "12 titles". (Waits a moment: the results go
+    // blank while a search is under way, and people come from TMDB a little after the titles.)
+    val latestCounts by androidx.compose.runtime.rememberUpdatedState(counts)
+    LaunchedEffect(text, results, people) {
+        if (results == null || text.length < 2 || only == SearchOnly.ALL) return@LaunchedEffect
+        delay(if (only == SearchOnly.PEOPLE) 1500 else 250)
+        if ((latestCounts[only] ?: 0) == 0 && (latestCounts[SearchOnly.ALL] ?: 0) > 0) only = SearchOnly.ALL
+    }
 
     Column(
         modifier = Modifier
