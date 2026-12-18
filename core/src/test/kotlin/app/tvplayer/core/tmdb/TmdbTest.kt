@@ -92,6 +92,18 @@ class TmdbTest {
     }
 
     @Test
+    fun ofSeveralWithTheSameNameTheWellKnownOneWins() {
+        val results = listOf(
+            TmdbResult(10, "From", 2014, 1.2, votes = 3),
+            TmdbResult(20, "From", 2022, 80.0, votes = 1500),
+            TmdbResult(30, "From Scratch", 2022, 40.0, votes = 400),
+        )
+        assertEquals(20L, TmdbParser.pickBest(results, "From", null)?.id)
+        // The year in the playlist still decides.
+        assertEquals(10L, TmdbParser.pickBest(results, "From", 2014)?.id)
+    }
+
+    @Test
     fun readsFilmAndShowDetails() {
         val film = TmdbParser.parseDetails(
             """

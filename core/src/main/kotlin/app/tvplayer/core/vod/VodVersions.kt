@@ -21,6 +21,9 @@ object VodVersions {
 
     private fun shown(raw: String): ShownName = synchronized(parsed) { parsed.getOrPut(raw) { DisplayName.of(raw) } }
 
+    /** The tidy name, without the provider's language, quality and year marks ("EN - From (2022) 4K" → "From"). */
+    fun title(raw: String): String = shown(raw).title
+
     /** What makes copies the same title: its tidy name. */
     fun key(raw: String): String = shown(raw).title.lowercase().filter(Char::isLetterOrDigit)
 

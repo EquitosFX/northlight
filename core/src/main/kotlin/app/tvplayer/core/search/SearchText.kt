@@ -30,6 +30,29 @@ object SearchText {
     }
 
     /**
+     * How well a film's or series' tidy title (without the provider's marks) matches, so the title
+     * itself comes before titles that merely contain the word ("From" before "Escape from L.A." and
+     * "Fromage"): 7 if it is the search exactly, 6 if it starts with the search's words, 5 if it has
+     * them as whole words somewhere, 4 if it starts with the search part-way into a word; otherwise the
+     * same as [rank] on the full name (3, 2, 1 or 0).
+     */
+    fun titleRank(title: String, condensedName: String, query: Query): Int {
+        if (query.condensed.isEmpty()) return 0
+        val condensedTitle = condense(title)
+        if (condensedTitle == query.condensed) return 7
+        val titleWords = words(title)
+        val wanted = query.words
+        if (wanted.isNotEmpty() && titleWords.size >= wanted.size) {
+            if (titleWords.subList(0, wanted.size) == wanted) return 6
+            for (start in 1..titleWords.size - wanted.size) {
+                if (titleWords.subList(start, start + wanted.size) == wanted) return 5
+            }
+        }
+        if (condensedTitle.startsWith(query.condensed)) return 4
+        return rank(condensedName, query)
+    }
+
+    /**
      * How well a name (already [condense]d) matches: 3 if it starts with the search, 2 if it contains it
      * anywhere, 1 if it contains every word of the search in some order, 0 if not at all.
      */

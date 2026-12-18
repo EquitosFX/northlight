@@ -125,7 +125,9 @@ internal fun SeriesPane(
     var choosingVersion by remember(series.id) { mutableStateOf(false) }
     var problem by remember(series.id) { mutableStateOf<String?>(null) }
     // Shown straight away if looked up before, so the page doesn't flash while it's checked.
-    val info by produceState(initialValue = metadata.peek(series.name, ChannelEntity.KIND_SERIES), series.id) {
+    var matching by remember(series.id) { mutableStateOf(false) }
+    var rematch by remember(series.id) { mutableStateOf(0) }
+    val info by produceState(initialValue = metadata.peek(series.name, ChannelEntity.KIND_SERIES), series.id, rematch) {
         value = metadata.lookup(series.name, ChannelEntity.KIND_SERIES)
     }
     // IMDb, Rotten Tomatoes and Metacritic, when an OMDb key is saved.
@@ -177,6 +179,12 @@ internal fun SeriesPane(
     val bySeason = remember(episodes) { episodes.groupBy { it.season } }
     // TMDB's episode details, fetched by each season's row as it appears.
     val tmdbBySeason = remember(series.id) { androidx.compose.runtime.mutableStateMapOf<Int, Map<Int, TmdbEpisode>>() }
+    // Another TMDB title chosen: its episode names and pictures, not the old one's.
+    var seasonsFor by remember(series.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(info?.tmdbId) {
+        if (seasonsFor != null && seasonsFor != info?.tmdbId) tmdbBySeason.clear()
+        seasonsFor = info?.tmdbId
+    }
     // The episode the description talks about: the one highlighted below, else the one the button plays.
     var highlighted by remember(series.id) { mutableStateOf<Episode?>(null) }
     val described = highlighted ?: nextUp?.episode
@@ -306,7 +314,8 @@ internal fun SeriesPane(
                     // The episode in view: which one, what it's about, the ratings and details.
                     val tmdb = described?.let { tmdbBySeason[it.season]?.get(it.number) }
                     if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
-                    val episodeTitle = tmdb?.name ?: described?.title?.takeIf { it.isNotBlank() && !it.equals(series.name, true) }
+                    // The playlist's own episode name first (it's the episode that plays); TMDB's where it has none.
+                    val episodeTitle = described?.let { ownEpisodeName(it.title, series.name) } ?: tmdb?.name
                     val text = listOfNotNull(
                         described?.let { "S${it.season} E${it.number}" + (episodeTitle?.let { t -> " · $t" } ?: "") },
                         tmdb?.overview ?: described?.plot ?: details?.plot ?: info?.overview,
@@ -405,6 +414,7 @@ internal fun SeriesPane(
                                 modifier = toEpisodes,
                             ) { marks.mark(episode.url, !seen) }
                         }
+                        AppButton(text = "Wrong details?", modifier = toEpisodes) { matching = true }
                     }
                 }
             }
@@ -414,7 +424,13 @@ internal fun SeriesPane(
                 val rowEpisodes = bySeason[number].orEmpty()
                 LaunchedEffect(info?.tmdbId, number) {
                     val id = info?.tmdbId ?: return@LaunchedEffect
-                    if (number !in tmdbBySeason) tmdbBySeason[number] = metadata.season(id, number).associateBy { it.number }
+                    if (number !in tmdbBySeason) {
+                        val got = metadata.season(id, number)
+                        // A season far longer or shorter than the playlist's is another show's: not used.
+                        val mine = rowEpisodes.size
+                        val differs = mine >= 3 && got.isNotEmpty() && kotlin.math.abs(got.size - mine) > maxOf(3, mine / 2)
+                        tmdbBySeason[number] = if (differs) emptyMap() else got.associateBy { it.number }
+                    }
                 }
                 val seasonTmdb = tmdbBySeason[number].orEmpty()
                 Label(
@@ -437,6 +453,7 @@ internal fun SeriesPane(
                         EpisodeCard(
                             episode = episode,
                             tmdb = seasonTmdb[episode.number],
+                            seriesName = series.name,
                             fallbackImage = info?.backdrop ?: series.logo,
                             fraction = saved?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f,
                             onFocus = { highlighted = episode },
@@ -469,6 +486,19 @@ internal fun SeriesPane(
             Spacer(Modifier.height(40.dp))
         }
 
+        if (matching) {
+            TitleMatchPicker(
+                name = series.name,
+                kind = ChannelEntity.KIND_SERIES,
+                current = info?.tmdbId,
+                metadata = metadata,
+                onChosen = {
+                    matching = false
+                    rematch++
+                },
+                onDismiss = { matching = false },
+            )
+        }
         if (choosingVersion) {
             VersionPicker(
                 versions = versions,
@@ -544,6 +574,7 @@ private fun SeasonList(
 private fun EpisodeCard(
     episode: Episode,
     tmdb: TmdbEpisode?,
+    seriesName: String? = null,
     fallbackImage: String?,
     fraction: Float,
     onFocus: () -> Unit,
@@ -592,9 +623,10 @@ private fun EpisodeCard(
                 ) { Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(colors.accent)) }
             }
         }
-        val name = tmdb?.name ?: episode.title
+        val name = ownEpisodeName(episode.title, seriesName) ?: tmdb?.name ?: episode.title
         Label(text = "${episode.number}. $name", style = AppType.title, maxLines = 1)
-        val minutes = tmdb?.runtimeMinutes ?: episode.durationSecs?.takeIf { it > 0 }?.let { it / 60 }
+        // How long the file that plays actually runs, where the playlist says; TMDB's figure otherwise.
+        val minutes = episode.durationSecs?.takeIf { it > 0 }?.let { it / 60 } ?: tmdb?.runtimeMinutes
         val meta = listOfNotNull(minutes?.let { "$it min" }, tmdb?.airDate?.take(4)).joinToString(" · ")
         if (meta.isNotEmpty()) Label(text = meta, style = AppType.caption, color = colors.textDim)
         (tmdb?.overview ?: episode.plot)?.let { Label(text = it, style = AppType.caption, color = colors.textDim, maxLines = 2) }
@@ -679,3 +711,23 @@ fun episodeQueue(series: app.tvplayer.data.db.VodRow, episodes: List<app.tvplaye
             referrer = series.referrer,
         )
     }
+
+/**
+ * An episode's own name from the playlist ("From - S01E02 - The Way Things Are Now" → "The Way Things
+ * Are Now"), or null when it only says which episode it is ("Episode 2", "S01E02", the series' name).
+ */
+internal fun ownEpisodeName(title: String?, seriesName: String?): String? {
+    var t = title?.trim().orEmpty()
+    if (t.isEmpty()) return null
+    if (seriesName != null && seriesName.isNotBlank()) {
+        t = t.replace(seriesName.trim(), "", ignoreCase = true)
+        val tidy = app.tvplayer.core.vod.VodVersions.title(seriesName).trim()
+        if (tidy.length > 1) t = t.replace(Regex("(?i)^\\s*" + Regex.escape(tidy) + "(?=\\W|$)"), "")
+    }
+    t = t.replace(Regex("(?i)\\bS\\d{1,2}\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b"), " ")
+        .replace(Regex("(?i)^[\\s\\-–:|.]*(?:(?:episode|ep)\\s*\\d{1,3}|\\d{1,3})(?=[\\s\\-–:|.]|$)"), "")
+        // What's left between the parts taken out ("From -  - The Way…").
+        .replace(Regex("^[\\s\\-–:|.]+"), "")
+        .trim(' ', '-', '–', ':', '|', '.')
+    return t.takeIf { it.any(Char::isLetter) && !Regex("(?i)^(episode|ep)\\s*\\d+$").matches(it) }
+}

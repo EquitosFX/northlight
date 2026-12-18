@@ -71,7 +71,11 @@ internal fun FilmPane(
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
-    val info by produceState<MetadataEntity?>(initialValue = null, film.id) { value = metadata.lookup(film.name, film.kind) }
+    var matching by remember(film.id) { mutableStateOf(false) }
+    var rematched by remember(film.id) { mutableStateOf<MetadataEntity?>(null) }
+    val looked by produceState<MetadataEntity?>(initialValue = null, film.id) { value = metadata.lookup(film.name, film.kind) }
+    // Chosen by the viewer (Wrong details?) over what was looked up.
+    val info = rematched ?: looked
     val trailer = rememberTrailer(metadata, info, isSeries = false)
     val watchKey = "movie|${film.name.trim().lowercase()}"
     val watchlist by (myList?.watchlist ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
@@ -201,6 +205,7 @@ internal fun FilmPane(
                 val watched = LocalWatched.current
                 val seen = film.url in watched
                 AppButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
+                AppButton(text = "Wrong details?") { matching = true }
             }
             // Down from the buttons reaches the director and cast; selecting one shows their other titles.
             // The row runs to the screen edge and scrolls, so no name is cut short.
@@ -208,6 +213,19 @@ internal fun FilmPane(
             // Further down: films like this one, from the playlists.
             LikeThisRow(row = film, title = title, metadata = metadata, onOpen = onOpenTitle, modifier = Modifier.padding(top = 12.dp))
         }
+    }
+    if (matching) {
+        TitleMatchPicker(
+            name = film.name,
+            kind = film.kind,
+            current = info?.tmdbId,
+            metadata = metadata,
+            onChosen = { found ->
+                if (found != null) rematched = found
+                matching = false
+            },
+            onDismiss = { matching = false },
+        )
     }
     if (choosingVersion) {
         VersionPicker(

@@ -57,13 +57,23 @@ fun SubtitleOverlay(cues: List<Cue>, look: SubtitleLook, modifier: Modifier = Mo
         // Pictures go where the stream puts them.
         for (cue in cues) {
             val bitmap = cue.bitmap ?: continue
-            val cueWidth = if (cue.size != Cue.DIMEN_UNSET) width * cue.size else width * 0.8f
-            val cueHeight = if (cue.bitmapHeight != Cue.DIMEN_UNSET) height * cue.bitmapHeight else cueWidth * (bitmap.height.toFloat() / bitmap.width)
+            // Picture subtitles keep their own shape: the stream's sizes are for its own frame, which isn't
+            // always the screen's shape, and stretching to them squashed the lettering.
+            val natural = bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)
+            var cueWidth = if (cue.size != Cue.DIMEN_UNSET) width * cue.size else width * 0.8f
+            var cueHeight = cueWidth * natural
+            if (cue.bitmapHeight != Cue.DIMEN_UNSET && height * cue.bitmapHeight < cueHeight) {
+                // Kept within the height the stream gives, narrowing rather than squashing.
+                cueHeight = height * cue.bitmapHeight
+                cueWidth = cueHeight / natural
+            }
+            val givenWidth = if (cue.size != Cue.DIMEN_UNSET) width * cue.size else cueWidth
             val left = if (cue.position != Cue.DIMEN_UNSET) {
                 when (cue.positionAnchor) {
                     Cue.ANCHOR_TYPE_MIDDLE -> width * cue.position - cueWidth / 2
                     Cue.ANCHOR_TYPE_END -> width * cue.position - cueWidth
-                    else -> width * cue.position
+                    // Narrowed to keep its shape: centred where the stream's wider box would have been.
+                    else -> width * cue.position + (givenWidth - cueWidth) / 2
                 }
             } else {
                 (width - cueWidth) / 2

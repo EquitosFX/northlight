@@ -33,4 +33,17 @@ class SearchTextTest {
         assertEquals(false, SearchText.Query(" - ").usable)
         assertEquals(true, SearchText.Query("Up").usable)
     }
+
+    @Test
+    fun theTitleItselfComesBeforeTitlesContainingTheWord() {
+        val q = SearchText.Query("From")
+        fun r(title: String, raw: String = title) = SearchText.titleRank(title, SearchText.condense(raw), q)
+        val exact = r("From", "EN - From (2022) 4K")
+        assertEquals(7, exact)
+        assertEquals(6, r("From Dusk Till Dawn"))
+        assertEquals(5, r("Escape from L.A."))
+        assertEquals(4, r("Fromage"))
+        assertEquals(0, r("Frozen"))
+        assertTrue(exact > r("Escape from L.A.") && r("Escape from L.A.") > r("Fromage"))
+    }
 }

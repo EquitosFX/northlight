@@ -51,6 +51,9 @@ data class TmdbResult(
     val title: String,
     val year: Int?,
     val popularity: Double,
+    /** How many people have rated it on TMDB: the well-known one of several with the same name has far more. */
+    val votes: Int = 0,
+    val poster: String? = null,
 )
 
 /** A person on TMDB. [role] is a character, a job such as "Director", or a field such as "Acting". */
@@ -183,20 +186,31 @@ object TmdbParser {
                 title = item.str("title") ?: item.str("name") ?: return@mapNotNull null,
                 year = yearOf(item.str("release_date") ?: item.str("first_air_date")),
                 popularity = item.num("popularity") ?: 0.0,
+                votes = item.num("vote_count")?.toInt() ?: 0,
+                poster = TmdbUrls.image(item.str("poster_path"), "w185"),
             )
         }
     }
 
-    /** Prefers an exact title match, then a matching year; otherwise TMDB's own order. */
+    /**
+     * Prefers an exact title match, then a matching year. Between equals (several series simply called
+     * "From"), the one far more people know (rated by many more on TMDB), then the more popular, then
+     * TMDB's own order.
+     */
     fun pickBest(results: List<TmdbResult>, title: String, year: Int?): TmdbResult? {
         if (results.isEmpty()) return null
         val wanted = normalise(title)
         return results.withIndex().maxWithOrNull(
             compareBy<IndexedValue<TmdbResult>> { (_, r) ->
                 (if (normalise(r.title) == wanted) 2 else 0) + (if (year != null && r.year == year) 2 else 0)
-            }.thenByDescending { it.index },
+            }.thenBy { (_, r) -> votesBand(r.votes) }
+                .thenBy { (_, r) -> r.popularity }
+                .thenByDescending { it.index },
         )?.value
     }
+
+    /** Rated by none, a few, dozens, hundreds, thousands…: small differences don't overrule TMDB's order. */
+    private fun votesBand(votes: Int): Int = if (votes <= 0) 0 else (kotlin.math.log10(votes.toDouble()) + 1).toInt()
 
     fun parseDetails(text: String): TmdbDetails {
         val item = root(text)

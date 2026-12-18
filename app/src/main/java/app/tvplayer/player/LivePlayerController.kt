@@ -476,6 +476,19 @@ class LivePlayerController(
     }
 
     /** Chooses the audio and subtitles kept for what's playing, as each kind of track turns up. */
+    /** The written subtitles to use instead of a selected picture track in the same language, if any. */
+    private fun preferWritten(groups: List<Tracks.Group>): Pair<Tracks.Group, Int>? {
+        var selected: Format? = null
+        for (group in groups) for (i in 0 until group.length) if (group.isTrackSelected(i)) selected = group.getTrackFormat(i)
+        val picked = selected ?: return null
+        if (picked.sampleMimeType !in PICTURE_SUBTITLES) return null
+        for (group in groups) for (i in 0 until group.length) {
+            val format = group.getTrackFormat(i)
+            if (group.isTrackSupported(i) && format.sampleMimeType !in PICTURE_SUBTITLES && format.language == picked.language) return group to i
+        }
+        return null
+    }
+
     private fun applyRememberedTracks(tracks: Tracks) {
         val key = titleKey() ?: return
         val params = player.trackSelectionParameters.buildUpon()
@@ -485,7 +498,16 @@ class LivePlayerController(
             val groups = tracks.groups.filter { it.type == type }
             if (groups.isEmpty()) continue
             tracksApplied += type
-            val saved = titlePrefs.getString(name + key, null) ?: continue
+            val saved = titlePrefs.getString(name + key, null)
+            if (saved == null) {
+                // Chosen by the stream or the language setting: written subtitles (which take the style
+                // setting) rather than pictures of text in the same language, where both are offered.
+                if (type == C.TRACK_TYPE_TEXT) preferWritten(groups)?.let { (group, index) ->
+                    params.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                    changed = true
+                }
+                continue
+            }
             if (saved == OFF) {
                 if (type == C.TRACK_TYPE_TEXT) {
                     params.setTrackTypeDisabled(type, true)
@@ -502,8 +524,10 @@ class LivePlayerController(
                     if (!group.isTrackSupported(i)) continue
                     val format = group.getTrackFormat(i)
                     var score = 0
-                    if (language.isNotEmpty() && format.language.equals(language, ignoreCase = true)) score += 2
-                    if (label.isNotEmpty() && format.label == label) score += 1
+                    if (language.isNotEmpty() && format.language.equals(language, ignoreCase = true)) score += 4
+                    if (label.isNotEmpty() && format.label == label) score += 2
+                    // Between equals, written subtitles (styled as set) over pictures of text.
+                    if (score > 0 && type == C.TRACK_TYPE_TEXT && format.sampleMimeType !in PICTURE_SUBTITLES) score += 1
                     if (score > bestScore) {
                         bestScore = score
                         best = group to i
@@ -1048,7 +1072,9 @@ class LivePlayerController(
         val name = format.label?.takeIf { it.isNotBlank() }
         val kind = when {
             type == C.TRACK_TYPE_TEXT && format.sampleMimeType == MimeTypes.APPLICATION_CEA608 -> "Closed captions"
-            type == C.TRACK_TYPE_TEXT && format.sampleMimeType == MimeTypes.APPLICATION_DVBSUBS -> "Subtitles"
+            type == C.TRACK_TYPE_TEXT && format.sampleMimeType == MimeTypes.APPLICATION_DVBSUBS -> "Subtitles (picture)"
+            // Pictures of text from the disc or broadcast: the subtitle style setting can't restyle these.
+            type == C.TRACK_TYPE_TEXT && format.sampleMimeType in PICTURE_SUBTITLES -> "Picture (original style)"
             type == C.TRACK_TYPE_AUDIO && format.channelCount >= 6 -> "Surround"
             else -> null
         }
@@ -2019,6 +2045,7 @@ class LivePlayerController(
         /** How long without a remote press before asking "Are you still watching?" (as Netflix does). */
         const val STILL_WATCHING_MS = 90 * 60_000L
         const val IDLE_CHECK_MILLIS = 60_000L
+        private val PICTURE_SUBTITLES = setOf(MimeTypes.APPLICATION_PGS, MimeTypes.APPLICATION_VOBSUB, MimeTypes.APPLICATION_DVBSUBS)
         const val HABIT_MILLIS = 10 * 60_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
         const val TIMESHIFT_START_MILLIS = 8_000L

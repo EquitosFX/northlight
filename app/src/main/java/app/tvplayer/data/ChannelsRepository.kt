@@ -434,7 +434,7 @@ class ChannelsRepository(
     suspend fun clearProgress(url: String) = db.progress().delete(url)
 
     /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
-    private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>)
+    private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
 
     @Volatile private var searchIndex: SearchIndex? = null
 
@@ -448,6 +448,7 @@ class ChannelsRepository(
             // Live channels first, then films, then series, as results are listed.
             kinds = ByteArray(rows.size) { when (rows[it].kind) { ChannelEntity.KIND_LIVE -> 0; ChannelEntity.KIND_MOVIE -> 1; else -> 2 } },
             names = Array(rows.size) { SearchText.condense(rows[it].name) },
+            raw = Array(rows.size) { rows[it].name },
         )
         searchIndex = built
         return built
@@ -467,13 +468,20 @@ class ChannelsRepository(
         val index = searchIndex()
         val found = ArrayList<Long>()
         for (i in index.ids.indices) {
-            val rank = SearchText.rank(index.names[i], query)
+            var rank = SearchText.rank(index.names[i], query)
             if (rank == 0) continue
-            // Packed for sorting: kind, then how well it matched, then length, then where it was stored.
-            val order = (index.kinds[i].toLong() shl 60) or ((3L - rank) shl 56) or (index.names[i].length.toLong().coerceAtMost(0xFFFF) shl 40) or i.toLong()
+            val live = index.kinds[i].toInt() == 0
+            // Films and series by their tidy title, so "From" itself comes before every title with "from" in
+            // it, whether it's a film or a series.
+            if (!live) rank = SearchText.titleRank(VodVersions.title(index.raw[i]), index.names[i], query)
+            // Packed for sorting: channels or titles, then how well it matched, then length, then where it was stored.
+            val group = if (live) 0L else 1L
+            val order = (group shl 60) or ((7L - rank) shl 56) or (index.names[i].length.toLong().coerceAtMost(0xFFFF) shl 40) or i.toLong()
             found += order
         }
-        val chosen = found.sorted().take(SEARCH_LIMIT).map { index.ids[(it and 0xFFFFFFFFFFL).toInt()] }
+        // The best of the channels and the best of the titles (many channels matching can't crowd titles out).
+        val chosen = found.sorted().let { all -> all.filter { it ushr 60 == 0L }.take(SEARCH_LIMIT) + all.filter { it ushr 60 == 1L }.take(SEARCH_LIMIT) }
+            .map { index.ids[(it and 0xFFFFFFFFFFL).toInt()] }
         val rows = chosen.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.id }
         chosen.mapNotNull { rows[it] }
             .distinctBy {
@@ -488,7 +496,8 @@ class ChannelsRepository(
             .let { showsIn(it) }
             // Copies of the same film or series in other qualities appear once, as the best version.
             .let { if (gather) gatherVersions(it) else it }
-            .take(100)
+            // Up to 100 of each, so lots of matching channels never push the films and series off the end.
+            .let { all -> all.filter { it.kind == ChannelEntity.KIND_LIVE }.take(100) + all.filter { it.kind != ChannelEntity.KIND_LIVE }.take(100) }
     }
 
     /**

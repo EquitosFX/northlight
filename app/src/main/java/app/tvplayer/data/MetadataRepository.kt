@@ -116,23 +116,28 @@ class MetadataRepository(
         if (key.isEmpty()) return@withContext null
         val type = if (kind == ChannelEntity.KIND_SERIES) "tv" else "movie"
         val (title, year) = TitleCleaner.clean(name)
-        val cacheKey = "$type|${title.lowercase()}|${year ?: ""}"
+        val cacheKey = cacheKeyOf(type, title, year)
         val now = System.currentTimeMillis()
+        // The viewer's own choice of which title this is (Wrong details? on its page).
+        val chosen = synchronized(extras) { extras.getProperty("choice.$cacheKey") }?.toLongOrNull()
 
         val cached = db.metadata().get(cacheKey)
-        if (cached != null && (cached.found || cached.fetchedAt > now - RETRY_MISS_MILLIS)) {
+        if (cached != null && (cached.found || cached.fetchedAt > now - RETRY_MISS_MILLIS) && (chosen == null || cached.tmdbId == chosen)) {
             return@withContext cached.takeIf { it.found }
         }
         try {
-            var best = TmdbParser.pickBest(TmdbParser.parseSearch(get(TmdbUrls.search(type, title, year), key)), title, year)
-            // Playlists sometimes have the wrong year; try once more without it.
-            if (best == null && year != null) {
-                best = TmdbParser.pickBest(TmdbParser.parseSearch(get(TmdbUrls.search(type, title, null), key)), title, null)
+            val bestId = chosen ?: run {
+                var best = TmdbParser.pickBest(TmdbParser.parseSearch(get(TmdbUrls.search(type, title, year), key)), title, year)
+                // Playlists sometimes have the wrong year; try once more without it.
+                if (best == null && year != null) {
+                    best = TmdbParser.pickBest(TmdbParser.parseSearch(get(TmdbUrls.search(type, title, null), key)), title, null)
+                }
+                best?.id
             }
-            val entry = if (best == null) {
+            val entry = if (bestId == null) {
                 MetadataEntity(cacheKey = cacheKey, found = false, fetchedAt = now)
             } else {
-                val details = TmdbParser.parseDetails(get(TmdbUrls.details(type, best.id), key))
+                val details = TmdbParser.parseDetails(get(TmdbUrls.details(type, bestId), key))
                 MetadataEntity(
                     cacheKey = cacheKey,
                     found = true,
@@ -159,6 +164,33 @@ class MetadataRepository(
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Where a title's details are kept. Titles without a year are looked up again once with this
+     * build's better matching (several series share a name like "From"; the first TMDB listed was used).
+     */
+    private fun cacheKeyOf(type: String, title: String, year: Int?): String =
+        if (year == null) "$type|${title.lowercase()}||2" else "$type|${title.lowercase()}|$year"
+
+    /** The titles on TMDB this could be, for choosing the right one when the details are wrong. */
+    suspend fun candidates(name: String, kind: String): List<app.tvplayer.core.tmdb.TmdbResult> = withContext(Dispatchers.IO) {
+        val key = settings.tmdbKey.first().trim()
+        if (key.isEmpty()) return@withContext emptyList()
+        val type = if (kind == ChannelEntity.KIND_SERIES) "tv" else "movie"
+        val (title, _) = TitleCleaner.clean(name)
+        runCatching { TmdbParser.parseSearch(get(TmdbUrls.search(type, title, null), key)) }.getOrDefault(emptyList())
+            .sortedByDescending { it.votes }.take(8)
+    }
+
+    /** The viewer says which TMDB title this is: its details (pictures, episode names, runtimes) from that one from now on. */
+    suspend fun choose(name: String, kind: String, tmdbId: Long): MetadataEntity? {
+        val type = if (kind == ChannelEntity.KIND_SERIES) "tv" else "movie"
+        val (title, year) = TitleCleaner.clean(name)
+        synchronized(extras) { extras.setProperty("choice.${cacheKeyOf(type, title, year)}", tmdbId.toString()) }
+        saveExtras()
+        recent.remove("$kind|$name")
+        return lookup(name, kind)
     }
 
     suspend fun hasKey(): Boolean = settings.tmdbKey.first().isNotBlank()

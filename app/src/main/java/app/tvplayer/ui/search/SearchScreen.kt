@@ -203,15 +203,46 @@ fun SearchScreen(
         }
         Label(text = status, style = AppType.caption, color = colors.textDim)
 
+        // Only films, series, channels or people, when there's a lot found.
+        var only by remember { mutableStateOf(memory.only) }
+        LaunchedEffect(only) { memory.only = only }
+        val allTitles = list.orEmpty().filter { it.kind != ChannelEntity.KIND_LIVE }
+        val allLive = list.orEmpty().filter { it.kind == ChannelEntity.KIND_LIVE }
+        if (text.length >= 2 && list != null && (allTitles.isNotEmpty() || allLive.isNotEmpty() || people.isNotEmpty())) {
+            val counts = mapOf(
+                SearchOnly.ALL to allTitles.size + allLive.size + people.size,
+                SearchOnly.FILMS to allTitles.count { it.kind == ChannelEntity.KIND_MOVIE },
+                SearchOnly.SERIES to allTitles.count { it.kind == ChannelEntity.KIND_SERIES },
+                SearchOnly.CHANNELS to allLive.size,
+                SearchOnly.PEOPLE to people.size,
+            )
+            val choices = SearchOnly.entries.filter { it == SearchOnly.ALL || it == only || (counts[it] ?: 0) > 0 }
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(choices.size, key = { choices[it].name }) { i ->
+                    val choice = choices[i]
+                    app.tvplayer.ui.components.ChoiceChip(
+                        label = if (choice == SearchOnly.ALL) choice.label else "${choice.label} (${counts[choice] ?: 0})",
+                        selected = only == choice,
+                    ) { only = choice }
+                }
+            }
+        }
+
         // Results as tiles: films and series as posters (OK opens their page), people, then live channels.
-        val titles = list.orEmpty().filter { it.kind != ChannelEntity.KIND_LIVE }
-        val liveChannels = list.orEmpty().filter { it.kind == ChannelEntity.KIND_LIVE }
+        val titles = when (only) {
+            SearchOnly.ALL -> allTitles
+            SearchOnly.FILMS -> allTitles.filter { it.kind == ChannelEntity.KIND_MOVIE }
+            SearchOnly.SERIES -> allTitles.filter { it.kind == ChannelEntity.KIND_SERIES }
+            else -> emptyList()
+        }
+        val liveChannels = if (only == SearchOnly.ALL || only == SearchOnly.CHANNELS) allLive else emptyList()
+        val shownPeople = if (only == SearchOnly.ALL || only == SearchOnly.PEOPLE) people else emptyList()
         val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         // The grid's items in order, to find a result's place in it.
-        val keys = remember(titles, people, liveChannels) {
+        val keys = remember(titles, shownPeople, liveChannels) {
             buildList {
                 if (titles.isNotEmpty()) { add("h-titles"); titles.forEach { add("t${it.id}") } }
-                if (people.isNotEmpty()) { add("h-people"); people.forEach { add("p${it.id}") } }
+                if (shownPeople.isNotEmpty()) { add("h-people"); shownPeople.forEach { add("p${it.id}") } }
                 if (liveChannels.isNotEmpty()) { add("h-live"); liveChannels.forEach { add("c${it.id}") } }
             }
         }
@@ -250,7 +281,9 @@ fun SearchScreen(
                 .fillMaxWidth(),
         ) {
             if (titles.isNotEmpty()) {
-                item(key = "h-titles", span = { GridItemSpan(maxLineSpan) }) { SectionHeading("Films and series") }
+                item(key = "h-titles", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeading(when (only) { SearchOnly.FILMS -> "Films"; SearchOnly.SERIES -> "Series"; else -> "Films and series" })
+                }
                 items(titles, key = { "t${it.id}" }) { row ->
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         PosterCard(
@@ -272,9 +305,9 @@ fun SearchScreen(
                     }
                 }
             }
-            if (people.isNotEmpty()) {
+            if (shownPeople.isNotEmpty()) {
                 item(key = "h-people", span = { GridItemSpan(maxLineSpan) }) { SectionHeading("People") }
-                items(people, key = { "p${it.id}" }) { person ->
+                items(shownPeople, key = { "p${it.id}" }) { person ->
                     PersonTile(person = person, onClick = { history.add(text); onPerson(person) })
                 }
             }
@@ -304,7 +337,12 @@ class SearchMemory {
     var voiceHandled: Int = 0
     /** The result opened, to highlight again on coming back. */
     var opened: String? = null
+    /** Which results are shown: everything, or only films, series, channels or people. */
+    var only: SearchOnly = SearchOnly.ALL
 }
+
+/** The filter under the search box. */
+enum class SearchOnly(val label: String) { ALL("Everything"), FILMS("Films"), SERIES("Series"), CHANNELS("Channels"), PEOPLE("People") }
 
 /** The searches made before, kept on this box (the most recent twelve). */
 @androidx.compose.runtime.Stable
