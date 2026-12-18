@@ -325,6 +325,11 @@ fun AppRoot(
         }
     }
     // Rewinding live TV further back than this box has kept carries on into the channel's catch-up.
+    // Skips made by hand teach Skip intro and Up next for series no database knows.
+    LaunchedEffect(controller) {
+        controller.onManualSkip = { item, from, to -> container.intros.learnSkip(item, from, to) }
+        controller.onEarlyNext = { item, left, length -> container.intros.learnCredits(item, left, length) }
+    }
     LaunchedEffect(controller) {
         controller.rewindIntoCatchup = into@{ channel, at ->
             val programme = container.channels.programmes(channel, at - 6 * 3_600_000L, at + 60_000)

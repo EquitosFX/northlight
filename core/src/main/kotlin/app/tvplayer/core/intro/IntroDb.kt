@@ -19,6 +19,8 @@ data class IntroSegments(
     val recap: List<Segment> = emptyList(),
     val credits: List<Segment> = emptyList(),
     val preview: List<Segment> = emptyList(),
+    /** How long the credits usually run, learnt from the viewer, where no database says when they start. */
+    val creditsLengthMs: Long? = null,
 ) {
     val isEmpty: Boolean get() = intro.isEmpty() && recap.isEmpty() && credits.isEmpty() && preview.isEmpty()
 }
@@ -49,13 +51,23 @@ object IntroDb {
             is JsonObject -> listOfNotNull(segment(value))
             else -> emptyList()
         }
-        return IntroSegments(read("intro"), read("recap"), read("credits"), read("preview"))
+        // Other databases call the credits "outro" (IntroDB, SkipDB) and the recap "previously".
+        val intro = read("intro").ifEmpty { read("opening") }.ifEmpty {
+            // IntroDB's older answer is just {"start": …, "end": …} for the intro.
+            if (body.containsKey("start") || body.containsKey("end")) listOfNotNull(segment(body)) else emptyList()
+        }
+        return IntroSegments(
+            intro = intro,
+            recap = read("recap").ifEmpty { read("previously") },
+            credits = read("credits").ifEmpty { read("outro") }.ifEmpty { read("ending") },
+            preview = read("preview"),
+        )
     }
 
     private fun segment(item: JsonObject?): Segment? {
         item ?: return null
-        val start = millis(item, "start_ms", "start")
-        val end = millis(item, "end_ms", "end")
+        val start = millis(item, "start_ms", "start") ?: millis(item, "startMs", "start_sec")
+        val end = millis(item, "end_ms", "end") ?: millis(item, "endMs", "end_sec")
         if (start == null && end == null) return null
         if (start != null && end != null && end <= start) return null
         return Segment(start, end)
@@ -67,6 +79,28 @@ object IntroDb {
         (item[secondsKey] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.let { return (it * 1000).toLong() }
         return null
     }
+
+    /**
+     * Several databases' answers for one episode, together: for each part (intro, recap, credits,
+     * preview), the first that knows it, in the order given (the most trusted first).
+     */
+    fun merge(answers: List<IntroSegments>): IntroSegments = IntroSegments(
+        intro = answers.firstOrNull { it.intro.isNotEmpty() }?.intro.orEmpty(),
+        recap = answers.firstOrNull { it.recap.isNotEmpty() }?.recap.orEmpty(),
+        credits = answers.firstOrNull { it.credits.isNotEmpty() }?.credits.orEmpty(),
+        preview = answers.firstOrNull { it.preview.isNotEmpty() }?.preview.orEmpty(),
+    )
+
+    /** SkipDB (skipdb.tv): community intros, recaps and outros by IMDb id. No key needed to read. */
+    fun skipDbUrl(imdbId: String, season: Int?, episode: Int?, durationSeconds: Long?): String = buildString {
+        append("https://api.skipdb.tv/api/segments?imdb_id=").append(imdbId)
+        if (season != null && episode != null) append("&season=").append(season).append("&episode=").append(episode)
+        if (durationSeconds != null && durationSeconds > 0) append("&duration=").append(durationSeconds)
+    }
+
+    /** IntroDB (introdb.app): community intros, recaps and outros for TV episodes by IMDb id. */
+    fun introDbAppUrl(imdbId: String, season: Int, episode: Int): String =
+        "https://api.introdb.app/segments?imdb_id=$imdbId&season=$season&episode=$episode"
 
     /** The skip on offer at [positionMs]: past an intro or a recap. Credits are left to Up next. */
     fun offer(segments: IntroSegments, positionMs: Long, durationMs: Long): SkipOffer? {
@@ -83,6 +117,7 @@ object IntroDb {
     fun creditsStart(segments: IntroSegments, durationMs: Long, fallbackMs: Long = 30_000): Long? {
         if (durationMs <= 0) return null
         val known = segments.credits.filter { it.start() > durationMs / 2 }.maxOfOrNull { it.start() }
-        return known ?: (durationMs - fallbackMs).coerceAtLeast(0)
+        val learnt = segments.creditsLengthMs?.takeIf { it < durationMs / 2 }?.let { durationMs - it }
+        return known ?: learnt ?: (durationMs - fallbackMs).coerceAtLeast(0)
     }
 }

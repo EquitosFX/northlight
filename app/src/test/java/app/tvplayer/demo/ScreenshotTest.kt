@@ -12,6 +12,8 @@ import app.tvplayer.ui.components.FrameWatch
 import app.tvplayer.ui.components.PictureStats
 import app.tvplayer.ui.components.SmallerPictures
 import app.tvplayer.player.BoxMemory
+import app.tvplayer.player.VodItem
+import app.tvplayer.core.intro.IntroDb
 import app.tvplayer.ui.components.Quiet
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
@@ -1309,6 +1311,26 @@ class ScreenshotTest {
         settle()
         expectShown("Usually on around now", "Home offers the channels usually watched at this time")
         shot("01d-home-usually-on")
+    }
+
+    /**
+     * Skip times from the databases, and what's learnt from the viewer where they don't know: choosing
+     * the next episode a minute and a half before the end teaches when the series' credits start.
+     */
+    @Test fun skipTimesLearntFromTheViewer() = runBlocking<Unit>(Dispatchers.IO) {
+        val length = 40 * 60_000L
+        val item = VodItem(url = "http://demo.invalid/cobalt/s1e2.mp4", title = "Cobalt Street · S1 E2")
+        val before = app.container.intros.segments(item, length)
+        if (before.intro.isEmpty()) problems += "TheIntroDB's intro should be found for the episode"
+        if (IntroDb.creditsStart(before, length) != length - 30_000) problems += "Without credit times, Up next should come 30 seconds before the end"
+        app.container.intros.learnCredits(item, 90_000, length)
+        val after = app.container.intros.segments(item, length)
+        if (after.creditsLengthMs != 90_000L) problems += "Next episode chosen 90 seconds early should be learnt as the credits, but was ${after.creditsLengthMs}"
+        if (IntroDb.creditsStart(after, length) != length - 90_000) problems += "Up next should then come 90 seconds before the end"
+        // Another episode of the same series uses it too.
+        val next = app.container.intros.segments(item.copy(url = "http://demo.invalid/cobalt/s1e3.mp4", title = "Cobalt Street · S1 E3"), length)
+        if (next.creditsLengthMs != 90_000L) problems += "What's learnt should apply to the series' other episodes"
+        println("  skip times from: ${app.container.intros.lastSources}")
     }
 
     /** Quit part-way through the questions. */

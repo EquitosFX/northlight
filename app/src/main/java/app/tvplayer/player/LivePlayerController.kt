@@ -831,6 +831,10 @@ class LivePlayerController(
     }
 
     fun skipEpisode(delta: Int) {
+        if (delta > 0) vod?.let { item ->
+            val duration = mediaDuration()
+            if (duration > 0) onEarlyNext?.invoke(item, duration - mediaPosition(), duration)
+        }
         val index = queue.indexOfFirst { it.url == vod?.url }
         val target = queue.getOrNull(index + delta) ?: return
         playVod(target, queue)
@@ -973,9 +977,35 @@ class LivePlayerController(
     val canRewindIntoCatchup: Boolean
         get() = vod == null && (current?.catchupDays ?: 0) > 0 && rewindIntoCatchup != null
 
+    /** Set by the app: the viewer skipped forward by hand (from, to) in this film or episode, to learn the intro from. */
+    var onManualSkip: ((VodItem, Long, Long) -> Unit)? = null
+    /** Set by the app: the viewer chose the next episode with this much left (and the episode's length), to learn the credits from. */
+    var onEarlyNext: ((VodItem, Long, Long) -> Unit)? = null
+    private var skipFrom = -1L
+    private var skipTo = -1L
+    private var skipJob: Job? = null
+
+    /** A run of presses forward (with any back to correct an overshoot), counted as one skip once they stop. */
+    private fun noteManualSkip(from: Long, millis: Long) {
+        val item = vod ?: return
+        if (skipFrom < 0) {
+            if (millis <= 0) return
+            skipFrom = from
+        }
+        skipTo = from + millis
+        skipJob?.cancel()
+        skipJob = scope.launch {
+            delay(SKIP_SETTLE_MILLIS)
+            if (skipTo > skipFrom && vod?.url == item.url) onManualSkip?.invoke(item, skipFrom, skipTo)
+            skipFrom = -1L
+        }
+    }
+
     fun seekBy(millis: Long) {
         if (vod != null) {
-            seekToMedia(mediaPosition() + millis)
+            val from = mediaPosition()
+            noteManualSkip(from, millis)
+            seekToMedia(from + millis)
             return
         }
         val channel = current
@@ -2047,6 +2077,7 @@ class LivePlayerController(
         const val IDLE_CHECK_MILLIS = 60_000L
         private val PICTURE_SUBTITLES = setOf(MimeTypes.APPLICATION_PGS, MimeTypes.APPLICATION_VOBSUB, MimeTypes.APPLICATION_DVBSUBS)
         const val HABIT_MILLIS = 10 * 60_000L
+        const val SKIP_SETTLE_MILLIS = 5_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
         const val TIMESHIFT_START_MILLIS = 8_000L
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */

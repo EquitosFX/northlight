@@ -140,7 +140,7 @@ class AppContainer(context: Context) {
 
     val subtitles: SubtitlesRepository by lazy { SubtitlesRepository(appContext, http, settings, metadata) }
 
-    val intros: IntroRepository by lazy { IntroRepository(http, metadata) }
+    val intros: IntroRepository by lazy { IntroRepository(http, metadata, appContext) }
 
     val watched: WatchedTitles by lazy { WatchedTitles(appContext) }
     val seriesLinks: app.tvplayer.data.SeriesLinks by lazy { app.tvplayer.data.SeriesLinks(appContext) }

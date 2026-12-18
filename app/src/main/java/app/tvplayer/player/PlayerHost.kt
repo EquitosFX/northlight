@@ -388,7 +388,9 @@ private fun VodLayer(
     LaunchedEffect(controlsOpen) { if (!controlsOpen) runCatching { focus.requestFocus() } }
 
     // Skip intro / recap and an early Up next, from TheIntroDB's timings.
-    val segments by produceState(IntroSegments(), item.url) { value = intros.segments(item) }
+    // Asked again once the length is known (SkipDB matches timings to the file's length).
+    val known = duration > 0
+    val segments by produceState(IntroSegments(), item.url, known) { value = intros.segments(item, duration) }
     val skip = if (controlsOpen) null else IntroDb.offer(segments, position, duration)
     val nextTitle = controller.nextEpisodeTitle
     var upNextDismissed by remember(item.url) { mutableStateOf(false) }
