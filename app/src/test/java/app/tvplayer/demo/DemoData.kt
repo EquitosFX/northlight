@@ -1,6 +1,7 @@
 package app.tvplayer.demo
 
 import app.tvplayer.data.AddedDatesStore
+import app.tvplayer.data.metadataCacheKey
 import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.source
 import okio.buffer
@@ -438,7 +439,7 @@ object DemoData {
                 kotlinx.coroutines.runBlocking {
                     db.metadata().save(
                         MetadataEntity(
-                            cacheKey = "$type|${title.lowercase()}|${year ?: ""}", found = true, fetchedAt = now,
+                            cacheKey = metadataCacheKey(type, title, year), found = true, fetchedAt = now,
                             tmdbId = 5000L + index, title = f.title, year = f.year, overview = f.overview,
                             poster = poster, backdrop = backdrop, rating = 6.4 + (index % 7) * 0.3,
                             runtimeMinutes = if (type == "movie") 92 + index * 4 else null, genres = f.genre,

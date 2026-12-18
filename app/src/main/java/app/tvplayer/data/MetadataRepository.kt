@@ -170,8 +170,7 @@ class MetadataRepository(
      * Where a title's details are kept. Titles without a year are looked up again once with this
      * build's better matching (several series share a name like "From"; the first TMDB listed was used).
      */
-    private fun cacheKeyOf(type: String, title: String, year: Int?): String =
-        if (year == null) "$type|${title.lowercase()}||2" else "$type|${title.lowercase()}|$year"
+    private fun cacheKeyOf(type: String, title: String, year: Int?): String = metadataCacheKey(type, title, year)
 
     /** The titles on TMDB this could be, for choosing the right one when the details are wrong. */
     suspend fun candidates(name: String, kind: String): List<app.tvplayer.core.tmdb.TmdbResult> = withContext(Dispatchers.IO) {
@@ -748,3 +747,7 @@ fun MetadataEntity.peopleList(): List<Pair<Boolean, TmdbPerson>> =
             photo = parts.getOrNull(4)?.takeIf { it.isNotBlank() },
         )
     }
+
+/** Where a title's details are kept ("tv"/"movie", its cleaned title, its year if known). */
+internal fun metadataCacheKey(type: String, title: String, year: Int?): String =
+    if (year == null) "$type|${title.lowercase()}||2" else "$type|${title.lowercase()}|$year"

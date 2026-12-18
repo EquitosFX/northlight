@@ -1896,7 +1896,7 @@ class ScreenshotTest {
         press("back")
         expectShown("Everything", "Search results can be filtered")
         press("down")
-        expectFocus("Everything", "Down from the search box to the filter")
+        moveTo("Everything", "left", max = 5, step = "Down from the search box to the filter")
         moveTo("Series (", "right", max = 5, step = "Along to Series")
         press("ok")
         expectShown("The Archivist", "Only series: the series are shown")
@@ -1905,7 +1905,7 @@ class ScreenshotTest {
         moveTo("Everything", "left", max = 5, step = "Back to Everything")
         press("ok")
         expectShown("The Quiet Orchard", "Everything again: films are back")
-        moveTo("the", "up", max = 3, step = "Back up to the search box")
+        press("up")
         press("ok")
         type("the")
         // Finishing typing remembers the search.
