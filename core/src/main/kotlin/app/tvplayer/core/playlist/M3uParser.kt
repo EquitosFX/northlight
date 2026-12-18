@@ -63,6 +63,9 @@ object M3uParser {
                 line.startsWith("#EXTINF:") -> pending = parseExtInf(line)
                 line.startsWith("#EXTGRP:") -> pending?.groupFallback = line.substring("#EXTGRP:".length).trim()
                 line.startsWith("#EXTVLCOPT:") -> pending?.applyVlcOption(line.substring("#EXTVLCOPT:".length))
+                // Kodi's way of giving request headers (as iMPlayer and others read it), and the JSON form some lists use.
+                line.startsWith("#KODIPROP:") -> pending?.applyKodiProperty(line.substring("#KODIPROP:".length))
+                line.startsWith("#EXTHTTP:") -> pending?.applyHttpJson(line.substring("#EXTHTTP:".length))
                 line.startsWith("#") -> Unit // comments and directives we do not use
                 else -> {
                     // A plain line is a stream address. Without an #EXTINF before it, name it after the address.
@@ -89,6 +92,29 @@ object M3uParser {
                 "http-user-agent" -> userAgent = value
                 "http-referrer", "http-referer" -> referrer = value
             }
+        }
+
+        /** inputstream.adaptive.stream_headers=User-Agent=X&Referer=Y (also "stream_headers=origin=…"). */
+        fun applyKodiProperty(property: String) {
+            val key = property.substringBefore('=').trim().lowercase()
+            if (!key.endsWith("stream_headers") && !key.endsWith("manifest_headers")) return
+            for (pair in property.substringAfter('=', "").split('&')) {
+                val name = pair.substringBefore('=').trim().lowercase()
+                val value = java.net.URLDecoder.decode(pair.substringAfter('=', "").trim(), "UTF-8")
+                if (value.isEmpty()) continue
+                when (name) {
+                    "user-agent" -> if (userAgent == null) userAgent = value
+                    "referer", "referrer" -> if (referrer == null) referrer = value
+                }
+            }
+        }
+
+        /** {"User-Agent":"X","Referer":"Y"} */
+        fun applyHttpJson(json: String) {
+            fun field(name: String): String? =
+                Regex("\"" + name + "\"\\s*:\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(json)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            field("User-Agent")?.let { if (userAgent == null) userAgent = it }
+            (field("Referer") ?: field("Referrer"))?.let { if (referrer == null) referrer = it }
         }
 
         fun toEntry(addressLine: String): PlaylistEntry {

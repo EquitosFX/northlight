@@ -319,6 +319,9 @@ interface MetadataDao {
 
 @Dao
 interface HistoryDao {
+    @Query("DELETE FROM history WHERE `key` = :key")
+    suspend fun remove(key: String)
+
     @Query("SELECT * FROM history ORDER BY watchedAt DESC LIMIT 20")
     fun observeRecent(): Flow<List<HistoryEntity>>
 

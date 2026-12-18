@@ -136,6 +136,22 @@ fun SearchScreen(
         value = metadata.searchPeople(text)
     }
 
+    // Only films, series, channels or people, when there's a lot found: beside the search box, so Down
+    // from the box goes straight to the results.
+    var only by remember { mutableStateOf(memory.only) }
+    LaunchedEffect(only) { memory.only = only }
+    val allTitles = results.orEmpty().filter { it.kind != ChannelEntity.KIND_LIVE }
+    val allLive = results.orEmpty().filter { it.kind == ChannelEntity.KIND_LIVE }
+    val showFilter = text.length >= 2 && results != null && (allTitles.isNotEmpty() || allLive.isNotEmpty() || people.isNotEmpty())
+    val counts = mapOf(
+        SearchOnly.ALL to allTitles.size + allLive.size + people.size,
+        SearchOnly.FILMS to allTitles.count { it.kind == ChannelEntity.KIND_MOVIE },
+        SearchOnly.SERIES to allTitles.count { it.kind == ChannelEntity.KIND_SERIES },
+        SearchOnly.CHANNELS to allLive.size,
+        SearchOnly.PEOPLE to people.size,
+    )
+    val choices = SearchOnly.entries.filter { it == SearchOnly.ALL || it == only || (counts[it] ?: 0) > 0 }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -167,6 +183,20 @@ fun SearchScreen(
                         .align(Alignment.Center)
                         .size(22.dp),
                 )
+            }
+            if (showFilter) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(bottom = 4.dp),
+                ) {
+                    items(choices.size, key = { choices[it].name }) { i ->
+                        val choice = choices[i]
+                        app.tvplayer.ui.components.ChoiceChip(
+                            label = if (choice == SearchOnly.ALL) choice.label else "${choice.label} (${counts[choice] ?: 0})",
+                            selected = only == choice,
+                        ) { only = choice }
+                    }
+                }
             }
         }
         when {
@@ -202,31 +232,6 @@ fun SearchScreen(
             ).joinToString(" · ")
         }
         Label(text = status, style = AppType.caption, color = colors.textDim)
-
-        // Only films, series, channels or people, when there's a lot found.
-        var only by remember { mutableStateOf(memory.only) }
-        LaunchedEffect(only) { memory.only = only }
-        val allTitles = list.orEmpty().filter { it.kind != ChannelEntity.KIND_LIVE }
-        val allLive = list.orEmpty().filter { it.kind == ChannelEntity.KIND_LIVE }
-        if (text.length >= 2 && list != null && (allTitles.isNotEmpty() || allLive.isNotEmpty() || people.isNotEmpty())) {
-            val counts = mapOf(
-                SearchOnly.ALL to allTitles.size + allLive.size + people.size,
-                SearchOnly.FILMS to allTitles.count { it.kind == ChannelEntity.KIND_MOVIE },
-                SearchOnly.SERIES to allTitles.count { it.kind == ChannelEntity.KIND_SERIES },
-                SearchOnly.CHANNELS to allLive.size,
-                SearchOnly.PEOPLE to people.size,
-            )
-            val choices = SearchOnly.entries.filter { it == SearchOnly.ALL || it == only || (counts[it] ?: 0) > 0 }
-            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(choices.size, key = { choices[it].name }) { i ->
-                    val choice = choices[i]
-                    app.tvplayer.ui.components.ChoiceChip(
-                        label = if (choice == SearchOnly.ALL) choice.label else "${choice.label} (${counts[choice] ?: 0})",
-                        selected = only == choice,
-                    ) { only = choice }
-                }
-            }
-        }
 
         // Results as tiles: films and series as posters (OK opens their page), people, then live channels.
         val titles = when (only) {

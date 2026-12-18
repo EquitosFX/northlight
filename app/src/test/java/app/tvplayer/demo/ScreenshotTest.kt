@@ -588,6 +588,21 @@ class ScreenshotTest {
         press("back")
         expectHidden("OK to watch", "Back closes the browse banner")
         expectPanel(open = false, step = "Back from browsing stays full screen")
+        // Up, OK: switch to that channel; Right twice jumps straight back to the last one.
+        press("up")
+        press("ok")
+        expectHidden("OK to watch", "OK on the browse banner switches channel")
+        press("right")
+        expectShown("again: back to Atlas News", "The banner says Right again goes back to the last channel")
+        shot("09a2-banner-back-hint")
+        press("right")
+        expectShown("Back to Atlas News", "Right twice jumps back to the last channel")
+        // Holding OK makes the channel a favourite (and holding it again takes it off).
+        holdOk()
+        expectShown("favourites", "Holding OK while watching adds or removes a favourite")
+        shot("09a3-hold-ok-favourite")
+        holdOk()
+        settle(8)
         press("ok")
         expectShown("Subtitles", "OK shows the player controls")
         expectShown("Channels", "The controls offer the channel list")
@@ -1334,6 +1349,20 @@ class ScreenshotTest {
         println("  skip times from: ${app.container.intros.lastSources}")
     }
 
+    /** Holding OK on a Home tile: quick actions without opening it (here, a channel: favourite, or off Recent channels). */
+    @Test fun holdOkOnHomeTiles() {
+        open(Dest.HOME)
+        press("right")
+        moveTo("Meridian One", "down", max = 10, step = "Down to a channel tile on Home")
+        holdOk()
+        expectShown("Remove from Recent channels", "Holding OK on a channel tile offers to take it off Recent channels")
+        expectShown("favourites", "Holding OK on a channel tile offers to favourite it")
+        shot("03c-home-tile-actions")
+        rule.onNodeWithText("Cancel").performClick()
+        settle()
+        expectHidden("Remove from Recent channels", "Cancel closes the quick actions")
+    }
+
     /** Quit part-way through the questions. */
     @Test fun movieNightQuit() {
         open(Dest.MOVIE_NIGHT)
@@ -1791,7 +1820,7 @@ class ScreenshotTest {
         val resting = darkShare(pixelCopy())
         println("  black share at rest on Search: $resting%")
         for ((label, key) in listOf("open a film" to "down", "back to search" to "back", "open again" to "ok", "back again" to "back")) {
-            if (key == "down") { press("down", "down"); watchFrames(label, "ok") } else watchFrames(label, key)
+            if (key == "down") { press("down"); watchFrames(label, "ok") } else watchFrames(label, key)
         }
     }
 
@@ -1805,7 +1834,7 @@ class ScreenshotTest {
         press("ok")
         type("atlas")
         press("back")
-        press("down", "down")
+        press("down")
         println("  search result highlighted: \"${focusedText()}\"")
         // Full screen, the video fills it (black here, with no real video), so that step isn't checked.
         watchFrames("play the channel", "ok", check = false)
@@ -1918,9 +1947,8 @@ class ScreenshotTest {
         // Only series (or films, channels, people): the filter under the search box.
         press("back")
         expectShown("Everything", "Search results can be filtered")
-        press("down")
-        moveTo("Everything", "left", max = 5, step = "Down from the search box to the filter")
-        moveTo("Series (", "right", max = 5, step = "Along to Series")
+        // The filter is beside the search box (Right, past the microphone), so Down goes straight to the results.
+        moveTo("Series (", "right", max = 6, step = "Right from the search box along to Series")
         press("ok")
         expectShown("The Archivist", "Only series: the series are shown")
         expectHidden("The Quiet Orchard", "Only series: films are left out")
@@ -1928,15 +1956,15 @@ class ScreenshotTest {
         moveTo("Everything", "left", max = 5, step = "Back to Everything")
         press("ok")
         expectShown("The Quiet Orchard", "Everything again: films are back")
-        press("up")
+        press("left", "left")
         press("ok")
         type("the")
         // Finishing typing remembers the search.
         press("back")
         // Results start at the top, with films and series.
         expectShown("Films and series", "Search results start at the top, with films and series")
-        // Opening a result and coming back returns to the search, on that result (past the filter).
-        press("down", "down")
+        // Opening a result and coming back returns to the search, on that result.
+        press("down")
         val openedResult = focusedText()
         press("ok")
         expectHidden("Recent searches", "A search result opens its page")
@@ -1944,7 +1972,7 @@ class ScreenshotTest {
         expectShown("Films and series", "Back from a result returns to the search")
         expectFocus(openedResult, "Back from a result highlights it again")
         // Spaces and punctuation don't matter: run together, spaced out, or words in another order.
-        press("up", "up")
+        press("up")
         press("ok")
         type("quietorchard")
         expectShown("The Quiet Orchard", "Searching with no spaces still finds the film")

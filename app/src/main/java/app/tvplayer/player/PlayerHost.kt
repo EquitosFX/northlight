@@ -254,6 +254,24 @@ private fun FullScreenLayer(
         browseToken++
     }
 
+    // A short note at the top right (a favourite added, back to the last channel).
+    var notice by remember { mutableStateOf<String?>(null) }
+    var noticeToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(noticeToken) {
+        if (notice == null) return@LaunchedEffect
+        delay(NOTICE_MILLIS)
+        notice = null
+    }
+    fun say(text: String) {
+        notice = text
+        noticeToken++
+    }
+    // Right shows the banner; Right again while it's up jumps back to the last channel.
+    val lastRight = remember { longArrayOf(0L) }
+    // Holding OK (rather than pressing it) makes the channel a favourite, or not.
+    val okHeld = remember { booleanArrayOf(false) }
+    val okDown = remember { booleanArrayOf(false) }
+
     // Back from full screen shrinks the picture; with nothing playing it just closes.
     BackHandler { if (controller.current == null) onClose() else onMinimise() }
     BackHandler(enabled = browsing != null) { browsing = null }
@@ -268,7 +286,35 @@ private fun FullScreenLayer(
             .focusRequester(surfaceFocus)
             .onKeyEvent { event ->
                 // While the channel list or the controls are open, they handle the keys.
-                if (listOpen || controlsOpen || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (listOpen || controlsOpen) return@onKeyEvent false
+                val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                // OK, when not choosing a channel from the banner: acted on when let go, so holding it can
+                // mean something else (favourite).
+                if (ok && browsing == null) {
+                    val native = event.nativeKeyEvent
+                    when (event.type) {
+                        KeyEventType.KeyDown -> if (native.repeatCount == 0) {
+                            okDown[0] = true
+                            okHeld[0] = false
+                        } else if (okDown[0] && !okHeld[0]) {
+                            okHeld[0] = true
+                            controller.current?.let { channel ->
+                                val was = channel.key in controller.favourites
+                                controller.toggleFavourite(channel)
+                                say(if (was) "Removed ${channel.name} from favourites" else "★ ${channel.name} added to favourites")
+                            }
+                        }
+                        KeyEventType.KeyUp -> if (okDown[0]) {
+                            okDown[0] = false
+                            if (!okHeld[0]) {
+                                if (controller.status == PlaybackStatus.Failed || controller.status is PlaybackStatus.LiveIdle) controller.retry() else controlsOpen = true
+                            }
+                            okHeld[0] = false
+                        }
+                    }
+                    return@onKeyEvent true
+                }
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val browsed = browsing
                 if (browsed != null) {
                     when (event.key) {
@@ -301,18 +347,32 @@ private fun FullScreenLayer(
                         controller.zap(-1)
                         true
                     }
-                    // OK opens the player controls: pause, rewind, live, subtitles, audio, channels.
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (controller.status == PlaybackStatus.Failed || controller.status is PlaybackStatus.LiveIdle) controller.retry() else controlsOpen = true
-                        true
-                    }
+                    // (OK, opening the player controls, is handled above, when it's let go.)
                     // Left opens the channel list.
                     Key.DirectionLeft -> {
                         if (!controller.lineup.isEmpty) listOpen = true
                         true
                     }
-                    Key.DirectionRight, Key.Info -> {
+                    Key.DirectionRight -> {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val before = controller.previousChannel
+                        if (now - lastRight[0] < AGAIN_MILLIS && before != null && controller.backToPrevious()) {
+                            say("Back to ${before.name}")
+                            lastRight[0] = 0L
+                        } else {
+                            lastRight[0] = now
+                            controller.showBanner()
+                        }
+                        true
+                    }
+                    Key.Info -> {
                         controller.showBanner()
+                        true
+                    }
+                    // The remote's Last (or Recall) key, where it has one.
+                    Key.LastChannel -> {
+                        val before = controller.previousChannel
+                        if (before != null && controller.backToPrevious()) say("Back to ${before.name}")
                         true
                     }
                     Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
@@ -340,6 +400,17 @@ private fun FullScreenLayer(
             InfoBanner(controller = controller, modifier = Modifier.align(Alignment.BottomCenter))
         }
         StatusMessage(status = controller.status, problem = controller.problem, film = controller.vod != null, modifier = Modifier.align(Alignment.Center))
+        notice?.let { text ->
+            Label(
+                text = text,
+                style = AppType.label,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 28.dp, end = 32.dp)
+                    .glass(AppTheme.colors.card, RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
 
         val channel = controller.current
         if (controlsOpen && channel != null) {
@@ -668,6 +739,16 @@ private fun InfoBanner(controller: LivePlayerController, modifier: Modifier = Mo
                     if (details.isNotEmpty()) {
                         Label(text = details, style = AppType.caption, color = colors.textDim)
                     }
+                    // The quickest ways about, said once the banner's up.
+                    val back = controller.previousChannel?.takeIf { it.key != channel.key }
+                    Label(
+                        text = listOfNotNull(
+                            back?.let { "▶ again: back to ${it.name}" },
+                            if (channel.key in controller.favourites) "★ Favourite · hold OK to remove" else "Hold OK: favourite",
+                        ).joinToString("  ·  "),
+                        style = AppType.caption,
+                        color = colors.textFaint,
+                    )
                 }
             }
         }
@@ -1075,6 +1156,10 @@ private const val BANNER_MILLIS = 5_000L
 
 /** How long the browse banner stays up after the last press. */
 private const val BROWSE_MILLIS = 8_000L
+/** How long a note at the top right stays. */
+private const val NOTICE_MILLIS = 3_000L
+/** A second Right within this long of the first jumps back to the last channel. */
+private const val AGAIN_MILLIS = 4_000L
 private const val LOADING_DELAY_MILLIS = 600L
 private const val SKIP_MILLIS = 10_000L
 

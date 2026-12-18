@@ -693,7 +693,20 @@ class LivePlayerController(
         }
     }
 
+    /** The channel watched before this one, for jumping straight back (Right twice, or the remote's Last key). */
+    var previousChannel by mutableStateOf<LineupChannel?>(null)
+        private set
+
+    /** Back to the channel watched before this one (and this one becomes the one to come back to). */
+    fun backToPrevious(): Boolean {
+        val before = previousChannel ?: return false
+        if (before.key == current?.key) return false
+        tune(before)
+        return true
+    }
+
     fun tune(channel: LineupChannel) {
+        current?.takeIf { it.key != channel.key }?.let { previousChannel = it }
         leaveVod()
         cancelRecovery()
         // For Settings › Updates and diagnostics › Speed: from choosing a channel to its picture showing.

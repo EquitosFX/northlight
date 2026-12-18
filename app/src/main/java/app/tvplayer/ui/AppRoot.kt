@@ -189,6 +189,9 @@ fun AppRoot(
         }
     }
 
+    // A tile held on Home or Recents, whose quick actions are showing.
+    var heldTile by remember { mutableStateOf<Tile?>(null) }
+
     // The Christmas splash: only when Skyfall has just opened in the Christmas theme, once.
     var christmasSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(themeId) {
@@ -1186,6 +1189,7 @@ fun AppRoot(
                         .focusable(),
                 )
                 CompositionLocalProvider(
+                    app.tvplayer.ui.home.LocalTileHold provides { tile -> heldTile = tile },
                     LocalWatched provides watchedMarks,
                     app.tvplayer.ui.vod.LocalMyList provides container.myList,
                     LocalPosterLookup provides posterLookup,
@@ -1612,6 +1616,18 @@ fun AppRoot(
                 closed()
             }
         }
+        // Holding OK on a tile on Home or Recents: its quick actions.
+        heldTile?.let { tile ->
+            TileActions(
+                tile = tile,
+                favourite = tile.channelKey?.let { it in favouriteKeys } == true,
+                onFavourite = { key -> scope.launch { container.channels.toggleFavourite(key) } },
+                onForget = { key -> scope.launch { container.channels.forgetWatched(key) } },
+                onRemoveResume = { url -> scope.launch { container.channels.clearProgress(url) } },
+                onStartOver = { item -> playVod(item.copy(fromStart = true)) },
+                onDismiss = { heldTile = null },
+            )
+        }
         // Opening in the Christmas theme: the snowy logo for a moment, over everything (it takes no keys).
         if (christmasSplash == true && mode != PlayerMode.FULL) ChristmasSplashLayer { christmasSplash = false }
     }
@@ -1624,4 +1640,42 @@ private fun ChristmasSplashLayer(onDone: () -> Unit) = app.tvplayer.ui.theme.Chr
 @Composable
 private fun TopInset(content: @Composable () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().padding(top = 14.dp)) { content() }
+}
+
+/**
+ * Holding OK on a Home or Recents tile: for a channel, favourite it or take it off Recent channels; for a
+ * film or episode part-watched, start it over or take it off Continue watching; for a suggested title, My
+ * list and watched (as holding OK on a poster). One press each, without opening anything first.
+ */
+@Composable
+private fun TileActions(
+    tile: Tile,
+    favourite: Boolean,
+    onFavourite: (String) -> Unit,
+    onForget: (String) -> Unit,
+    onRemoveResume: (String) -> Unit,
+    onStartOver: (VodItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val open = tile.open
+    if (open != null) {
+        app.tvplayer.ui.vod.TitleActionsDialog(row = open, onDismiss = onDismiss)
+        return
+    }
+    val buttons = buildList {
+        tile.channelKey?.let { key ->
+            add(app.tvplayer.ui.components.DialogButton(if (favourite) "Remove from favourites" else "★ Add to favourites") { onFavourite(key); onDismiss() })
+            add(app.tvplayer.ui.components.DialogButton("Remove from Recent channels") { onForget(key); onDismiss() })
+        }
+        tile.vod?.let { item ->
+            add(app.tvplayer.ui.components.DialogButton("Start over") { onDismiss(); onStartOver(item) })
+            add(app.tvplayer.ui.components.DialogButton("Remove from Continue watching") { onRemoveResume(item.url); onDismiss() })
+        }
+        add(app.tvplayer.ui.components.DialogButton("Cancel", onClick = onDismiss))
+    }
+    if (buttons.size == 1) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    app.tvplayer.ui.components.AppDialog(title = tile.title, overline = "QUICK ACTIONS", buttons = buttons, onDismiss = onDismiss)
 }

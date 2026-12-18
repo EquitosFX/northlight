@@ -63,6 +63,25 @@ class M3uParserTest {
     }
 
     @Test
+    fun kodiAndJsonHeadersAreRead() {
+        val result = parse(
+            """
+            #EXTINF:-1,Kodi Channel
+            #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiAgent&Referer=http%3A%2F%2Fk.example%2F
+            http://host.example/k.m3u8
+            #EXTINF:-1,Json Channel
+            #EXTHTTP:{"User-Agent":"JsonAgent","Referer":"http://j.example/"}
+            http://host.example/j.m3u8
+            """.trimIndent(),
+        )
+        val (kodi, json) = result.entries
+        assertEquals("KodiAgent", kodi.userAgent)
+        assertEquals("http://k.example/", kodi.referrer)
+        assertEquals("JsonAgent", json.userAgent)
+        assertEquals("http://j.example/", json.referrer)
+    }
+
+    @Test
     fun groupTitleWinsOverExtGrp() {
         val result = parse(
             """

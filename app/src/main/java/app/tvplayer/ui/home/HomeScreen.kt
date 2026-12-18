@@ -329,13 +329,21 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
     }
 }
 
+/**
+ * Holding OK on a tile on Home or Recents: what to do with it (favourite a channel, take it off Recent
+ * channels, take a film off Continue watching), without opening it first. Null where nothing's offered.
+ */
+val LocalTileHold = androidx.compose.runtime.staticCompositionLocalOf<((Tile) -> Unit)?> { null }
+
 @Composable
 private fun TileCard(tile: Tile, onClick: () -> Unit) {
     val colors = AppTheme.colors
     val art = Color(tile.color)
+    val hold = LocalTileHold.current
 
     FocusSurface(
         onClick = onClick,
+        onLongClick = hold?.let { { it(tile) } },
         modifier = Modifier.size(width = 163.dp, height = 92.dp),
         shape = RoundedCornerShape(9.dp),
         container = art,

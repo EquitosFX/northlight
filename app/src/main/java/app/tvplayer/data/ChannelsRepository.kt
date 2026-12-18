@@ -433,6 +433,9 @@ class ChannelsRepository(
 
     suspend fun clearProgress(url: String) = db.progress().delete(url)
 
+    /** Takes a channel off Recent channels (it comes back next time it's watched). */
+    suspend fun forgetWatched(key: String) = db.history().remove(key)
+
     /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
     private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
 
