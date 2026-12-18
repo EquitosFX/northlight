@@ -1768,7 +1768,7 @@ class ScreenshotTest {
         val resting = darkShare(pixelCopy())
         println("  black share at rest on Search: $resting%")
         for ((label, key) in listOf("open a film" to "down", "back to search" to "back", "open again" to "ok", "back again" to "back")) {
-            if (key == "down") { press("down"); watchFrames(label, "ok") } else watchFrames(label, key)
+            if (key == "down") { press("down", "down"); watchFrames(label, "ok") } else watchFrames(label, key)
         }
     }
 
@@ -1782,7 +1782,7 @@ class ScreenshotTest {
         press("ok")
         type("atlas")
         press("back")
-        press("down")
+        press("down", "down")
         println("  search result highlighted: \"${focusedText()}\"")
         // Full screen, the video fills it (black here, with no real video), so that step isn't checked.
         watchFrames("play the channel", "ok", check = false)
@@ -1912,8 +1912,8 @@ class ScreenshotTest {
         press("back")
         // Results start at the top, with films and series.
         expectShown("Films and series", "Search results start at the top, with films and series")
-        // Opening a result and coming back returns to the search, on that result.
-        press("down")
+        // Opening a result and coming back returns to the search, on that result (past the filter).
+        press("down", "down")
         val openedResult = focusedText()
         press("ok")
         expectHidden("Recent searches", "A search result opens its page")
@@ -1921,7 +1921,7 @@ class ScreenshotTest {
         expectShown("Films and series", "Back from a result returns to the search")
         expectFocus(openedResult, "Back from a result highlights it again")
         // Spaces and punctuation don't matter: run together, spaced out, or words in another order.
-        press("up")
+        press("up", "up")
         press("ok")
         type("quietorchard")
         expectShown("The Quiet Orchard", "Searching with no spaces still finds the film")
