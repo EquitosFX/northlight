@@ -699,8 +699,11 @@ class LivePlayerController(
 
     /** Back to the channel watched before this one (and this one becomes the one to come back to). */
     fun backToPrevious(): Boolean {
-        val before = previousChannel ?: return false
-        if (before.key == current?.key) return false
+        val remembered = previousChannel ?: return false
+        if (remembered.key == current?.key) return false
+        // The playlist may have been reloaded since (new address) or the channel removed with its playlist.
+        val before = lineup.channels.firstOrNull { it.key == remembered.key }
+            ?: run { previousChannel = null; return false }
         tune(before)
         return true
     }
