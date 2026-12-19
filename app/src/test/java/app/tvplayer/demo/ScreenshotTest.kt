@@ -1335,6 +1335,11 @@ class ScreenshotTest {
         repeat(3) { ViewingHabits.record(channel.key) }
         open(Dest.HOME)
         settle()
+        // It comes after Continue watching and My list: down to it.
+        press("right")
+        repeat(6) {
+            if (rule.onAllNodesWithText("Usually on around now").fetchSemanticsNodes().isEmpty()) press("down")
+        }
         expectShown("Usually on around now", "Home offers the channels usually watched at this time")
         shot("01d-home-usually-on")
     }

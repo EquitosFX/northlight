@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -76,6 +77,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val firstFocus = remember { FocusRequester() }
+    val belowBanner = remember { FocusRequester() }
     val autoFocus = LocalAutoFocus.current
     LaunchedEffect(Unit) { if (autoFocus()) runCatching { firstFocus.requestFocus() } }
 
@@ -89,13 +91,22 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Hero(hero = hero, primaryFocus = firstFocus) }
-        if (onChristmas != null) item(key = "christmas") { ChristmasBanner(onClick = onChristmas) }
+        // Down from the banner lands on the first tile of the row under it (not whichever sits under its middle).
+        val firstRail = rails.firstOrNull { it.tiles.isNotEmpty() }
+        if (onChristmas != null) item(key = "christmas") {
+            ChristmasBanner(onClick = onChristmas, down = if (firstRail != null) belowBanner else null)
+        }
         for (rail in rails) {
             if (rail.tiles.isNotEmpty()) {
                 item(key = rail.title) {
                     // Along a rail, the usual TV scrolling.
                     CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
-                        Rail(title = rail.title, tiles = rail.tiles, onTileClick = onTile)
+                        Rail(
+                            title = rail.title,
+                            tiles = rail.tiles,
+                            onTileClick = onTile,
+                            firstFocus = if (onChristmas != null && rail === firstRail) belowBanner else null,
+                        )
                     }
                 }
             }
@@ -308,7 +319,7 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
 }
 
 @Composable
-internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit = {}) {
+internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit = {}, firstFocus: FocusRequester? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Label(
             text = title,
@@ -322,8 +333,12 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Keyed, so a rail that gains or loses a tile keeps the rest as they are rather than rebuilding them.
-            itemsIndexed(tiles, key = { index, tile -> if (tiles.count { it.title == tile.title } == 1) "t:${tile.title}" else "i:$index" }) { _, tile ->
-                TileCard(tile = tile, onClick = { onTileClick(tile) })
+            itemsIndexed(tiles, key = { index, tile -> if (tiles.count { it.title == tile.title } == 1) "t:${tile.title}" else "i:$index" }) { index, tile ->
+                TileCard(
+                    tile = tile,
+                    onClick = { onTileClick(tile) },
+                    modifier = if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
+                )
             }
         }
     }
@@ -336,7 +351,7 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
 val LocalTileHold = androidx.compose.runtime.staticCompositionLocalOf<((Tile) -> Unit)?> { null }
 
 @Composable
-private fun TileCard(tile: Tile, onClick: () -> Unit) {
+private fun TileCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     val art = Color(tile.color)
     val hold = LocalTileHold.current
@@ -344,7 +359,7 @@ private fun TileCard(tile: Tile, onClick: () -> Unit) {
     FocusSurface(
         onClick = onClick,
         onLongClick = hold?.let { { it(tile) } },
-        modifier = Modifier.size(width = 163.dp, height = 92.dp),
+        modifier = modifier.size(width = 163.dp, height = 92.dp),
         shape = RoundedCornerShape(9.dp),
         container = art,
         focusedContainer = art,
@@ -402,7 +417,7 @@ private fun TileCard(tile: Tile, onClick: () -> Unit) {
  * lights along the top and snow drifting across (still on the Google boxes, moving on the Shield).
  */
 @Composable
-private fun ChristmasBanner(onClick: () -> Unit) {
+private fun ChristmasBanner(onClick: () -> Unit, down: FocusRequester?) {
     val animate = app.tvplayer.ui.theme.LocalFestive.current.animate
     val gold = androidx.compose.ui.graphics.Color(0xFFFFD27A)
     val white = androidx.compose.ui.graphics.Color.White
@@ -412,7 +427,8 @@ private fun ChristmasBanner(onClick: () -> Unit) {
         modifier = Modifier
             .padding(horizontal = SideMargin, vertical = 6.dp)
             .fillMaxWidth()
-            .height(138.dp),
+            .height(138.dp)
+            .then(if (down != null) Modifier.focusProperties { this.down = down } else Modifier),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
         container = androidx.compose.ui.graphics.Color(0xFF6E0C1A),
         focusedContainer = red,

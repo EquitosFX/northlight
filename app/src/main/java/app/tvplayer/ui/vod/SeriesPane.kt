@@ -180,11 +180,14 @@ internal fun SeriesPane(
     // Every season's episodes, one row under another (Down moves from one season to the next).
     val bySeason = remember(episodes) { episodes.groupBy { it.season } }
     // TMDB's episode details, fetched by each season's row as it appears.
-    val tmdbBySeason = remember(series.id) { androidx.compose.runtime.mutableStateMapOf<Int, Map<Int, TmdbEpisode>>() }
+    // (Made once and kept by series and season, rather than made anew for each series: a new one written to
+    // by a season's fetch before the screen had caught up crashed the page now and then.)
+    val tmdbCache = remember { androidx.compose.runtime.mutableStateMapOf<Pair<Long, Int>, Map<Int, TmdbEpisode>>() }
+    val seriesKey = series.id
     // Another TMDB title chosen: its episode names and pictures, not the old one's.
     var seasonsFor by remember(series.id) { mutableStateOf<Long?>(null) }
     LaunchedEffect(info?.tmdbId) {
-        if (seasonsFor != null && seasonsFor != info?.tmdbId) tmdbBySeason.clear()
+        if (seasonsFor != null && seasonsFor != info?.tmdbId) tmdbCache.keys.removeAll { it.first == seriesKey }
         seasonsFor = info?.tmdbId
     }
     // The episode the description talks about: the one highlighted below, else the one the button plays.
@@ -314,7 +317,7 @@ internal fun SeriesPane(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // The episode in view: which one, what it's about, the ratings and details.
-                    val tmdb = described?.let { tmdbBySeason[it.season]?.get(it.number) }
+                    val tmdb = described?.let { tmdbCache[seriesKey to it.season]?.get(it.number) }
                     if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
                     // The playlist's own episode name first (it's the episode that plays); TMDB's where it has none.
                     val episodeTitle = described?.let { ownEpisodeName(it.title, series.name) } ?: tmdb?.name
@@ -431,17 +434,17 @@ internal fun SeriesPane(
             // ── Every season's episodes, as rows of picture cards: Down goes on to the next season ──
             for (number in seasons) {
                 val rowEpisodes = bySeason[number].orEmpty()
-                LaunchedEffect(info?.tmdbId, number) {
+                LaunchedEffect(seriesKey, info?.tmdbId, number) {
                     val id = info?.tmdbId ?: return@LaunchedEffect
-                    if (number !in tmdbBySeason) {
+                    if ((seriesKey to number) !in tmdbCache) {
                         val got = metadata.season(id, number)
                         // A season far longer or shorter than the playlist's is another show's: not used.
                         val mine = rowEpisodes.size
                         val differs = mine >= 3 && got.isNotEmpty() && kotlin.math.abs(got.size - mine) > maxOf(3, mine / 2)
-                        tmdbBySeason[number] = if (differs) emptyMap() else got.associateBy { it.number }
+                        tmdbCache[seriesKey to number] = if (differs) emptyMap() else got.associateBy { it.number }
                     }
                 }
-                val seasonTmdb = tmdbBySeason[number].orEmpty()
+                val seasonTmdb = tmdbCache[seriesKey to number].orEmpty()
                 Label(
                     text = (if (number == 0) "Specials" else "Season $number") + " · ${rowEpisodes.size} episodes",
                     style = AppType.title,
