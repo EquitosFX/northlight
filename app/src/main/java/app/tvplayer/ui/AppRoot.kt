@@ -135,8 +135,6 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 /** "Name · S1 E2" at the end of a saved title marks an episode. */
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
 
-private val shortcuts = listOf("Live TV", "TV guide", "Films", "Series", "Search")
-private const val HOLIDAY_SHORTCUT = "❄ Christmas"
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
@@ -1077,8 +1075,8 @@ fun AppRoot(
     }
     val homeRails = listOf(
         HomeRail("Continue watching", continueWatching),
-        HomeRail("Usually on around now", usualTiles),
         HomeRail("My list", savedRail),
+        HomeRail("Usually on around now", usualTiles),
         HomeRail("On TV today", airingRail),
         HomeRail("Christmas films and series", christmasRail),
     ) + suggestions + listOf(
@@ -1211,19 +1209,10 @@ fun AppRoot(
                     Dest.HOME -> HomeScreen(
                         hero = hero,
                         rails = homeRails,
-                        // In season, the Holiday Collection joins the shortcuts.
-                        shortcuts = if (Christmas.inSeason(java.time.LocalDate.now())) shortcuts + HOLIDAY_SHORTCUT else shortcuts,
+                        // In season, a big banner for the Christmas collection under the hero. (The old
+                        // Live TV / TV guide / Films / Series / Search buttons were the menu's items again.)
+                        onChristmas = if (Christmas.inSeason(java.time.LocalDate.now())) ({ goTo(Dest.CHRISTMAS) }) else null,
                         onTile = { tile -> openTile(tile) },
-                        onShortcut = { label ->
-                            when (label) {
-                                "Live TV" -> play(null)
-                                "TV guide" -> goTo(Dest.GUIDE)
-                                "Films" -> goTo(Dest.FILMS)
-                                "Series" -> goTo(Dest.SERIES)
-                                "Search" -> goTo(Dest.SEARCH)
-                                HOLIDAY_SHORTCUT -> goTo(Dest.CHRISTMAS)
-                            }
-                        },
                     )
                     Dest.RECENTS -> TopInset {
                         // The big carry-on tiles use the film's or show's wide picture where TMDB has one.

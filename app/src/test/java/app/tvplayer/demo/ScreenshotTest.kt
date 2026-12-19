@@ -372,12 +372,18 @@ class ScreenshotTest {
         expectShown("Live: Meridian One", "The hero's live button names the channel it opens")
         shot("02-home-browsing")
 
-        press("down", "down")
-        expectFocus("Ember Valley", "Down to Continue watching")
+        // No row of Live TV / TV guide / Films / Series / Search buttons: they're the menu's items.
+        expectHidden("Live TV", "Home has no shortcut buttons repeating the menu")
         if (Christmas.inSeason(LocalDate.now())) {
             press("down")
+            expectFocus("Christmas collection", "Down from the hero to the big Christmas banner")
+            shot("03d-home-christmas-banner")
+        }
+        press("down")
+        expectFocus("Ember Valley", "Down to Continue watching")
+        if (Christmas.inSeason(LocalDate.now())) {
+            moveTo("Paper Moons", "down", max = 3, step = "Down to the Christmas row")
             expectShown("Christmas films and series", "The seasonal row, from November")
-            expectFocus("Paper Moons", "Down to the Christmas row")
             shot("03b-home-christmas")
         }
         press("down")
@@ -429,28 +435,26 @@ class ScreenshotTest {
 
     @Test fun homeShortcuts() {
         open(Dest.HOME)
-        press("right", "down")
-        expectFocus("Live TV", "Down from the hero to the shortcuts")
-        press("right", "right")
-        expectFocus("Films", "Along the shortcuts")
+        // Films from the menu, then Back to Home.
+        moveTo("Films", "down", max = 6, step = "Down the menu to Films")
         press("ok")
-        expectShown("New releases", "The Films shortcut opens Films")
-        expectHidden("CARRY ON WATCHING", "The Films shortcut leaves Home")
+        expectShown("New releases", "Films opens from the menu")
+        expectHidden("CARRY ON WATCHING", "Films leaves Home")
         open2Guide()
     }
 
-    /** Back to Home from Films, then the TV Guide shortcut. */
+    /** Back to Home from Films, then the TV Guide from the menu. */
     private fun open2Guide() {
         // Back once returns to the menu, again goes Home.
         press("back", "back")
         expectShown("CARRY ON WATCHING", "Back from Films returns to Home")
         expectFocus("Home", "The menu highlight follows Back to Home")
-        press("right", "down", "right")
-        expectFocus("TV Guide", "The TV Guide shortcut")
+        press("down")
+        expectFocus("TV Guide", "TV guide is next in the menu")
         press("ok")
         // It opens on the categories; OK on one shows its listings.
-        expectShown("Meridian One", "The TV Guide shortcut opens the guide")
-        expectFocus("All channels", "The TV Guide shortcut opens on the categories")
+        expectShown("Meridian One", "The TV guide opens from the menu")
+        expectFocus("All channels", "The TV guide opens on the categories")
         press("ok")
         expectHidden("Favourites", "OK on a category shows just the listings")
     }
@@ -2158,9 +2162,9 @@ class ScreenshotTest {
         christmasCountdown(LocalDate.now())?.let { expectShown(it, "Home counts down to Christmas in the Christmas theme") }
         shot("25d-theme-christmas-browsing")
         if (Christmas.inSeason(LocalDate.now())) {
-            // The Holiday Collection, from the shortcuts.
+            // The Holiday Collection, from the big banner under the hero.
             press("down")
-            moveTo("Christmas", "right", max = 8, step = "Along the shortcuts to the Holiday collection")
+            expectFocus("Christmas collection", "Down to the Christmas banner")
             press("ok")
             settle(6)
             expectShown("Christmas", "The Holiday collection opens with Christmas rows")
@@ -2169,7 +2173,7 @@ class ScreenshotTest {
             settle()
             shot("25f-holiday-collection-tile")
             press("back")
-            expectShown("Live TV", "Back from the Holiday collection returns Home")
+            expectShown("CARRY ON WATCHING", "Back from the Holiday collection returns Home")
         }
     }
 }

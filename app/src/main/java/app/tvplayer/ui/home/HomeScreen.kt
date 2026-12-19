@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.Logo
@@ -70,9 +71,8 @@ private val HeroTopRoom = 40.dp
 fun HomeScreen(
     hero: HomeHero,
     rails: List<HomeRail>,
-    shortcuts: List<String>,
+    onChristmas: (() -> Unit)?,
     onTile: (Tile) -> Unit,
-    onShortcut: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -89,7 +89,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Hero(hero = hero, primaryFocus = firstFocus) }
-        item { ShortcutRow(labels = shortcuts, onClick = onShortcut) }
+        if (onChristmas != null) item(key = "christmas") { ChristmasBanner(onClick = onChristmas) }
         for (rail in rails) {
             if (rail.tiles.isNotEmpty()) {
                 item(key = rail.title) {
@@ -258,13 +258,13 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
             app.tvplayer.ui.theme.christmasCountdown(java.time.LocalDate.now())?.let { countdown ->
                 Label(
                     text = "❄  $countdown",
-                    style = AppType.label,
+                    style = AppType.headline,
                     color = colors.onAccent,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 40.dp, end = 32.dp)
+                        .padding(top = 44.dp, end = 32.dp)
                         .background(colors.accent, androidx.compose.foundation.shape.RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
                 )
             }
         }
@@ -397,16 +397,69 @@ private fun TileCard(tile: Tile, onClick: () -> Unit) {
     }
 }
 
+/**
+ * The Christmas collection, as a big festive banner under the hero: deep red into pine green, fairy
+ * lights along the top and snow drifting across (still on the Google boxes, moving on the Shield).
+ */
 @Composable
-private fun ShortcutRow(labels: List<String>, onClick: (String) -> Unit) {
-    Row(
+private fun ChristmasBanner(onClick: () -> Unit) {
+    val animate = app.tvplayer.ui.theme.LocalFestive.current.animate
+    val gold = androidx.compose.ui.graphics.Color(0xFFFFD27A)
+    val white = androidx.compose.ui.graphics.Color.White
+    val red = androidx.compose.ui.graphics.Color(0xFFB3142B)
+    FocusSurface(
+        onClick = onClick,
         modifier = Modifier
+            .padding(horizontal = SideMargin, vertical = 6.dp)
             .fillMaxWidth()
-            .padding(horizontal = SideMargin, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        labels.forEach { label ->
-            app.tvplayer.ui.components.AppButton(text = label, modifier = Modifier.weight(1f), onClick = { onClick(label) })
+            .height(138.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        container = androidx.compose.ui.graphics.Color(0xFF6E0C1A),
+        focusedContainer = red,
+        focusScale = 1.03f,
+    ) { focused ->
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(
+                            if (focused) red else androidx.compose.ui.graphics.Color(0xFF8E0E1F),
+                            androidx.compose.ui.graphics.Color(0xFF5A0A14),
+                            androidx.compose.ui.graphics.Color(0xFF0F4D2E),
+                        ),
+                    ),
+                ),
+        )
+        app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize(), animate = animate, count = 14)
+        app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(30.dp), animate = animate)
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxWidth()
+                .padding(start = 30.dp, end = 30.dp, top = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            Label(text = "❄", style = AppType.display.copy(fontSize = 56.sp, lineHeight = 60.sp), color = white)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Label(text = "THE CHRISTMAS COLLECTION", style = AppType.overline, color = gold)
+                Label(text = "Festive films and series, all in one place", style = AppType.detailTitle, color = white)
+                app.tvplayer.ui.theme.christmasCountdown(java.time.LocalDate.now())?.let {
+                    Label(text = it, style = AppType.bodyLarge, color = white.copy(alpha = 0.85f))
+                }
+            }
+            Label(
+                text = "Open  ›",
+                style = AppType.titleLarge,
+                color = if (focused) red else white,
+                modifier = Modifier
+                    .background(
+                        if (focused) white else white.copy(alpha = 0.16f),
+                        androidx.compose.foundation.shape.RoundedCornerShape(50),
+                    )
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            )
         }
     }
 }
