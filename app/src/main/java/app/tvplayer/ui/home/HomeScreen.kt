@@ -165,8 +165,11 @@ fun RecentsScreen(channels: List<Tile>, resume: List<Tile>, onTile: (Tile) -> Un
 private fun ResumeCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     val art = Color(tile.color)
+    val hold = LocalTileHold.current
     FocusSurface(
         onClick = onClick,
+        // Holding OK: start over, or take it off Continue watching.
+        onLongClick = hold?.let { { it(tile) } },
         modifier = modifier.aspectRatio(16f / 9f),
         shape = RoundedCornerShape(10.dp),
         container = art,
@@ -269,13 +272,13 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
             app.tvplayer.ui.theme.christmasCountdown(java.time.LocalDate.now())?.let { countdown ->
                 Label(
                     text = "❄  $countdown",
-                    style = AppType.headline,
+                    style = AppType.titleLarge.copy(fontSize = 17.sp, lineHeight = 21.sp),
                     color = colors.onAccent,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 44.dp, end = 32.dp)
+                        .padding(top = 42.dp, end = 32.dp)
                         .background(colors.accent, androidx.compose.foundation.shape.RoundedCornerShape(50))
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }
@@ -365,8 +368,8 @@ private fun TileCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modif
         focusedContainer = art,
         outlined = false,
     ) {
-        if (tile.vod != null && tile.logo != null) {
-            // Films and episodes fill the card with their artwork.
+        if ((tile.vod != null || tile.open != null) && tile.logo != null) {
+            // Films and episodes (to carry on with, or suggested) fill the card with their artwork.
             AsyncImage(
                 model = tile.logo,
                 contentDescription = null,

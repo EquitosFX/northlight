@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -285,6 +286,10 @@ internal fun SeriesPane(
                     ),
                 ),
         )
+        // The Christmas theme's fairy lights along the top, as on every page.
+        if (app.tvplayer.ui.theme.LocalFestive.current.on) {
+            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
+        }
 
         app.tvplayer.ui.components.PageColumn(
             modifier = Modifier
@@ -595,7 +600,15 @@ private fun EpisodeCard(
 ) {
     val colors = AppTheme.colors
     val watched = episode.url in LocalWatched.current
-    Column(modifier = Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    // Highlighting an episode brings the whole card into view, its name and details under the picture too,
+    // not just the picture (which left the details below the bottom of the screen).
+    val wholeCard = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    Column(
+        modifier = Modifier
+            .width(220.dp)
+            .bringIntoViewRequester(wholeCard),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         FocusSurface(
             onClick = onClick,
             modifier = modifier
@@ -605,7 +618,14 @@ private fun EpisodeCard(
             container = colors.card,
             outlined = false,
         ) { focused ->
-            LaunchedEffect(focused) { if (focused) onFocus() }
+            LaunchedEffect(focused) {
+                if (focused) {
+                    onFocus()
+                    // After the picture's own scroll into view has had its frame.
+                    withFrameNanos { }
+                    runCatching { wholeCard.bringIntoView() }
+                }
+            }
             val image = tmdb?.still ?: fallbackImage
             if (image != null) {
                 AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

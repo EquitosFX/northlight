@@ -1628,7 +1628,15 @@ private fun ChristmasSplashLayer(onDone: () -> Unit) = app.tvplayer.ui.theme.Chr
 /** Space above screens without full-bleed artwork. Home, Films and Series run their artwork to the top edge. */
 @Composable
 private fun TopInset(content: @Composable () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize().padding(top = 14.dp)) { content() }
+    // In the Christmas theme every page has the fairy lights along its top, as Home and the films and
+    // series pages do, with room made under them so they never sit over the page's own heading.
+    val festive = app.tvplayer.ui.theme.LocalFestive.current.on
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().padding(top = if (festive) 34.dp else 14.dp)) { content() }
+        if (festive) {
+            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
+        }
+    }
 }
 
 /**

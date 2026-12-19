@@ -331,10 +331,13 @@ fun VodScreen(
             AsyncImage(model = backdrop, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
     }
+    // The Christmas theme's fairy lights along the top, as on every other page.
+    val festive = app.tvplayer.ui.theme.LocalFestive.current.on
+    if (festive) app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = SideMargin, end = SideMargin, top = 18.dp),
+            .padding(start = SideMargin, end = SideMargin, top = if (festive) 36.dp else 18.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         LazyColumn(

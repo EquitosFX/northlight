@@ -86,7 +86,9 @@ fun AppButton(
         modifier = modifier.height(height),
         shape = Pill,
         container = when (style) {
-            ButtonStyle.PRIMARY -> colors.accent
+            // Only a tint until it's highlighted, so the solid colour always means "this one's highlighted"
+            // (a solid main button looked highlighted beside the one that really was).
+            ButtonStyle.PRIMARY -> colors.accent.copy(alpha = 0.28f)
             ButtonStyle.SECONDARY -> colors.glass
             ButtonStyle.QUIET -> Color.Transparent
         },
@@ -97,7 +99,7 @@ fun AppButton(
             text = text,
             style = AppType.button,
             color = when {
-                focused || style == ButtonStyle.PRIMARY -> colors.onAccent
+                focused -> colors.onAccent
                 style == ButtonStyle.QUIET -> colors.textDim
                 else -> colors.text
             },

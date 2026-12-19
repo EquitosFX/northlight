@@ -144,6 +144,11 @@ internal fun FilmPane(
             }
         }
 
+        // The Christmas theme's fairy lights along the top, as on every page.
+        if (app.tvplayer.ui.theme.LocalFestive.current.on) {
+            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
+        }
+
         // The page scrolls, so "Films like" can sit below the cast. Back up to the buttons, it returns to
         // the top so the title shows again.
         val pageScroll = androidx.compose.foundation.rememberScrollState()

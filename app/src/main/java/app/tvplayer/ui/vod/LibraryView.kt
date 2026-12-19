@@ -251,6 +251,22 @@ internal fun LibraryView(
         if (highlighted != null) delay(350)
         value = runCatching { metadata.lookup(pick.name, pick.kind) }.getOrNull()
     }
+    // The title art for what's on screen is fetched ahead, a little at a time while the remote is quiet, so
+    // highlighting a film shows its artwork straight away rather than its name first and then the artwork.
+    val logoContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(kind, filled.size, resume.size) {
+        delay(1_500)
+        val ahead = (resume.map { it.pick() } + filled.flatMap { shelf -> shelves?.get(shelf.id).orEmpty().take(LOGOS_AHEAD_PER_ROW).map { it.pick(null) } })
+            .distinctBy { it.name to it.kind }
+            .take(LOGOS_AHEAD)
+        for (pick in ahead) {
+            app.tvplayer.ui.components.Quiet.await()
+            val found = runCatching { metadata.lookup(pick.name, pick.kind) }.getOrNull() ?: continue
+            val id = found.tmdbId ?: continue
+            val url = runCatching { metadata.titleLogo(id, pick.kind == ChannelEntity.KIND_SERIES) }.getOrNull() ?: continue
+            coil.Coil.imageLoader(logoContext).enqueue(coil.request.ImageRequest.Builder(logoContext).data(url).build())
+        }
+    }
     val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId), info?.tmdbId) {
         val id = info?.tmdbId
         value = metadata.peekLogo(id)
@@ -905,20 +921,33 @@ private fun QualityBadge(text: String, modifier: Modifier = Modifier) {
 /** The title's logo artwork from TMDB, or its name in large type when there's none. */
 @Composable
 private fun TitleArt(logo: String?, title: String) {
+    // Always the same space, artwork or name, so the details under it never jump as the artwork arrives;
+    // the name shows until the artwork has actually loaded, then the artwork fades in over it.
     var failed by remember(logo) { mutableStateOf(false) }
-    if (logo != null && !failed) {
-        AsyncImage(
-            model = logo,
-            contentDescription = title,
-            contentScale = ContentScale.Fit,
-            alignment = Alignment.CenterStart,
-            onError = { failed = true },
-            modifier = Modifier.size(width = 330.dp, height = 82.dp),
-        )
-    } else {
-        Label(text = title, style = AppType.display.copy(fontSize = 38.sp, lineHeight = 42.sp), maxLines = 2)
+    var loaded by remember(logo) { mutableStateOf(false) }
+    Box(modifier = Modifier.size(width = 430.dp, height = 86.dp), contentAlignment = Alignment.CenterStart) {
+        if (logo == null || failed || !loaded) {
+            Label(text = title, style = AppType.display.copy(fontSize = 38.sp, lineHeight = 42.sp), maxLines = 2)
+        }
+        if (logo != null && !failed) {
+            AsyncImage(
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(logo)
+                    .crossfade(200)
+                    .build(),
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.CenterStart,
+                onSuccess = { loaded = true },
+                onError = { failed = true },
+                modifier = Modifier.size(width = 330.dp, height = 82.dp),
+            )
+        }
     }
 }
+
+private const val LOGOS_AHEAD_PER_ROW = 8
+private const val LOGOS_AHEAD = 60
 
 /**
  * The featured artwork. On boxes with the power for it, it drifts and grows very slowly (as on the

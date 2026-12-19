@@ -1376,6 +1376,16 @@ class ScreenshotTest {
         rule.onNodeWithText("Cancel").performClick()
         settle()
         expectHidden("Remove from Recent channels", "Cancel closes the quick actions")
+        // Holding OK on Continue watching takes it off there and then, without opening Films or Series.
+        moveTo("Ember Valley", "up", max = 10, step = "Up to Continue watching")
+        press("right")
+        expectFocus("Cobalt Street", "Along Continue watching")
+        holdOk()
+        expectShown("Remove from Continue watching", "Holding OK on Continue watching offers to remove it")
+        shot("03e-home-continue-watching-hold")
+        rule.onNodeWithText("Remove from Continue watching").performClick()
+        settle()
+        expectHidden("Cobalt Street · S1 E3", "Removed from Continue watching straight from Home")
     }
 
     /** Quit part-way through the questions. */
