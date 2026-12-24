@@ -195,7 +195,7 @@ fun SearchScreen(
                 value = query,
                 onValueChange = { query = it },
                 onDone = { history.add(query) },
-                label = "Channels, films, series and people",
+                label = "Channels, films, series, people and what's on TV",
                 placeholder = "Press OK to type",
                 modifier = Modifier
                     .width(430.dp)

@@ -938,7 +938,7 @@ private fun Header(
         ).joinToString(" · ")
         val now = System.currentTimeMillis()
         val hint = when {
-            now in programme.start until programme.stop -> if ((channel.catchupDays ?: 0) > 0) "On now · OK to watch · hold OK to start it again" else "On now · OK to watch"
+            now in programme.start until programme.stop -> if ((channel.catchupDays ?: 0) > 0) "On now · OK to watch · hold OK to watch from the start" else "On now · OK to watch"
             programme.stop <= now && Catchup.available(channel.catchupDays, programme.start, programme.stop, now) ->
                 "Catch-up · OK to watch from the start"
             programme.stop <= now -> "Catch-up isn't available on this channel"

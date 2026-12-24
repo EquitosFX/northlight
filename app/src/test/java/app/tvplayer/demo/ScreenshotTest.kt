@@ -537,7 +537,7 @@ class ScreenshotTest {
         expectHidden("Favourites", "The categories step aside in the listings")
         if (isCategory(focusedText())) problems += "OK on a category: focus stayed on the categories"
         // Holding OK on what's on now, on a channel with catch-up, offers it from the start.
-        expectShown("hold OK to start it again", "The guide says a programme can be started again")
+        expectShown("hold OK to watch from the start", "The guide says a programme can be started again")
         holdOk()
         expectShown("Watch from the start", "Holding OK on what's on now offers it from its beginning")
         expectShown("Watch live", "Holding OK offers it live too")

@@ -346,8 +346,8 @@ fun PlayerControls(
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
                     .width(360.dp)
-                    // Frosted glass over the picture.
-                    .glass(colors.groundBottom, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp), solid = 0.82f)
+                    // Frosted glass over the picture (solid enough that the buttons behind don't show through the words).
+                    .glass(colors.groundBottom, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp), solid = 0.95f)
                     .padding(horizontal = 20.dp, vertical = 28.dp),
             ) {
                 when (panel) {
@@ -363,7 +363,8 @@ fun PlayerControls(
                             extra = if (live) null else "Find on OpenSubtitles…" to { panel = Panel.FIND },
                             onDone = { panel = Panel.NONE },
                         )
-                        SubtitleTimingRows(controller)
+                        // (Only where there are subtitles to move.)
+                        if (remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_TEXT).isNotEmpty() }) SubtitleTimingRows(controller)
                     }
                     // Scrolls: the tracks, lip sync and the volume boost don't all fit at once.
                     Panel.AUDIO -> Column(
