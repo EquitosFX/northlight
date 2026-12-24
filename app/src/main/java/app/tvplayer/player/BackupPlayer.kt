@@ -54,6 +54,8 @@ data class BackupStream(
     val startMs: Long = 0,
     /** The viewer's lip-sync setting, in milliseconds. */
     val audioDelayMs: Int = 0,
+    /** Subtitles moved against the picture, in milliseconds (positive: later). */
+    val subtitleDelayMs: Int = 0,
     /** Counts the times it's been opened again (after the network dropped). */
     val opened: Int = 0,
 )
@@ -135,6 +137,7 @@ fun BackupPlayerLayer(
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     if (stream.audioDelayMs != 0) runCatching { player.setAudioDelay(stream.audioDelayMs * 1_000L) }
+                    if (stream.subtitleDelayMs != 0) runCatching { player.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
                     layout?.keepScreenOn = true
                     playing = true
                     state = "Playing with the backup player"

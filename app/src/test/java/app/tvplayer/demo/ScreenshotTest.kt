@@ -536,9 +536,19 @@ class ScreenshotTest {
         press("ok")
         expectHidden("Favourites", "The categories step aside in the listings")
         if (isCategory(focusedText())) problems += "OK on a category: focus stayed on the categories"
-        // Holding OK on a programme adds its channel to Favourites (without playing it); again takes it off.
+        // Holding OK on what's on now, on a channel with catch-up, offers it from the start.
+        expectShown("hold OK to start it again", "The guide says a programme can be started again")
+        holdOk()
+        expectShown("Watch from the start", "Holding OK on what's on now offers it from its beginning")
+        expectShown("Watch live", "Holding OK offers it live too")
+        shot("07m-guide-restart")
+        rule.onNodeWithText("Cancel").performClick()
+        settle()
+        expectHidden("Watch from the start", "Cancel closes the choices")
+        // On a channel without catch-up, holding OK adds it to Favourites (without playing it); again takes it off.
+        press("down", "down", "down", "down")
         val heldOn = focusedText()
-        if (!isShown("★ Favourite · hold OK")) expectShown("Hold OK to make it a favourite", "The guide says how to add a favourite")
+        if (!isShown("★ Favourite · hold OK to remove")) expectShown("Hold OK to make it a favourite", "The guide says how to add a favourite")
         // What's saved, read straight from the database (the screen catches up a moment later).
         fun savedFavourites() = runBlocking(Dispatchers.IO) { app.container.channels.favouriteKeys.first() }
         val before = savedFavourites()
@@ -548,6 +558,7 @@ class ScreenshotTest {
         shot("07a-guide-favourite")
         holdOk()
         if (savedFavourites() != before) problems += "Holding OK again should undo it"
+        press("up", "up", "up", "up")
         // Down keeps to what's on now, whatever the lengths of the programmes above
         // (the demo guide changes with the time of day, so this checks the header says "On now").
         val startedOn = focusedText()
@@ -660,7 +671,8 @@ class ScreenshotTest {
         }
         // Down to the options, on the first of them.
         press("down")
-        expectFocus("Subtitles", "Down from Play goes to the first option")
+        expectFocus("From the start", "Down from Play goes to the first option: here, the programme from its beginning")
+        shot("09b7-player-options")
         // Atlas News comes in two copies: the Stream button lists them, and choosing one plays it first from then on.
         moveTo("Stream", "right", max = 8, step = "Along the options to Stream")
         press("ok")
@@ -1996,6 +2008,22 @@ class ScreenshotTest {
         println("  $step: black share per frame: ${shares.joinToString(" ")}; focus now \"${focusedText()}\"")
         val worst = shares.drop(1).maxOrNull() ?: 0
         if (check && worst >= 60) problems += "$step: a frame was ${worst}% black"
+    }
+
+    /** Programmes in the TV guide are found by name: on now, coming up (OK reminds), and catch-up. */
+    @Test fun searchOnTv() {
+        open(Dest.SEARCH)
+        press("right")
+        press("ok")
+        type("news at")
+        expectShown("On TV (", "Search finds programmes in the TV guide")
+        expectShown("News at One", "Search finds News at One")
+        press("back")
+        moveTo("On TV (", "right", max = 6, step = "Along the filter to On TV")
+        press("ok")
+        shot("18d-search-on-tv")
+        press("down")
+        expectFocus("News at One", "Down to the programmes found")
     }
 
     @Test fun search() {

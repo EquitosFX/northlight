@@ -11,6 +11,9 @@ class AudioDelay {
     /** Positive: the sound comes later; negative: earlier. */
     @Volatile var micros: Long = 0
 
+    /** Subtitles moved against the picture. Positive: later; negative: earlier. */
+    @Volatile var subtitleMicros: Long = 0
+
     /**
      * Surround sound decoded by this box (Settings › Player) rather than passed to the TV or
      * soundbar as it is. Passed through, some soundbars pop and crackle while paused.
@@ -46,6 +49,14 @@ private class DelayedAudioSink(sink: AudioSink, private val delay: AudioDelay) :
     }
 }
 
+/** Gives the subtitles a clock shifted by [delay], so they come earlier or later than the picture. */
+@UnstableApi
+private class ShiftedSubtitles(renderer: androidx.media3.exoplayer.Renderer, private val delay: AudioDelay) :
+    androidx.media3.exoplayer.ForwardingRenderer(renderer) {
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) = super.render(positionUs - delay.subtitleMicros, elapsedRealtimeUs)
+    override fun resetPosition(positionUs: Long) = super.resetPosition(positionUs - delay.subtitleMicros)
+}
+
 /**
  * The player's decoders: the TV box's own first, then the built-in FFmpeg decoder for sound it
  * can't handle (common on Google TV for Dolby Digital and MPEG layer 2 sound), plus lip sync.
@@ -54,6 +65,18 @@ private class DelayedAudioSink(sink: AudioSink, private val delay: AudioDelay) :
 class DelayedAudioRenderersFactory(context: Context, private val delay: AudioDelay) : DefaultRenderersFactory(context) {
     init {
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
+    }
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: androidx.media3.exoplayer.text.TextOutput,
+        outputLooper: android.os.Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<androidx.media3.exoplayer.Renderer>,
+    ) {
+        val made = ArrayList<androidx.media3.exoplayer.Renderer>()
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, made)
+        made.forEach { out += ShiftedSubtitles(it, delay) }
     }
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? =

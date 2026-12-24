@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
 /** How far the row of buttons reaches past the words above it, at each end. */
 private val ButtonRowOverhang = 6.dp
 
-enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE, SPEED }
+enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE, SPEED, RESTART }
 
 private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, SPEED, EPISODES }
 
@@ -281,6 +281,13 @@ fun PlayerControls(
                         .then(if (which != null) Modifier.focusRequester(panelButtons.getValue(which)) else Modifier)
                         .focusProperties { up = playFocus }
                 }
+                // What's on now, from its beginning (where the channel has catch-up, or this box has it recorded).
+                if (live && controller.restartFrom != null) {
+                    ControlButton(ControlIcon.RESTART, "From the start", modifier = option()) {
+                        controller.restartProgramme()
+                        onHide()
+                    }
+                }
                 // A series: every episode, to jump to any (the next one first).
                 if (!live && controller.episodes.isNotEmpty()) {
                     ControlButton(ControlIcon.CHANNELS, "Episodes", modifier = option(Panel.EPISODES)) { panel = Panel.EPISODES }
@@ -343,14 +350,20 @@ fun PlayerControls(
                     .padding(horizontal = 20.dp, vertical = 28.dp),
             ) {
                 when (panel) {
-                    Panel.SUBTITLES -> TrackPanel(
-                        heading = "Subtitles",
-                        controller = controller,
-                        type = C.TRACK_TYPE_TEXT,
-                        focus = panelFocus,
-                        extra = if (live) null else "Find on OpenSubtitles…" to { panel = Panel.FIND },
-                        onDone = { panel = Panel.NONE },
-                    )
+                    Panel.SUBTITLES -> Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        TrackPanel(
+                            heading = "Subtitles",
+                            controller = controller,
+                            type = C.TRACK_TYPE_TEXT,
+                            focus = panelFocus,
+                            extra = if (live) null else "Find on OpenSubtitles…" to { panel = Panel.FIND },
+                            onDone = { panel = Panel.NONE },
+                        )
+                        SubtitleTimingRows(controller)
+                    }
                     // Scrolls: the tracks, lip sync and the volume boost don't all fit at once.
                     Panel.AUDIO -> Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -637,6 +650,10 @@ private fun DrawScope.drawIcon(icon: ControlIcon, tint: Color) {
             drawPath(triangle(w * 0.12f, w * 0.72f, true), tint)
             drawRect(tint, Offset(w * 0.74f, h * 0.15f), Size(w * 0.14f, h * 0.7f))
         }
+        ControlIcon.RESTART -> {
+            drawRect(tint, Offset(w * 0.1f, h * 0.15f), Size(w * 0.12f, h * 0.7f))
+            drawPath(triangle(w * 0.28f, w * 0.88f, false), tint)
+        }
         ControlIcon.SPEED -> {
             // A dial with its needle.
             drawArc(tint, startAngle = 150f, sweepAngle = 240f, useCenter = false, topLeft = Offset(w * 0.1f, h * 0.16f), size = Size(w * 0.8f, h * 0.8f), style = Stroke(width = w * 0.09f, cap = StrokeCap.Round))
@@ -823,6 +840,34 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
                 }
             }
         }
+    }
+}
+
+/** Subtitles that come too early or too late (often ones downloaded for a different copy): moved a quarter of a second at a time. */
+@Composable
+private fun SubtitleTimingRows(controller: LivePlayerController) {
+    val colors = AppTheme.colors
+    val ms = controller.subtitleDelayMs
+    val seconds = "%.2f".format(Locale.UK, kotlin.math.abs(ms) / 1000f).trimEnd('0').trimEnd('.')
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Subtitle timing", style = AppType.title)
+        Label(
+            text = when {
+                ms == 0 -> "As they come"
+                ms > 0 -> "$seconds seconds later"
+                else -> "$seconds seconds earlier"
+            },
+            style = AppType.label,
+            color = if (ms == 0) colors.textDim else colors.accent,
+        )
+        PanelRow(text = "Earlier (− ¼ second)", selected = false) { controller.changeSubtitleDelay(-250) }
+        PanelRow(text = "Later (+ ¼ second)", selected = false) { controller.changeSubtitleDelay(+250) }
+        if (ms != 0) PanelRow(text = "Back to normal", selected = false) { controller.changeSubtitleDelay(-ms) }
+        Label(
+            text = "Kept for this ${if (controller.vod != null) "film or series" else "channel"} only.",
+            style = AppType.caption,
+            color = colors.textFaint,
+        )
     }
 }
 

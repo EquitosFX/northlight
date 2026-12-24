@@ -316,13 +316,31 @@ fun AppRoot(
         }
     }
 
+    // Catch-up carries on: the channel being watched from catch-up, and what follows each programme.
+    var catchupChannel by remember { mutableStateOf<app.tvplayer.core.live.LineupChannel?>(null) }
+
+    /** A programme already shown (or on now) from its beginning, from the channel's catch-up. */
+    fun openCatchup(channel: LineupChannel, programme: ProgrammeEntity) {
+        catchupChannel = channel
+        scope.launch {
+            try {
+                val shift = container.settings.catchupOffsetMinutes.first()
+                // The copy of the channel playing now goes first: it's the one known to work.
+                val playing = controller.playingRow?.id?.takeIf { controller.current?.key == channel.key }
+                val item = container.playlists.catchupItem(channel, programme, shift, preferId = playing)
+                // The player must be driven from the main thread.
+                withContext(Dispatchers.Main) { playVod(item) }
+            } catch (e: Exception) {
+                notice = container.playlists.explainError(e)
+            }
+        }
+    }
+
     // Kept here so Films and Series reopen where the viewer left them after watching something.
     val filmsState = remember { VodBrowseState() }
     val seriesState = remember { VodBrowseState() }
     val documentariesState = remember { VodBrowseState() }
     val holidayState = remember { VodBrowseState() }
-    // Catch-up carries on: the channel being watched from catch-up, and what follows each programme.
-    var catchupChannel by remember { mutableStateOf<app.tvplayer.core.live.LineupChannel?>(null) }
     LaunchedEffect(controller) {
         controller.catchupNext = next@{ finished ->
             val plan = finished.catchupPlan ?: return@next
@@ -369,7 +387,7 @@ fun AppRoot(
             }
             withContext(Dispatchers.Main) {
                 catchupChannel = channel
-                notice = "Rewound into catch-up: ${programme.title}."
+                notice = if (at - programme.start < 5_000) "From the start: ${programme.title}." else "Rewound into catch-up: ${programme.title}."
                 playVod(item, startAt = at - programme.start)
             }
             true
@@ -1472,6 +1490,15 @@ fun AppRoot(
                         metadata = container.metadata,
                         voiceToken = voiceToken,
                         memory = searchMemory,
+                        reminders = reminderIds,
+                        onProgramme = { found ->
+                            val now = System.currentTimeMillis()
+                            when {
+                                now in found.programme.start until found.programme.stop -> playKey(found.channel.key)
+                                found.programme.stop <= now -> openCatchup(found.channel, found.programme)
+                                else -> toggleReminder(found.channel, found.programme)
+                            }
+                        },
                         onPerson = { chosen ->
                             holdFocus()
                             person = chosen
@@ -1508,21 +1535,7 @@ fun AppRoot(
                             memory = guideMemory,
                             settings = container.settings,
                             metadata = container.metadata,
-                            onCatchup = { channel, programme ->
-                                catchupChannel = channel
-                                scope.launch {
-                                    try {
-                                        val shift = container.settings.catchupOffsetMinutes.first()
-                                        // The copy of the channel playing now goes first: it's the one known to work.
-                                        val playing = controller.playingRow?.id?.takeIf { controller.current?.key == channel.key }
-                                        val item = container.playlists.catchupItem(channel, programme, shift, preferId = playing)
-                                        // The player must be driven from the main thread.
-                                        withContext(Dispatchers.Main) { playVod(item) }
-                                    } catch (e: Exception) {
-                                        notice = container.playlists.explainError(e)
-                                    }
-                                }
-                            },
+                            onCatchup = { channel, programme -> openCatchup(channel, programme) },
                         )
                     }
                     Dest.SETTINGS -> TopInset {

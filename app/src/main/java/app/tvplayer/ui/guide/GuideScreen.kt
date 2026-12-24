@@ -165,6 +165,12 @@ class GuideMemory {
 /** The programme the viewer is on, for the header. A null programme means the channel has no guide data. */
 private data class Focused(val channel: LineupChannel, val programme: ProgrammeEntity?)
 
+/** Whether what's on now can be watched from its beginning: the channel keeps catch-up. */
+private fun canRestart(on: Focused): Boolean {
+    val programme = on.programme ?: return false
+    return (on.channel.catchupDays ?: 0) > 0 && System.currentTimeMillis() in programme.start until programme.stop
+}
+
 /** Up or Down in the grid: the row to move to, and the time whose programme to land on there. */
 private data class Jump(val row: Int, val time: Long)
 
@@ -434,6 +440,8 @@ fun GuideScreen(
     val autoFocusGuide = LocalAutoFocus.current
     LaunchedEffect(Unit) { if (listings && autoFocusGuide()) openAfterSwitch++ }
     val favouriteScope = rememberCoroutineScope()
+    // What OK was held on, whose choices are showing.
+    var heldOn by remember { mutableStateOf<Focused?>(null) }
 
     // Back, down the list: straight to the top channel, at the same time. Back on the top channel
     // brings the categories back.
@@ -582,6 +590,25 @@ fun GuideScreen(
                 modifier = Modifier.padding(horizontal = SideMargin, vertical = 12.dp),
             )
         }
+        heldOn?.let { on ->
+            val programme = on.programme
+            val favourite = on.channel.key in favourites
+            app.tvplayer.ui.components.AppDialog(
+                title = programme?.title ?: on.channel.name,
+                overline = "ON NOW · ${on.channel.name}",
+                width = 700.dp,
+                buttons = listOfNotNull(
+                    programme?.let { app.tvplayer.ui.components.DialogButton("Watch from the start") { heldOn = null; onCatchup(on.channel, it) } },
+                    app.tvplayer.ui.components.DialogButton("Watch live") { heldOn = null; onPlay(on.channel) },
+                    app.tvplayer.ui.components.DialogButton(if (favourite) "Remove from favourites" else "★ Add to favourites") {
+                        heldOn = null
+                        favouriteScope.launch { channels.toggleFavourite(on.channel.key) }
+                    },
+                    app.tvplayer.ui.components.DialogButton("Cancel") { heldOn = null },
+                ),
+                onDismiss = { heldOn = null },
+            )
+        }
         val nowLineColor = colors.accent
         LazyColumn(
             contentPadding = PaddingValues(start = SideMargin, end = ListingsEndMargin, top = 4.dp, bottom = 24.dp),
@@ -689,7 +716,13 @@ fun GuideScreen(
                     notWorking = channel.key in notWorking,
                     cache = programmeCache,
                     favourite = channel.key in favourites,
-                    onFavourite = { favouriteScope.launch { channels.toggleFavourite(channel.key) } },
+                    // Holding OK favourites the channel; on something that can be watched from its beginning,
+                    // it offers that first.
+                    onFavourite = {
+                        val on = focusedState.value
+                        if (on != null && canRestart(on)) heldOn = on else favouriteScope.launch { channels.toggleFavourite(channel.key) }
+                    },
+                    holdOpens = { focusedState.value?.let(::canRestart) == true },
                 )
             }
         }
@@ -872,7 +905,12 @@ private fun Header(
             Logo(url = channel.logo, modifier = Modifier.size(width = 38.dp, height = 26.dp))
             Label(text = "${channel.number} · ${channel.name}", style = AppType.title, color = colors.textDim)
             Label(
-                text = (if (channel.key in favourites) "★ Favourite · hold OK to remove" else "Hold OK to make it a favourite") +
+                text = (when {
+                    // (Holding OK offers its choices there, the favourite among them.)
+                    canRestart(focused) -> if (channel.key in favourites) "★ Favourite · hold OK for more" else "Hold OK for more"
+                    channel.key in favourites -> "★ Favourite · hold OK to remove"
+                    else -> "Hold OK to make it a favourite"
+                }) +
                     "  ·  Hold ◀ ▶ to change day",
                 style = AppType.label,
                 color = if (channel.key in favourites) colors.accent else colors.textFaint,
@@ -900,7 +938,7 @@ private fun Header(
         ).joinToString(" · ")
         val now = System.currentTimeMillis()
         val hint = when {
-            now in programme.start until programme.stop -> "On now · OK to watch"
+            now in programme.start until programme.stop -> if ((channel.catchupDays ?: 0) > 0) "On now · OK to watch · hold OK to start it again" else "On now · OK to watch"
             programme.stop <= now && Catchup.available(channel.catchupDays, programme.start, programme.stop, now) ->
                 "Catch-up · OK to watch from the start"
             programme.stop <= now -> "Catch-up isn't available on this channel"
@@ -1024,6 +1062,7 @@ private fun GuideRow(
     cache: ProgrammeCache? = null,
     favourite: Boolean = false,
     onFavourite: (() -> Unit)? = null,
+    holdOpens: () -> Boolean = { false },
 ) {
     val colors = AppTheme.colors
     // Only the row being moved to notices the move.
@@ -1091,6 +1130,7 @@ private fun GuideRow(
             onCatchup = onCatchup,
             onRemind = onRemind,
             onFavourite = onFavourite,
+            holdOpens = holdOpens,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
@@ -1132,6 +1172,8 @@ private fun ProgrammeRow(
     onCatchup: (ProgrammeEntity) -> Unit,
     onRemind: (ProgrammeEntity) -> Unit,
     onFavourite: (() -> Unit)?,
+    /** Whether holding OK here opens a choice (acted on when it's let go) rather than doing something at once. */
+    holdOpens: () -> Boolean = { false },
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
@@ -1233,10 +1275,14 @@ private fun ProgrammeRow(
                                     held[0] = false
                                 } else if (!held[0] && onFavourite != null) {
                                     held[0] = true
-                                    onFavourite()
+                                    // (A pop-up waits until OK is let go, or letting go would choose from it.)
+                                    if (!holdOpens()) onFavourite()
                                 }
                             }
-                            KeyEventType.KeyUp -> if (held[0]) held[0] = false else act()
+                            KeyEventType.KeyUp -> if (held[0]) {
+                                held[0] = false
+                                if (holdOpens()) onFavourite?.invoke()
+                            } else act()
                         }
                         return@onPreviewKeyEvent true
                     }

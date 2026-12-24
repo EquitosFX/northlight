@@ -179,6 +179,31 @@ class ChannelsRepository(
         return db.programmes().inRange(playlistId, guideId, now, now + 1).firstOrNull()
     }
 
+    /** A programme found by its name, and the channel it's on (with how many other channels show it at the same time). */
+    data class FoundProgramme(val channel: LineupChannel, val programme: ProgrammeEntity, val alsoOn: Int = 0)
+
+    /**
+     * Programmes in the TV guide with [text]'s words in their title: on now first, then coming up, then ones
+     * already shown that catch-up can still play.
+     */
+    suspend fun searchProgrammes(text: String, limit: Int = 60): List<FoundProgramme> = withContext(Dispatchers.IO) {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return@withContext emptyList()
+        val pattern = "%" + words.joinToString("%") { it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") } + "%"
+        val now = System.currentTimeMillis()
+        val found = db.programmes().titled(pattern, now - 7 * 24 * HOUR, now + 8 * 24 * HOUR)
+        if (found.isEmpty()) return@withContext emptyList()
+        val byGuide = lineup().channels.filter { it.guideId != null }.groupBy { it.playlistId to it.guideId!! }
+        val shown = found.flatMap { p -> byGuide[p.playlistId to p.channelGuideId].orEmpty().map { it to p } }
+            .filter { (channel, p) -> p.stop > now || app.tvplayer.core.catchup.Catchup.available(channel.catchupDays, p.start, p.stop, now) }
+            // The same showing on several channels (HD and +0 copies, other regions) is one result.
+            .groupBy { (_, p) -> p.title.lowercase() to p.start }
+            .map { (_, same) -> FoundProgramme(same.first().first, same.first().second, same.distinctBy { it.first.key }.size - 1) }
+        val (over, rest) = shown.partition { it.programme.stop <= now }
+        val (on, later) = rest.partition { it.programme.start <= now }
+        (on + later.sortedBy { it.programme.start } + over.sortedByDescending { it.programme.start }).take(limit)
+    }
+
     /** What's on now on several channels (each by its playlist and guide id), asked for in one go. */
     suspend fun nowOnAll(channels: List<Pair<Long, String?>>): Map<Pair<Long, String>, ProgrammeEntity> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()

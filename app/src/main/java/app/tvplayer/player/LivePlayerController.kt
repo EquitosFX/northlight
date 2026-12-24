@@ -346,6 +346,8 @@ class LivePlayerController(
         audioDelay.micros = delay * 1_000L
         boostDb = key?.let { titlePrefs.getInt(BOOST + it, 0) } ?: 0
         audioDelay.decodeForBoost = boostDb > 0
+        subtitleDelayMs = key?.let { titlePrefs.getInt(SUBS_DELAY + it, 0) } ?: 0
+        audioDelay.subtitleMicros = subtitleDelayMs * 1_000L
         pictureFit = key?.let { titlePrefs.getString(FIT + it, null) }?.let { saved -> PictureFit.entries.firstOrNull { it.name == saved } } ?: PictureFit.WHOLE
         applyBoost()
         tracksApplied.clear()
@@ -415,6 +417,18 @@ class LivePlayerController(
         soundIsOwn = false
         audioDelayMs = globalAudioDelay
         audioDelay.micros = globalAudioDelay * 1_000L
+    }
+
+    /** Subtitles moved against the picture, in milliseconds (positive: later); kept for this film, series or channel. */
+    var subtitleDelayMs by mutableIntStateOf(0)
+        private set
+
+    fun changeSubtitleDelay(byMs: Int) {
+        subtitleDelayMs = (subtitleDelayMs + byMs).coerceIn(-MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_DELAY_MS)
+        audioDelay.subtitleMicros = subtitleDelayMs * 1_000L
+        titleKey()?.let { key ->
+            if (subtitleDelayMs == 0) titlePrefs.edit().remove(SUBS_DELAY + key).apply() else titlePrefs.edit().putInt(SUBS_DELAY + key, subtitleDelayMs).apply()
+        }
     }
 
     /** Extra loudness for a quiet channel or film, in decibels (0 is off); kept for it from now on. */
@@ -892,11 +906,11 @@ class LivePlayerController(
         vod?.let { item ->
             val plan = item.catchupPlan
             val url = if (plan != null) runCatching { plan.urlFrom(catchupOffset) }.getOrNull() ?: item.url else item.url
-            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else mediaPosition(), audioDelayMs = audioDelayMs)
+            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else mediaPosition(), audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
         }
         val channel = current ?: return null
         val row = channels.row(channel.variantIds.first()) ?: return null
-        return BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs)
+        return BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
     }
 
     /** The backup player has what's playing: this one keeps out of its way (coming back to Skyfall used to start both). */
@@ -1047,6 +1061,35 @@ class LivePlayerController(
      */
     var rewindIntoCatchup: (suspend (LineupChannel, Long) -> Boolean)? = null
     private var rewindJob: Job? = null
+
+    /** When what's on this channel started, if it can be watched from there (from this box's recording, or catch-up). */
+    val restartFrom: Long?
+        get() {
+            if (vod != null) return null
+            val now = System.currentTimeMillis()
+            val on = nowNext.firstOrNull { it.start <= now && it.stop > now } ?: return null
+            return on.start.takeIf { canRewindIntoCatchup || recordedSince(it, now) }
+        }
+
+    private fun recordedSince(start: Long, now: Long): Boolean =
+        liveSeekable && player.duration - LIVE_OFFSET_MILLIS >= now - start
+
+    /** The programme on now, from its beginning. */
+    fun restartProgramme() {
+        val start = restartFrom ?: return
+        val now = System.currentTimeMillis()
+        controlsToken++
+        if (recordedSince(start, now)) {
+            player.seekTo((player.duration - LIVE_OFFSET_MILLIS - (now - start)).coerceAtLeast(0))
+            player.play()
+            return
+        }
+        val channel = current ?: return
+        val into = rewindIntoCatchup ?: return
+        if (rewindJob?.isActive == true) return
+        // (A moment in, so it's this programme and not the end of the last.)
+        rewindJob = scope.launch { runCatching { into(channel, start + 1_000) } }
+    }
 
     /** Whether rewinding the live channel can carry on back into its catch-up. */
     val canRewindIntoCatchup: Boolean
@@ -2149,6 +2192,8 @@ class LivePlayerController(
 
         const val DELAY = "delay|"
         const val BOOST = "boost|"
+        const val SUBS_DELAY = "subsdelay|"
+        const val MAX_SUBTITLE_DELAY_MS = 10_000
         const val FIT = "fit|"
 
         /** Longer than this between progress saves counts as a jump, not watching. */

@@ -65,6 +65,10 @@ fun SearchScreen(
     voiceToken: Int = 0,
     /** The search kept while a result is open, so coming back finds it as it was. */
     memory: SearchMemory = remember { SearchMemory() },
+    /** Ids ("channelKey|start") of programmes with a reminder set. */
+    reminders: Set<String> = emptySet(),
+    /** A programme chosen from the TV guide's results: watched, played from catch-up, or a reminder set. */
+    onProgramme: (ChannelsRepository.FoundProgramme) -> Unit = {},
 ) {
     val colors = AppTheme.colors
     var query by remember { mutableStateOf(memory.query) }
@@ -142,15 +146,27 @@ fun SearchScreen(
         value = metadata.searchPeople(text)
     }
 
+    // Programmes in the TV guide with those words in their title. Read a little later than the rest, and
+    // shown last, so nothing already on screen moves when they come.
+    val onTv by produceState<List<ChannelsRepository.FoundProgramme>>(initialValue = emptyList(), text) {
+        if (text.length < 3) {
+            value = emptyList()
+            return@produceState
+        }
+        delay(700)
+        value = runCatching { channels.searchProgrammes(text) }.getOrDefault(emptyList())
+    }
+
     // Only films, series, channels or people, when there's a lot found: beside the search box, so Down
     // from the box goes straight to the results.
     var only by remember { mutableStateOf(memory.only) }
     LaunchedEffect(only) { memory.only = only }
     val allTitles = results.orEmpty().filter { it.kind != ChannelEntity.KIND_LIVE }
     val allLive = results.orEmpty().filter { it.kind == ChannelEntity.KIND_LIVE }
-    val showFilter = text.length >= 2 && results != null && (allTitles.isNotEmpty() || allLive.isNotEmpty() || people.isNotEmpty())
+    val showFilter = text.length >= 2 && results != null && (allTitles.isNotEmpty() || allLive.isNotEmpty() || people.isNotEmpty() || onTv.isNotEmpty())
     val counts = mapOf(
-        SearchOnly.ALL to allTitles.size + allLive.size + people.size,
+        SearchOnly.ALL to allTitles.size + allLive.size + people.size + onTv.size,
+        SearchOnly.TV to onTv.size,
         SearchOnly.FILMS to allTitles.count { it.kind == ChannelEntity.KIND_MOVIE },
         SearchOnly.SERIES to allTitles.count { it.kind == ChannelEntity.KIND_SERIES },
         SearchOnly.CHANNELS to allLive.size,
@@ -161,9 +177,9 @@ fun SearchScreen(
     // everything again, rather than an empty page under "12 titles". (Waits a moment: the results go
     // blank while a search is under way, and people come from TMDB a little after the titles.)
     val latestCounts by androidx.compose.runtime.rememberUpdatedState(counts)
-    LaunchedEffect(text, results, people, searching) {
+    LaunchedEffect(text, results, people, onTv, searching) {
         if (results == null || searching || text.length < 2 || only == SearchOnly.ALL) return@LaunchedEffect
-        delay(if (only == SearchOnly.PEOPLE) 1500 else 250)
+        delay(if (only == SearchOnly.PEOPLE || only == SearchOnly.TV) 1500 else 250)
         if ((latestCounts[only] ?: 0) == 0 && (latestCounts[SearchOnly.ALL] ?: 0) > 0) only = SearchOnly.ALL
     }
 
@@ -240,11 +256,12 @@ fun SearchScreen(
         val status = when {
             text.length < 2 -> if (history.items.isEmpty()) "Type at least two letters." else ""
             list == null || (searching && list.isEmpty()) -> "Searching…"
-            list.isEmpty() && people.isEmpty() -> "Nothing found for \"$text\"."
+            list.isEmpty() && people.isEmpty() && onTv.isEmpty() -> "Nothing found for \"$text\"."
             else -> listOfNotNull(
                 allTitles.size.takeIf { it > 0 }?.let { if (it == 1) "1 title" else "$it titles" },
                 allLive.size.takeIf { it > 0 }?.let { if (it == 1) "1 channel" else "$it channels" },
                 people.size.takeIf { it > 0 }?.let { if (it == 1) "1 person" else "$it people" },
+                onTv.size.takeIf { it > 0 }?.let { "$it on TV" },
             ).joinToString(" · ")
         }
         Label(text = status, style = AppType.caption, color = colors.textDim)
@@ -257,17 +274,20 @@ fun SearchScreen(
             else -> emptyList()
         }
         val liveChannels = if (only == SearchOnly.ALL || only == SearchOnly.CHANNELS) allLive else emptyList()
+        val shownTv = if (only == SearchOnly.ALL || only == SearchOnly.TV) onTv else emptyList()
         val shownPeople = if (only == SearchOnly.ALL || only == SearchOnly.PEOPLE) people else emptyList()
         val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         // The grid's items in order, to find a result's place in it.
-        val keys = remember(titles, shownPeople, liveChannels) {
+        val keys = remember(titles, shownPeople, liveChannels, shownTv) {
             buildList {
                 if (titles.isNotEmpty()) { add("h-titles"); titles.forEach { add("t${it.id}") } }
                 if (shownPeople.isNotEmpty()) { add("h-people"); shownPeople.forEach { add("p${it.id}") } }
                 if (liveChannels.isNotEmpty()) { add("h-live"); liveChannels.forEach { add("c${it.id}") } }
+                if (shownTv.isNotEmpty()) { add("h-tv"); shownTv.forEach { add("g${it.programme.id}") } }
             }
         }
         // New results always start at the top (films and series first), not wherever the grid had got to.
+        val startKeys = remember { arrayOf<List<String>>(emptyList()) }
         var returned by remember { mutableStateOf(returnKey == null) }
         LaunchedEffect(keys) {
             if (keys.isEmpty()) return@LaunchedEffect
@@ -285,7 +305,10 @@ fun SearchScreen(
                 }
                 return@LaunchedEffect
             }
-            gridState.scrollToItem(0)
+            // (Programmes arriving after the rest, at the end, don't take anyone back to the top.)
+            val start = keys.filterNot { it.startsWith("g") || it == "h-tv" }
+            if (start != startKeys[0] || only == SearchOnly.TV) gridState.scrollToItem(0)
+            startKeys[0] = start
         }
         fun tileFocus(key: String) = if (key == returnKey) Modifier.focusRequester(returnFocus) else Modifier
         val sharedTitles = remember(titles) { app.tvplayer.ui.components.Names.sharedCopies(titles) }
@@ -347,6 +370,21 @@ fun SearchScreen(
                     )
                 }
             }
+            if (shownTv.isNotEmpty()) {
+                item(key = "h-tv", span = { GridItemSpan(maxLineSpan) }) { SectionHeading("On TV") }
+                items(shownTv, key = { "g${it.programme.id}" }, span = { GridItemSpan(2.coerceAtMost(maxLineSpan)) }) { found ->
+                    ProgrammeTile(
+                        found = found,
+                        reminder = "${found.channel.key}|${found.programme.start}" in reminders,
+                        onClick = {
+                            history.add(text)
+                            opened("g${found.programme.id}")
+                            onProgramme(found)
+                        },
+                        modifier = tileFocus("g${found.programme.id}"),
+                    )
+                }
+            }
         }
     }
 }
@@ -363,7 +401,7 @@ class SearchMemory {
 }
 
 /** The filter under the search box. */
-enum class SearchOnly(val label: String) { ALL("Everything"), FILMS("Films"), SERIES("Series"), CHANNELS("Channels"), PEOPLE("People") }
+enum class SearchOnly(val label: String) { ALL("Everything"), FILMS("Films"), SERIES("Series"), CHANNELS("Channels"), PEOPLE("People"), TV("On TV") }
 
 /** The searches made before, kept on this box (the most recent twelve). */
 @androidx.compose.runtime.Stable
@@ -481,6 +519,48 @@ private fun PersonTile(person: TmdbPerson, onClick: () -> Unit) {
             style = AppType.caption,
             color = colors.textFaint,
         )
+    }
+}
+
+/** A programme found in the TV guide: when and where it's on, and what OK does with it. */
+@Composable
+private fun ProgrammeTile(found: ChannelsRepository.FoundProgramme, reminder: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = AppTheme.colors
+    val p = found.programme
+    val now = System.currentTimeMillis()
+    val day = app.tvplayer.ui.guide.relativeDay(p.start, now)
+    val whenText = listOfNotNull(day, app.tvplayer.ui.components.clockTime(p.start)).joinToString(" ")
+    FocusSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().height(88.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(Dimens.cardCorner),
+        outlined = false,
+    ) { focused ->
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Logo(url = found.channel.logo, modifier = Modifier.size(width = 46.dp, height = 34.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Label(text = p.title, style = AppType.title)
+                Label(
+                    text = found.channel.name + if (found.alsoOn > 0) " and ${found.alsoOn} more" else "",
+                    style = AppType.label,
+                    color = colors.textDim,
+                )
+                Label(
+                    text = when {
+                        now in p.start until p.stop -> "On now" + if (focused) " · OK to watch" else ""
+                        p.stop <= now -> whenText + if (focused) " · OK for catch-up" else " · catch-up"
+                        reminder -> whenText + if (focused) " · OK to cancel the reminder" else " · reminder set"
+                        else -> whenText + if (focused) " · OK to remind you" else ""
+                    },
+                    style = AppType.label,
+                    color = if (now in p.start until p.stop || reminder) colors.accent else colors.textFaint,
+                )
+            }
+        }
     }
 }
 
