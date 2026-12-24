@@ -188,6 +188,33 @@ fun PlayerControls(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                ControlButton(ControlIcon.REWIND, "5 min", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-BIG_STEP_MILLIS) }
+                ControlButton(ControlIcon.REWIND, "30 s", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-STEP_MILLIS) }
+                ControlButton(
+                    if (playing) ControlIcon.PAUSE else ControlIcon.PLAY,
+                    if (playing) "Pause" else "Play",
+                    modifier = Modifier
+                        .focusRequester(playFocus)
+                        // Down is always the first option, not whichever happens to be underneath.
+                        .focusProperties { down = optionsFocus },
+                    // When the controls open, Pause shows as highlighted: OK presses it.
+                    highlighted = resting,
+                ) { controller.togglePause() }
+                ControlButton(ControlIcon.FORWARD, "30 s", enabled = seekable && (!live || behind > 2_000)) {
+                    controller.seekBy(STEP_MILLIS)
+                }
+                ControlButton(ControlIcon.FORWARD, "5 min", enabled = seekable && (!live || behind > 2_000)) {
+                    controller.seekBy(BIG_STEP_MILLIS)
+                }
+                if (live) {
+                    ControlButton(ControlIcon.LIVE, if (behind > 2_000) "Go live" else "Live", enabled = behind > 2_000 || !playing) {
+                        controller.goLive()
+                    }
+                }
+                if (!live && controller.hasNextEpisode) {
+                    ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
+                }
+                // (At the end of the row, so both rows of buttons start level.)
                 Box(
                     modifier = Modifier
                         .size(1.dp)
@@ -239,32 +266,6 @@ fun PlayerControls(
                         .focusProperties { canFocus = resting }
                         .focusable(),
                 )
-                ControlButton(ControlIcon.REWIND, "5 min", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-BIG_STEP_MILLIS) }
-                ControlButton(ControlIcon.REWIND, "30 s", enabled = seekable || controller.canRewindIntoCatchup) { controller.seekBy(-STEP_MILLIS) }
-                ControlButton(
-                    if (playing) ControlIcon.PAUSE else ControlIcon.PLAY,
-                    if (playing) "Pause" else "Play",
-                    modifier = Modifier
-                        .focusRequester(playFocus)
-                        // Down is always the first option, not whichever happens to be underneath.
-                        .focusProperties { down = optionsFocus },
-                    // When the controls open, Pause shows as highlighted: OK presses it.
-                    highlighted = resting,
-                ) { controller.togglePause() }
-                ControlButton(ControlIcon.FORWARD, "30 s", enabled = seekable && (!live || behind > 2_000)) {
-                    controller.seekBy(STEP_MILLIS)
-                }
-                ControlButton(ControlIcon.FORWARD, "5 min", enabled = seekable && (!live || behind > 2_000)) {
-                    controller.seekBy(BIG_STEP_MILLIS)
-                }
-                if (live) {
-                    ControlButton(ControlIcon.LIVE, if (behind > 2_000) "Go live" else "Live", enabled = behind > 2_000 || !playing) {
-                        controller.goLive()
-                    }
-                }
-                if (!live && controller.hasNextEpisode) {
-                    ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
-                }
             }
             Row(
                 modifier = Modifier.controlRow(),

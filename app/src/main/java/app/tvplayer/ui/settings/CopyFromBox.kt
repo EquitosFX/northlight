@@ -37,14 +37,25 @@ fun CopyFromBox(copy: BoxCopy, backup: BackupRepository, modifier: Modifier = Mo
     var said by remember { mutableStateOf<String?>(null) }
     var wrong by remember { mutableStateOf(false) }
     val field = remember { FocusRequester() }
+    val button = remember { FocusRequester() }
+    val holdFocus = app.tvplayer.ui.components.LocalHoldFocus.current
+    var asked by remember { mutableStateOf(false) }
+    fun close() {
+        holdFocus()
+        asking = false
+    }
     LaunchedEffect(asking) {
-        if (!asking) return@LaunchedEffect
         withFrameNanos { }
-        runCatching { field.requestFocus() }
+        if (asking) {
+            asked = true
+            runCatching { field.requestFocus() }
+        } else if (asked) {
+            runCatching { button.requestFocus() }
+        }
     }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!asking) {
-            AppButton("Copy from another box") {
+            AppButton("Copy from another box", modifier = Modifier.focusRequester(button)) {
                 said = null
                 asking = true
             }
@@ -72,7 +83,7 @@ fun CopyFromBox(copy: BoxCopy, backup: BackupRepository, modifier: Modifier = Mo
                     scope.launch {
                         try {
                             said = backup.restore(copy.fetch(typed))
-                            if (onCancel == null) asking = false
+                            if (onCancel == null) close()
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -83,7 +94,7 @@ fun CopyFromBox(copy: BoxCopy, backup: BackupRepository, modifier: Modifier = Mo
                         }
                     }
                 }
-                AppButton("Cancel") { if (onCancel != null) onCancel() else asking = false }
+                AppButton("Cancel") { if (onCancel != null) onCancel() else close() }
             }
         }
         said?.let { Label(text = it, style = AppType.body, color = if (wrong) colors.live else colors.accent, maxLines = 3) }

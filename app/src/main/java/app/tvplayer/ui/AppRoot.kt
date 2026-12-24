@@ -1552,14 +1552,6 @@ fun AppRoot(
                 }
                 }
             }
-            // Closed, the menu is a slim strip of its icons, in the margin the screens already leave.
-            if (!sidebarHidden) {
-                app.tvplayer.ui.components.SidebarStrip(
-                    selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
-                    badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
-                    shown = { (-panelSlide.value / (SidebarWidth - SidebarPeek)).coerceIn(0f, 1f).let { closed -> ((closed - 0.6f) / 0.4f).coerceIn(0f, 1f) } },
-                )
-            }
             Sidebar(
                 // The Holiday Collection opens from Home, so Home stays marked in the menu.
                 selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
@@ -1579,6 +1571,15 @@ fun AppRoot(
                     .offset { IntOffset(panelSlide.value.roundToPx(), 0) }
                     .onFocusChanged { menuFocused = it.hasFocus },
             )
+            // Closed, the menu is a slim strip of its icons, in the margin the screens already leave.
+            // (Drawn over the edge of the panel, which stays at the side of the screen.)
+            if (!sidebarHidden) {
+                app.tvplayer.ui.components.SidebarStrip(
+                    selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
+                    badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
+                    shown = { (-panelSlide.value / (SidebarWidth - SidebarPeek)).coerceIn(0f, 1f).let { closed -> ((closed - 0.6f) / 0.4f).coerceIn(0f, 1f) } },
+                )
+            }
         }
 
         // If Skyfall closed unexpectedly last time, say why, so it can be reported and fixed.

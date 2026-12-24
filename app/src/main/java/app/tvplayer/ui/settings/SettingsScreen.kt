@@ -199,12 +199,20 @@ fun SettingsScreen(
                     SettingsSection.ONLINE -> {
                         // Long keys are no fun with a remote: the phone's page takes them all.
                         var keysByPhone by remember { mutableStateOf(false) }
+                        val keysButton = remember { FocusRequester() }
+                        var keysClosed by remember { mutableStateOf(0) }
+                        val holdFocus = app.tvplayer.ui.components.LocalHoldFocus.current
+                        LaunchedEffect(keysClosed) {
+                            if (keysClosed == 0) return@LaunchedEffect
+                            androidx.compose.runtime.withFrameNanos { }
+                            runCatching { keysButton.requestFocus() }
+                        }
                         if (keysByPhone) {
-                            PhoneAdd(phone = rememberPhoneSetup(playlists, settings, updates), onCancel = { keysByPhone = false }, title = "Type the keys on your phone")
+                            PhoneAdd(phone = rememberPhoneSetup(playlists, settings, updates), onCancel = { holdFocus(); keysByPhone = false; keysClosed++ }, title = "Type the keys on your phone")
                         } else {
                             app.tvplayer.ui.components.AppButton(
                                 text = "Type these on your phone",
-                                modifier = Modifier.padding(horizontal = 6.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp).focusRequester(keysButton),
                             ) { keysByPhone = true }
                         }
                         TmdbPane(settings = settings, metadata = metadata)

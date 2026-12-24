@@ -76,6 +76,19 @@ fun PlaylistsPane(
     var byPhone by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<Draft?>(null) }
     var sent by remember { mutableStateOf<Draft?>(null) }
+    // Closing a form or the phone's page: the highlight goes to the buttons it was opened from.
+    val holdFocus = app.tvplayer.ui.components.LocalHoldFocus.current
+    val addFocus = remember { FocusRequester() }
+    var closed by remember { mutableStateOf(0) }
+    LaunchedEffect(closed) {
+        if (closed == 0) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { addFocus.requestFocus() }
+    }
+    fun closing() {
+        holdFocus()
+        closed++
+    }
     var failure by remember { mutableStateOf<String?>(null) }
     // Didn't work: the form comes back as it was typed, saying why.
     LaunchedEffect(importState) {
@@ -87,6 +100,7 @@ fun PlaylistsPane(
             }
             is ImportState.Done -> {
                 sent = null
+                if (byPhone) closing()
                 byPhone = false
             }
             else -> Unit
@@ -95,7 +109,7 @@ fun PlaylistsPane(
 
     if (byPhone) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PhoneAdd(phone = rememberPhoneSetup(repo, settings, updates), onCancel = { byPhone = false })
+            PhoneAdd(phone = rememberPhoneSetup(repo, settings, updates), onCancel = { closing(); byPhone = false })
             StatusLine(importState, null, null)
         }
         return
@@ -108,12 +122,14 @@ fun PlaylistsPane(
             draft = draft,
             failure = failure,
             onCancel = {
+                closing()
                 adding = null
                 failure = null
             },
             onSubmit = { name, address, username, password ->
                 sent = draft.copy(name = name, address = address, username = username, password = password)
                 failure = null
+                closing()
                 if (draft.editing != null) {
                     repo.edit(draft.editing, name, address, username, password)
                 } else if (mode == AddMode.XTREAM) {
@@ -170,7 +186,7 @@ fun PlaylistsPane(
             modifier = Modifier.padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AppButton(text = "Add Xtream Codes account") {
+            AppButton(text = "Add Xtream Codes account", modifier = Modifier.focusRequester(addFocus)) {
                 repo.acknowledge()
                 adding = Draft(AddMode.XTREAM)
             }

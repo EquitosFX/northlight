@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import app.tvplayer.data.ImportState
 import app.tvplayer.data.PhoneLinkServer
@@ -81,6 +82,11 @@ private suspend fun saveKeys(keys: Map<String, String>, settings: SettingsReposi
 @Composable
 fun PhoneAdd(phone: PhoneSetup, onCancel: () -> Unit, title: String = "Add from your phone") {
     val colors = AppTheme.colors
+    val done = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        runCatching { done.requestFocus() }
+    }
     androidx.activity.compose.BackHandler(onBack = onCancel)
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
@@ -107,6 +113,6 @@ fun PhoneAdd(phone: PhoneSetup, onCancel: () -> Unit, title: String = "Add from 
                 }
             }
         }
-        AppButton(text = "Done", onClick = onCancel)
+        AppButton(text = "Done", modifier = Modifier.focusRequester(done), onClick = onCancel)
     }
 }
