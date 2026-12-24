@@ -1000,7 +1000,7 @@ fun AppRoot(
         if (!Christmas.inSeason(java.time.LocalDate.now())) return@produceState
         // In a quiet moment: it reads the whole library, which mustn't slow the first button presses.
         // (But not for long: a row that turns up late moves the ones below it.)
-        app.tvplayer.ui.components.Quiet.await(maxWaitMillis = 2_000)
+        kotlinx.coroutines.withTimeoutOrNull(2_000) { app.tvplayer.ui.components.Quiet.await() }
         value = runCatching { container.metadata.christmas() }.getOrDefault(emptyList()).map { row ->
             Tile(
                 title = app.tvplayer.ui.components.Names.title(row.name),
