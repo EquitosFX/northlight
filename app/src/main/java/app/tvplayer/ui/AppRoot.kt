@@ -322,6 +322,7 @@ fun AppRoot(
     /** A programme already shown (or on now) from its beginning, from the channel's catch-up. */
     fun openCatchup(channel: LineupChannel, programme: ProgrammeEntity) {
         catchupChannel = channel
+        controller.catchupAsked()
         scope.launch {
             try {
                 val shift = container.settings.catchupOffsetMinutes.first()
@@ -891,6 +892,34 @@ fun AppRoot(
                     delay(3_000)
                 }
                 if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")
+
+                // A programme that finished in the last few hours, from catch-up: starting it, then skipping along it.
+                val finished = container.channels.lineup().let { all -> picks.mapNotNull { all.findByKey(it.first) } + all.channels }
+                    .asSequence().filter { (it.catchupDays ?: 0) > 0 && it.guideId != null }.distinctBy { it.key }.take(8).toList()
+                    .firstNotNullOfOrNull { channel ->
+                        val now = System.currentTimeMillis()
+                        container.channels.programmes(channel, now - 6 * 3_600_000L, now)
+                            .lastOrNull { it.stop < now - 15 * 60_000L && it.stop - it.start >= 20 * 60_000L }?.let { channel to it }
+                    }
+                if (finished == null) {
+                    speedTest.found("Catch-up: no channel with a finished programme to try")
+                } else {
+                    val (channel, programme) = finished
+                    speedTest.doing("Catch-up: ${channel.name}")
+                    since = android.os.SystemClock.uptimeMillis()
+                    openCatchup(channel, programme)
+                    val started = SpeedTest.waitForTiming("Catch-up start", since, 30_000)
+                    speedTest.found("Catch-up on ${channel.name} started: " + ms(started) + controller.catchupSteps?.takeIf { started != null }?.let { " ($it)" }.orEmpty())
+                    if (started != null) {
+                        delay(4_000)
+                        speedTest.doing("Catch-up: skipping on 5 minutes")
+                        since = android.os.SystemClock.uptimeMillis()
+                        controller.seekToMedia(controller.mediaPosition() + 5 * 60_000L)
+                        val skipped = SpeedTest.waitForTiming("Catch-up skip", since, 30_000)
+                        speedTest.found("Catch-up, 5 minutes on: " + ms(skipped) + controller.catchupSteps?.takeIf { skipped != null }?.let { " ($it)" }.orEmpty())
+                        delay(2_000)
+                    }
+                }
                 controller.close()
                 mode = PlayerMode.NONE
                 speedTest.end()
@@ -1218,7 +1247,7 @@ fun AppRoot(
         if (speedTest.running) {
             Box(Modifier.fillMaxSize().zIndex(10f), contentAlignment = Alignment.TopCenter) {
                 Label(
-                    text = "Speed test: ${speedTest.step}  ·  please leave the remote for about a minute",
+                    text = "Speed test: ${speedTest.step}  ·  please leave the remote for about a minute and a half",
                     style = AppType.title,
                     modifier = Modifier
                         .padding(top = 18.dp)

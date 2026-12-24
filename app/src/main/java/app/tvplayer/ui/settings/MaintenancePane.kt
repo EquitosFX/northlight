@@ -188,7 +188,7 @@ private fun SpeedReport() {
         color = colors.textDim,
         maxLines = 2,
     )
-    val order = listOf("Start-up", "TV guide", "TV guide: channel list", "TV guide: programmes", "Channel start", "Channel start: recording ready", "Films", "Series", "Series page", "Sport")
+    val order = listOf("Start-up", "TV guide", "TV guide: channel list", "TV guide: programmes", "Channel start", "Channel start: recording ready", "Catch-up start", "Catch-up skip", "Films", "Series", "Series page", "Sport")
     for (name in order.filter { it in first } + first.keys.filter { it !in order }.sorted()) {
         val a = first[name] ?: continue
         val b = latest[name] ?: a

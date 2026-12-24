@@ -89,6 +89,8 @@ class PlaylistRepository(
     private val added: AddedDatesStore? = null,
     /** Where downloaded guides wait to be read, and what each guide was last time (to skip unchanged ones). */
     private val guideDir: java.io.File? = null,
+    /** Where each provider's time zone is kept, so catch-up needn't ask for it before starting. */
+    private val zonesFile: java.io.File? = null,
 ) {
     /** Each playlist's guide fingerprint last stored, and when its guide was last checked. */
     private val guideMarks = java.util.Properties()
@@ -335,7 +337,46 @@ class PlaylistRepository(
         )
     }
 
-    private val serverZones = HashMap<Long, ZoneId>()
+    /** Each playlist's server time zone, kept between runs (not its address or sign-in). */
+    private val serverZones by lazy {
+        java.util.Properties().apply { runCatching { zonesFile?.takeIf { it.exists() }?.inputStream()?.use(::load) } }
+    }
+    /** Playlists whose time zone has been asked for since Skyfall opened. */
+    private val zonesAsked = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun zoneKey(playlist: PlaylistEntity) = "${playlist.id}.${playlist.address.hashCode()}"
+
+    private fun keepZone(playlist: PlaylistEntity, name: String?): ZoneId? {
+        val zone = name?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: return null
+        zonesAsked += zoneKey(playlist)
+        synchronized(serverZones) {
+            if (serverZones.setProperty(zoneKey(playlist), zone.id) != zone.id) {
+                runCatching { zonesFile?.outputStream()?.use { serverZones.store(it, null) } }
+            }
+        }
+        return zone
+    }
+
+    private fun askZone(playlist: PlaylistEntity): ZoneId? {
+        val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
+        return keepZone(playlist, runCatching { XtreamParser.parseAuth(fetchText(XtreamUrls.api(account))).serverTimezone }.getOrNull())
+    }
+
+    /** The kept time zone at once (checked again quietly, once a run); only asked for first if there's none yet. */
+    private fun serverZone(playlist: PlaylistEntity): ZoneId {
+        val kept = synchronized(serverZones) { serverZones.getProperty(zoneKey(playlist)) }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        if (kept != null) {
+            if (zonesAsked.add(zoneKey(playlist))) {
+                scope.launch(Dispatchers.IO) {
+                    kotlinx.coroutines.delay(10_000)
+                    askZone(playlist)
+                }
+            }
+            return kept
+        }
+        // (No answer isn't kept: it's asked for again next time, rather than every programme starting at the wrong time.)
+        return askZone(playlist) ?: ZoneOffset.UTC
+    }
 
     /**
      * The film-like item for watching [programme] again on [channel] (catch-up). Xtream Codes servers
@@ -362,11 +403,7 @@ class PlaylistRepository(
         val playlist = db.playlists().getBlocking(row.playlistId) ?: throw IOException("That playlist no longer exists.")
         val type = row.catchupType ?: if (playlist.type == PlaylistEntity.TYPE_XTREAM) "xc" else null
         val zone = if (type == "xc" && playlist.type == PlaylistEntity.TYPE_XTREAM) {
-            serverZones.getOrPut(playlist.id) {
-                val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
-                runCatching { XtreamParser.parseAuth(fetchText(XtreamUrls.api(account))).serverTimezone }
-                    .getOrNull()?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
-            }
+            serverZone(playlist)
         } else {
             ZoneOffset.UTC
         }
@@ -414,6 +451,7 @@ class PlaylistRepository(
         val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
         val auth = runCatching { XtreamParser.parseAuth(fetchText(XtreamUrls.api(account))) }.getOrNull()
             ?: return@withContext cached?.second
+        keepZone(playlist, auth.serverTimezone)
         val found = Subscription(
             endsAt = auth.expiresAtSeconds?.takeIf { it > 0 }?.times(1000),
             status = auth.status,

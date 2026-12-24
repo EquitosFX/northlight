@@ -245,7 +245,7 @@ private fun SpeedTestPart(test: app.tvplayer.ui.SpeedTest, onRun: () -> Unit) {
         Label(text = "Speed test", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
         Label(
             text = "Skyfall drives itself through the TV guide, Films, Series and three of your recent channels " +
-                "(about a minute) and notes how long each took and how smoothly it moved. Run it before and after an " +
+                "(a minute or two) and notes how long each took and how smoothly it moved. Run it before and after an " +
                 "update to compare. Leave the remote alone while it runs.",
             style = AppType.body,
             color = colors.textDim,

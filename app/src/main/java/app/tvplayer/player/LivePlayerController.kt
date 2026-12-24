@@ -762,6 +762,13 @@ class LivePlayerController(
         backupWanted = 0
         leaveVod()
         backupEnded()
+        // (Timed from the press, unless this one started by itself.)
+        if (item.catchup) {
+            val since = android.os.SystemClock.uptimeMillis() - catchupTimedFrom
+            if (since > 20_000 || catchupTimedAs != CATCHUP_START) catchupAsked()
+        } else {
+            catchupTimedFrom = 0L
+        }
         catchupOffset = 0
         catchupExact = null
         stopTimeshift()
@@ -1000,6 +1007,7 @@ class LivePlayerController(
             return
         }
         val t = target.coerceIn(0, (plan.lengthMs - 5_000).coerceAtLeast(0))
+        timeCatchup(CATCHUP_SKIP)
         val loaded = player.duration
         // Within the part already being streamed, and the stream allows it: a normal seek.
         if (player.isCurrentMediaItemSeekable && loaded > 0 && t >= catchupOffset && t < catchupOffset + loaded) {
@@ -1032,6 +1040,45 @@ class LivePlayerController(
     private var catchupAskedAt = 0L
     private var quietRetries = 0
 
+    /** For the speed test and Speed report: when catch-up was asked for (or a skip in it), and what it took. */
+    private var catchupTimedFrom = 0L
+    private var catchupTimedAs = CATCHUP_START
+    private val catchupCalls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Call>()
+    @Volatile private var catchupSized: Boolean? = null
+
+    /** What the latest catch-up start or skip took: "1 request to the provider; first answer: …". */
+    var catchupSteps: String? = null
+        private set
+
+    /** The viewer has asked for a past programme: timed from now until its picture shows. */
+    fun catchupAsked() = timeCatchup(CATCHUP_START)
+
+    private fun timeCatchup(name: String) {
+        catchupTimedFrom = android.os.SystemClock.uptimeMillis()
+        catchupTimedAs = name
+        catchupCalls.clear()
+    }
+
+    private fun noteCatchupPicture() {
+        if (catchupTimedFrom == 0L) return
+        val took = android.os.SystemClock.uptimeMillis() - catchupTimedFrom
+        catchupTimedFrom = 0L
+        val calls = catchupCalls.toList()
+        catchupSteps = listOfNotNull(
+            "${calls.size} ${if (calls.size == 1) "request" else "requests"} to the provider",
+            catchupSized?.let { if (it) "recording's size given" else "recording's size not given" },
+            calls.firstOrNull()?.let(CallSteps::of)?.let { "first answer: ${it.describe()}" },
+        ).joinToString("; ")
+        app.tvplayer.ui.components.Timing.record(catchupTimedAs, took)
+    }
+
+    /** A catch-up stream that starts on its first request ([QuickCatchup]). */
+    private fun catchupSource(url: String, item: VodItem, plan: CatchupPlan, from: Long): MediaSource {
+        // What there is of it so far, if it's still on.
+        val length = minOf(plan.endMs, System.currentTimeMillis()) - plan.startMs - from
+        return sourceFor(url, item.userAgent, item.referrer, addedSubtitles, catchupLength = length)
+    }
+
     private fun ceilMinute(t: Long) = ((t + MINUTE - 1) / MINUTE) * MINUTE
 
     private fun restartCatchup(from: Long, exact: Long?) {
@@ -1049,7 +1096,7 @@ class LivePlayerController(
         catchupExact = null
         catchupAskedAt = System.currentTimeMillis()
         status = PlaybackStatus.Loading
-        player.setMediaSource(sourceFor(url, item.userAgent, item.referrer, addedSubtitles))
+        player.setMediaSource(catchupSource(url, item, plan, from))
         player.prepare()
         player.play()
         watchForStall()
@@ -1087,6 +1134,7 @@ class LivePlayerController(
         val channel = current ?: return
         val into = rewindIntoCatchup ?: return
         if (rewindJob?.isActive == true) return
+        catchupAsked()
         // (A moment in, so it's this programme and not the end of the last.)
         rewindJob = scope.launch { runCatching { into(channel, start + 1_000) } }
     }
@@ -1135,6 +1183,7 @@ class LivePlayerController(
             if (rewindJob?.isActive == true) return
             val at = System.currentTimeMillis() - LIVE_OFFSET_MILLIS - behindLiveMillis() + millis
             controlsToken++
+            catchupAsked()
             rewindJob = scope.launch {
                 val worked = runCatching { into(channel, at) }.getOrDefault(false)
                 if (!worked && liveSeekable && current?.key == channel.key) player.seekTo(0)
@@ -1233,6 +1282,8 @@ class LivePlayerController(
 
 
     fun showControls() {
+        // About to rewind, or go back to the start: the provider's catch-up server made ready.
+        if (canRewindIntoCatchup) ConnectAhead.soon(http)
         controlsToken++
     }
 
@@ -1248,7 +1299,7 @@ class LivePlayerController(
             if (from > 0) restartCatchup(from - from % MINUTE, exact = from) else {
                 catchupOffset = 0
                 catchupExact = null
-                player.setMediaSource(sourceFor(item.url, item.userAgent, item.referrer, addedSubtitles))
+                player.setMediaSource(catchupSource(item.url, item, item.catchupPlan, 0))
                 player.prepare()
                 player.play()
                 watchForStall()
@@ -2002,8 +2053,11 @@ class LivePlayerController(
         userAgent: String?,
         referrer: String?,
         subtitles: List<MediaItem.SubtitleConfiguration> = emptyList(),
+        /** For catch-up: how much of the programme there is, so it needn't be looked up before playing. */
+        catchupLength: Long? = null,
     ): MediaSource {
-        val data = OkHttpDataSource.Factory(http).setUserAgent(userAgent ?: USER_AGENT)
+        val calls = if (catchupLength == null) http else okhttp3.Call.Factory { request -> http.newCall(request).also(catchupCalls::add) }
+        val data = OkHttpDataSource.Factory(calls).setUserAgent(userAgent ?: USER_AGENT)
         referrer?.let { data.setDefaultRequestProperties(mapOf("Referer" to it)) }
 
         val item = MediaItem.Builder().setUri(url).setSubtitleConfigurations(subtitles)
@@ -2012,7 +2066,8 @@ class LivePlayerController(
         }
         // Subtitle files added from OpenSubtitles are local files; everything else comes over the network.
         val factory = if (subtitles.isEmpty()) data else DefaultDataSource.Factory(context, data)
-        return DefaultMediaSourceFactory(factory, extractors).createMediaSource(item.build())
+        val opened = if (catchupLength == null) extractors else QuickCatchup(extractors, catchupLength) { catchupSized = it }
+        return DefaultMediaSourceFactory(factory, opened).createMediaSource(item.build())
     }
 
     private fun updateStreamInfo() {
@@ -2177,6 +2232,7 @@ class LivePlayerController(
                 app.tvplayer.ui.components.Timing.record("Channel start", android.os.SystemClock.uptimeMillis() - tunedAt)
             }
             tunedAt = 0L
+            if (vod?.catchup == true) noteCatchupPicture()
             firstFrameSeen = true
             pictureJob?.cancel()
         }
@@ -2212,6 +2268,8 @@ class LivePlayerController(
 
         /** Dropped frames worth mentioning in the info line (a handful at the start is normal). */
         const val DROPPED_TO_SHOW = 25
+        const val CATCHUP_START = "Catch-up start"
+        const val CATCHUP_SKIP = "Catch-up skip"
         const val CATCHUP_SETTLE_MILLIS = 700L
         const val CATCHUP_GAP_MILLIS = 350L
         const val QUIET_RETRY_WINDOW_MILLIS = 8_000L

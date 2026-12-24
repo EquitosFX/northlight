@@ -124,7 +124,7 @@ class AppContainer(context: Context) {
     /** When films and series were added, for "Recently added". */
     val addedDates: AddedDatesStore by lazy { AddedDatesStore(java.io.File(appContext.filesDir, "added")) }
     val playlists: PlaylistRepository by lazy {
-        PlaylistRepository(database, http, scope, addedDates, guideDir = java.io.File(appContext.cacheDir, "guides"))
+        PlaylistRepository(database, http, scope, addedDates, guideDir = java.io.File(appContext.cacheDir, "guides"), zonesFile = java.io.File(appContext.filesDir, "server-zones.properties"))
     }
 
     /** Logos for channels without one (iptv-org). */
