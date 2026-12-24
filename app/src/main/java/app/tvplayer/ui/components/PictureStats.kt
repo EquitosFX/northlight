@@ -36,6 +36,10 @@ object PictureStats : EventListener {
     /** Provider pictures shown from Skyfall's own small copy (see PosterCopies). */
     val fromCopies = AtomicInteger()
 
+    /** Pictures held back while tiles flew past, and how many of those were still there to show afterwards. */
+    val waited = AtomicInteger()
+    val stayed = AtomicInteger()
+
     private val started: MutableMap<ImageRequest, Long> = Collections.synchronizedMap(IdentityHashMap())
 
     fun reset() {
@@ -47,6 +51,8 @@ object PictureStats : EventListener {
         fromTmdb.set(0)
         madeSmaller.set(0)
         fromCopies.set(0)
+        waited.set(0)
+        stayed.set(0)
     }
 
     /** "18 pictures (12 downloaded), 41 ms each to unpack on average, longest 160 ms; 3 looked up on TMDB". */
@@ -60,7 +66,8 @@ object PictureStats : EventListener {
     private fun lookups(): String =
         lookedUp.get().takeIf { it > 0 }?.let { "; $it looked up on TMDB" }.orEmpty() +
             (if (fromTmdb.get() > 0) "; ${fromTmdb.get()} TMDB pictures, ${madeSmaller.get()} fetched smaller" else "; none hosted by TMDB") +
-            (fromCopies.get().takeIf { it > 0 }?.let { "; $it from small copies" } ?: "")
+            (fromCopies.get().takeIf { it > 0 }?.let { "; $it from small copies" } ?: "") +
+            ((waited.get() - stayed.get()).takeIf { it > 0 }?.let { "; $it flew past and weren't fetched" } ?: "")
 
     override fun fetchEnd(request: ImageRequest, fetcher: Fetcher, options: Options, result: FetchResult?) {
         if ((result as? SourceResult)?.dataSource == DataSource.NETWORK) downloaded.incrementAndGet()

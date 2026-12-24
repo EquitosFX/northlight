@@ -48,6 +48,8 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
                 add(app.tvplayer.ui.components.SmallerPictures)
                 // Provider-hosted pictures: a small ready copy kept after the first showing.
                 add(app.tvplayer.ui.components.PosterCopies)
+                // Last, so it knows exactly which picture would be fetched.
+                add(app.tvplayer.ui.components.NotWhileFlyingPast)
             }
             // Pictures are unpacked two at a time, at low priority, so they never take the processor
             // away from moving the screen (before, up to four at once at normal priority).

@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -71,15 +74,18 @@ fun PersonPhoto(person: TmdbPerson, modifier: Modifier = Modifier) {
 fun PeopleRow(people: List<Pair<Boolean, TmdbPerson>>, onPerson: (TmdbPerson) -> Unit, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
     if (people.isEmpty()) return
+    val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val carousel = app.tvplayer.ui.components.rememberCarousel()
     LazyRow(
-        modifier = modifier,
+        state = rowState,
+        modifier = modifier.carousel(carousel, rowState),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
     ) {
-        items(people, key = { (director, person) -> "$director${person.id}" }) { (director, person) ->
+        itemsIndexed(people, key = { _, (director, person) -> "$director${person.id}" }) { index, (director, person) ->
             FocusSurface(
                 onClick = { onPerson(person) },
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.height(44.dp).carouselTile(carousel, index),
                 shape = RoundedCornerShape(22.dp),
             ) {
                 Row(

@@ -889,6 +889,7 @@ fun AppRoot(
                     speedTest.found("$name started: " + ms(took) + parts.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty())
                     // And where the provider's answer time went.
                     app.tvplayer.player.CallSteps.latest?.takeIf { it.first >= since }?.let { speedTest.found("$name, provider's answer: ${it.second}") }
+                    if (took != null) controller.startSteps?.takeIf { it.isNotEmpty() }?.let { speedTest.found("$name, step by step: $it") }
                     delay(3_000)
                 }
                 if (starts.isNotEmpty()) speedTest.found("Channels, on average: ${starts.average().toLong()} ms")
@@ -1205,6 +1206,8 @@ fun AppRoot(
                 },
             )
             .onPreviewKeyEvent { event ->
+                app.tvplayer.ui.components.Quiet.heldAt =
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount >= 2) android.os.SystemClock.uptimeMillis() else 0L
                 if (event.type == KeyEventType.KeyDown) {
                     app.tvplayer.ui.components.KeyTrace.reachedScreen()
                     screenWatch.poke()

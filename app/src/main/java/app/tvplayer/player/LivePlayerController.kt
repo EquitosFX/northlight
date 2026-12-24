@@ -644,6 +644,7 @@ class LivePlayerController(
                     eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
                     audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig,
                 ) {
+                    markStart("sound ready")
                     soundPassedThrough = audioTrackConfig.encoding != C.ENCODING_PCM_16BIT &&
                         audioTrackConfig.encoding != C.ENCODING_PCM_FLOAT &&
                         audioTrackConfig.encoding != C.ENCODING_PCM_24BIT &&
@@ -660,6 +661,7 @@ class LivePlayerController(
                     initializationDurationMs: Long,
                 ) {
                     videoDecoder = decoderName
+                    markStart("picture decoder ready (took $initializationDurationMs ms)")
                     updateStreamInfo()
                 }
 
@@ -735,6 +737,7 @@ class LivePlayerController(
         cancelRecovery()
         // For Settings › Updates and diagnostics › Speed: from choosing a channel to its picture showing.
         tunedAt = android.os.SystemClock.uptimeMillis()
+        startMarks.clear()
         current = channel
         variantIndex = 0
         // A copy chosen to play first (in the controls' Stream list) goes to the front once its name is read.
@@ -1587,6 +1590,15 @@ class LivePlayerController(
     private val directOnly = HashSet<String>()
     private var firstFrameSeen = false
     private var tunedAt = 0L
+
+    /** For the speed test: what happened when while the latest channel started ("stream read at 700 ms; …"). */
+    var startSteps: String? = null
+        private set
+    private val startMarks = ArrayList<String>()
+
+    private fun markStart(what: String) {
+        if (tunedAt > 0 && vod == null && startMarks.size < 12) startMarks += "$what at ${android.os.SystemClock.uptimeMillis() - tunedAt} ms"
+    }
     private var pictureJob: Job? = null
 
     private fun playVariant(showing: PlaybackStatus) {
@@ -1675,6 +1687,7 @@ class LivePlayerController(
                 player.setMediaSource(sourceFor(row.url, row.userAgent, row.referrer))
             }
             ConnectAhead.started(row.url, http)
+            markStart("handed to the player")
             player.prepare()
             player.play()
             watchForStall()
@@ -2154,6 +2167,7 @@ class LivePlayerController(
                     quietRetries = 0
                     status = PlaybackStatus.Playing
                     updateStreamInfo()
+                    markStart("enough loaded")
                     if (vod == null && !firstFrameSeen) watchForPicture()
                     if (vod == null) watchForIdle() else idleJob?.cancel()
                     if (vod == null) learnHabits()
@@ -2214,6 +2228,7 @@ class LivePlayerController(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            if (!tracks.isEmpty) markStart("stream read")
             updateStreamInfo()
             applyRememberedTracks(tracks)
         }
@@ -2229,6 +2244,7 @@ class LivePlayerController(
 
         override fun onRenderedFirstFrame() {
             if (tunedAt > 0 && vod == null) {
+                startSteps = startMarks.joinToString("; ")
                 app.tvplayer.ui.components.Timing.record("Channel start", android.os.SystemClock.uptimeMillis() - tunedAt)
             }
             tunedAt = 0L

@@ -105,6 +105,7 @@ class VodBrowseState {
     /** The curated rows as last shown, so coming back shows them at once. */
     internal var libraryShelves: Map<String, List<VodRow>>? = null
     internal var libraryMine: List<VodRow> = emptyList()
+    internal val libraryCarousels = HashMap<String, app.tvplayer.ui.components.Carousel>()
     val libraryList = androidx.compose.foundation.lazy.LazyListState()
     internal val libraryRows = HashMap<String, androidx.compose.foundation.lazy.LazyListState>()
 }

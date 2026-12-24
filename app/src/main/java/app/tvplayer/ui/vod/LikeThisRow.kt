@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,12 +44,16 @@ internal fun LikeThisRow(
             style = AppType.title,
             modifier = Modifier.padding(start = startPadding.dp),
         )
+        val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val carousel = app.tvplayer.ui.components.rememberCarousel()
         LazyRow(
+            state = rowState,
+            modifier = Modifier.carousel(carousel, rowState),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(start = startPadding.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
         ) {
-            items(like, key = { it.id }) { other ->
-                PosterCard(row = other, onClick = { onOpen(other) }, modifier = Modifier.width(150.dp))
+            itemsIndexed(like, key = { _, it -> it.id }) { index, other ->
+                PosterCard(row = other, onClick = { onOpen(other) }, modifier = Modifier.width(150.dp).carouselTile(carousel, index))
             }
         }
     }

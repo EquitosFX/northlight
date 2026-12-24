@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,7 +99,9 @@ fun MyListScreen(
                     actionModifier = Modifier.then(if (upcoming.isEmpty()) Modifier.focusRequester(first) else Modifier),
                 )
             } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp)) {
+                val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+                val carousel = app.tvplayer.ui.components.rememberCarousel()
+                LazyRow(state = rowState, modifier = Modifier.carousel(carousel, rowState), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp)) {
                     itemsIndexed(watchlist, key = { _, w -> w.key }) { index, item ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             PosterCard(
@@ -106,7 +110,7 @@ fun MyListScreen(
                                     holdFocus()
                                     onOpenTitle(item)
                                 },
-                                modifier = Modifier.width(118.dp).then(if (index == 0) Modifier.focusRequester(first) else Modifier),
+                                modifier = Modifier.width(118.dp).carouselTile(carousel, index).then(if (index == 0) Modifier.focusRequester(first) else Modifier),
                                 newEpisodes = item.key in newEpisodes,
                             )
                             Label(text = if (item.kind == "series") "Series" else "Film", style = AppType.caption, color = colors.textFaint)

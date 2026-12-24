@@ -68,6 +68,8 @@ import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.GroupCount
 import app.tvplayer.data.db.MetadataEntity
 import app.tvplayer.data.db.VodRow
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.GpuProbe
@@ -417,7 +419,7 @@ internal fun LibraryView(
         ) {
             app.tvplayer.ui.components.AppButton(
                 text = if (mine.isNotEmpty()) "My list (${mine.size})" else "My list",
-                modifier = Modifier.restoreFocus(state, "bar/mylist", null),
+                modifier = Modifier.restoreFocus(state, "bar/mylist", null, "bar", 0),
                 onClick = {
                     holdFocus()
                     state.libraryFocus = "bar/mylist"
@@ -427,7 +429,7 @@ internal fun LibraryView(
             )
             if (!documentaries) app.tvplayer.ui.components.AppButton(
                 text = "All categories",
-                modifier = Modifier.restoreFocus(state, "bar/all", null),
+                modifier = Modifier.restoreFocus(state, "bar/all", null, "bar", 1),
                 onClick = {
                     holdFocus()
                     state.libraryFocus = "bar/all"
@@ -504,7 +506,7 @@ internal fun LibraryView(
                                             fallback = tile.logo,
                                             progress = tile.progress,
                                             metadata = metadata,
-                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
+                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }, rowKey, index),
                                             onFocus = { highlight(tile.pick()) },
                                             onClick = {
                                                 holdFocus()
@@ -528,7 +530,7 @@ internal fun LibraryView(
                                                 app.tvplayer.core.tmdb.Shelves.Look.TOP10 -> Top10Tile(
                                                     rank = index + 1,
                                                     row = row,
-                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
                                                     onFocus = { highlight(row.pick("No. ${index + 1} · $title")) },
                                                     onClick = { openRow(row, focusKey) },
                                                 )
@@ -540,14 +542,14 @@ internal fun LibraryView(
                                                     fallback = row.logo,
                                                     progress = null,
                                                     metadata = metadata,
-                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
                                                     onFocus = { highlight(row.pick(title)) },
                                                     onClick = { openRow(row, focusKey) },
                                                     onLongClick = { actionsFor = row },
                                                 )
                                                 app.tvplayer.core.tmdb.Shelves.Look.POSTER -> LibraryPoster(
                                                     row = row,
-                                                    modifier = Modifier.restoreFocus(state, focusKey, first),
+                                                    modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
                                                     onFocus = { highlight(row.pick(title)) },
                                                     onClick = { openRow(row, focusKey) },
                                                 )
@@ -559,7 +561,7 @@ internal fun LibraryView(
                                                 val focusKey = "$rowKey/see-all"
                                                 SeeAllTile(
                                                     count = groups.firstOrNull { it.groupName == ChannelsRepository.RECENTLY_ADDED }?.count ?: 0,
-                                                    modifier = Modifier.restoreFocus(state, focusKey, null),
+                                                    modifier = Modifier.restoreFocus(state, focusKey, null, rowKey, rows.size),
                                                     onClick = {
                                                         holdFocus()
                                                         state.libraryFocus = focusKey
@@ -576,7 +578,7 @@ internal fun LibraryView(
                                         CategoryTile(
                                             name = categoryLabel(group.groupName),
                                             count = group.count,
-                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
+                                            modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }, rowKey, index),
                                             onClick = {
                                                 holdFocus()
                                                 state.libraryFocus = focusKey
@@ -711,7 +713,7 @@ private fun CategoryTile(name: String, count: Int, onClick: () -> Unit, modifier
  * first row's first tile, where focus starts (and lands from the side menu).
  */
 @Composable
-private fun Modifier.restoreFocus(state: VodBrowseState, focusKey: String, entry: FocusRequester?): Modifier {
+private fun Modifier.restoreFocus(state: VodBrowseState, focusKey: String, entry: FocusRequester?, rowKey: String, index: Int): Modifier {
     val requester = remember { FocusRequester() }
     if (entry != null) EntryPoint(entry)
     LaunchedEffect(focusKey) {
@@ -720,7 +722,9 @@ private fun Modifier.restoreFocus(state: VodBrowseState, focusKey: String, entry
             if (runCatching { requester.requestFocus() }.isSuccess) state.returnToLibrary = false
         }
     }
-    return this.focusRequester(requester).let { if (entry != null) it.focusRequester(entry) else it }
+    return this
+        .carouselTile(state.carousel(rowKey), index)
+        .focusRequester(requester).let { if (entry != null) it.focusRequester(entry) else it }
 }
 
 /** A row's name and its tiles, side by side. Each row remembers how far along it was. */
@@ -740,6 +744,7 @@ private fun TitleRow(
         }
         LazyRow(
             state = state.rowState(key),
+            modifier = Modifier.carousel(state.carousel(key), state.rowState(key)),
             // Room above and below for the focused tile to grow without being cut off.
             contentPadding = PaddingValues(horizontal = SideMargin, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -771,7 +776,7 @@ private fun CategoryRow(
             val focusKey = "$rowKey/${row.id}"
             LibraryPoster(
                 row = row,
-                modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }),
+                modifier = Modifier.restoreFocus(state, focusKey, entry?.takeIf { index == 0 }, rowKey, index),
                 onFocus = { onFocus(row) },
                 onClick = { onOpen(row, focusKey) },
             )
@@ -779,7 +784,7 @@ private fun CategoryRow(
         if (list.isNotEmpty()) {
             item(key = "see-all") {
                 val focusKey = "$rowKey/see-all"
-                SeeAllTile(count = group.count, modifier = Modifier.restoreFocus(state, focusKey, null), onClick = { onSeeAll(focusKey) })
+                SeeAllTile(count = group.count, modifier = Modifier.restoreFocus(state, focusKey, null, rowKey, list.size), onClick = { onSeeAll(focusKey) })
             }
         }
     }
@@ -1004,4 +1009,6 @@ private fun BoxScope.DriftingPicture(picture: String, moving: Boolean) {
 }
 
 /** A row's own scroll position, kept so the library comes back exactly as it was left. */
+internal fun VodBrowseState.carousel(key: String): app.tvplayer.ui.components.Carousel = libraryCarousels.getOrPut(key) { app.tvplayer.ui.components.Carousel() }
+
 internal fun VodBrowseState.rowState(key: String): LazyListState = libraryRows.getOrPut(key) { LazyListState() }

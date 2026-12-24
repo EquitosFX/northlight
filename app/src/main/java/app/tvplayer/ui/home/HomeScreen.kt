@@ -9,6 +9,9 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.heightIn
 import app.tvplayer.ui.components.EntryPoint
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
+import app.tvplayer.ui.components.rememberCarousel
 import app.tvplayer.ui.components.fadeIntoBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -323,6 +326,8 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
 
 @Composable
 internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit = {}, firstFocus: FocusRequester? = null) {
+    val row = androidx.compose.foundation.lazy.rememberLazyListState()
+    val carousel = rememberCarousel()
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Label(
             text = title,
@@ -331,6 +336,8 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
             modifier = Modifier.padding(start = SideMargin),
         )
         LazyRow(
+            state = row,
+            modifier = Modifier.carousel(carousel, row),
             // The vertical padding leaves room for the focused card to scale up without being clipped.
             contentPadding = PaddingValues(horizontal = SideMargin, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -340,7 +347,7 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
                 TileCard(
                     tile = tile,
                     onClick = { onTileClick(tile) },
-                    modifier = if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
+                    modifier = Modifier.carouselTile(carousel, index).then(if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier),
                 )
             }
         }

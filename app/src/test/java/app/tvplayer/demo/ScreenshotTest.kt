@@ -4,6 +4,7 @@ import app.tvplayer.data.db.ProgrammeEntity
 import app.tvplayer.data.db.ProgressEntity
 import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.ui.components.PosterCopies
+import app.tvplayer.ui.components.NotWhileFlyingPast
 import app.tvplayer.player.CallSteps
 import app.tvplayer.ui.components.GpuProbe
 import app.tvplayer.ui.components.KeyTrace
@@ -954,6 +955,11 @@ class ScreenshotTest {
         val loader = app.newImageLoader()
         if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
         if (loader.components.interceptors.none { it === PosterCopies }) problems += "Picture loader should keep small copies of provider pictures"
+        if (loader.components.interceptors.lastOrNull() !== NotWhileFlyingPast) problems += "Pictures flying past should be held back last of all"
+        PictureStats.waited.set(9)
+        PictureStats.stayed.set(2)
+        if ("7 flew past" !in PictureStats.summary() && PictureStats.unpacked.get() > 0) problems += "Posters line should say how many flew past: ${PictureStats.summary()}"
+        PictureStats.reset()
         loader.shutdown()
     }
 
@@ -1771,6 +1777,47 @@ class ScreenshotTest {
         expectHidden("Continue watching", "Removed: the only film on the row, so the row goes")
         val left = focusedText()
         if (left == "(nothing focused)") problems += "After removing, focus should land on the library's first row"
+    }
+
+    /** How far along the screen the highlighted item starts, in dp. */
+    private fun focusedLeft(): Int =
+        rule.onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.let { (it.boundsInRoot.left / it.layoutInfo.density.density).toInt() } ?: Int.MAX_VALUE
+
+    /** Down into a row starts at its first tile, however far along the row above; Up goes back to the tile that was left. */
+    @Test fun carouselsStartAtTheirFirstTile() {
+        open(Dest.FILMS)
+        press("right", "down")
+        expectFocus("The Lantern Coast", "The Top 10 starts at number one")
+        press("right", "right")
+        val above = focusedText()
+        press("down")
+        expectShown("BECAUSE YOU WATCHED", "Down to the next row")
+        val first = focusedText()
+        press("right", "right")
+        if (focusedText() == first) problems += "Right should move along the second row"
+        press("up")
+        expectFocus(above, "Up goes back to the tile that was left")
+        press("down")
+        expectFocus(first, "Down again starts at the first tile, though the row was left part-way along")
+        // On down the page: each row in turn, from part-way along the one above.
+        repeat(4) {
+            press("right", "right")
+            val before = focusedText()
+            press("down")
+            if (focusedLeft() > 160) problems += "Down from \"$before\" landed on \"${focusedText()}\", ${focusedLeft()} dp along: not the first tile"
+        }
+        shot("11f-carousel-first-tile")
+    }
+
+    /** The same on Home. */
+    @Test fun homeCarouselsStartAtTheirFirstTile() {
+        open(Dest.HOME)
+        press("right")
+        moveTo("Ember Valley", "down", step = "Down to Continue watching")
+        press("right")
+        expectFocus("Cobalt Street", "Along Continue watching")
+        press("down")
+        if (focusedLeft() > 160) problems += "Down from the second tile landed on \"${focusedText()}\", ${focusedLeft()} dp along: not the first tile"
     }
 
     /** Moving into Films before its first row has been found: the highlight moves up to that row when it arrives. */

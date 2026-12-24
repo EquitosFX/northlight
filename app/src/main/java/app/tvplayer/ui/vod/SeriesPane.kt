@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -458,8 +460,12 @@ internal fun SeriesPane(
                 val rowState = rememberLazyListState()
                 val nextIndex = rowEpisodes.indexOfFirst { it.url == nextUp?.episode?.url }
                 LaunchedEffect(nextIndex) { if (nextIndex > 0) rowState.scrollToItem(nextIndex) }
+                val start = nextIndex.coerceAtLeast(0)
+                val carousel = app.tvplayer.ui.components.rememberCarousel()
                 LazyRow(
                     state = rowState,
+                    // (Down into a season goes to the episode to watch next, or its first.)
+                    modifier = Modifier.carousel(carousel, rowState, start),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
                 ) {
@@ -477,7 +483,8 @@ internal fun SeriesPane(
                             onClick = { play(episode) },
                             modifier = Modifier
                                 .then(if (isNext || (nextUp == null && number == seasons.first() && index == 0)) Modifier.focusRequester(episodeRowFocus) else Modifier)
-                                .then(if (entry) Modifier.focusRequester(seasonRequester(number)) else Modifier),
+                                .then(if (entry) Modifier.focusRequester(seasonRequester(number)) else Modifier)
+                                .carouselTile(carousel, index, start),
                         )
                     }
                 }

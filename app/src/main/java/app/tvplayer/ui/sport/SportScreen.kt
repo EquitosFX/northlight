@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import app.tvplayer.ui.components.carousel
+import app.tvplayer.ui.components.carouselTile
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -175,11 +177,19 @@ fun SportScreen(
                 Label(text = title, style = AppType.headline, modifier = Modifier.padding(top = 8.dp))
             }
             item(key = "r$title") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp)) {
-                    itemsIndexed(sectionEvents, key = { _, e -> e.title + e.start }) { _, event ->
+                val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+                val carousel = app.tvplayer.ui.components.rememberCarousel()
+                LazyRow(
+                    state = rowState,
+                    modifier = Modifier.carousel(carousel, rowState),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp),
+                ) {
+                    itemsIndexed(sectionEvents, key = { _, e -> e.title + e.start }) { index, event ->
                         val reminded = event.channels.any { "${it.key}|${event.start}" in reminders }
                         EventCard(
                             event = event,
+                            modifier = Modifier.carouselTile(carousel, index),
                             now = now,
                             reminded = reminded,
                             score = live[event.title + event.start],
@@ -201,13 +211,14 @@ private fun EventCard(
     now: Long,
     reminded: Boolean,
     score: app.tvplayer.core.sport.LiveScore? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = AppTheme.colors
     val onNow = now in event.start until event.stop
     FocusSurface(
         onClick = onClick,
-        modifier = Modifier.width(300.dp).height(138.dp),
+        modifier = modifier.width(300.dp).height(138.dp),
         shape = RoundedCornerShape(12.dp),
         container = colors.card,
         focusScale = 1.04f,

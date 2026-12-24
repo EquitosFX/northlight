@@ -12,6 +12,11 @@ object Quiet {
     @Volatile var lastKeyAt = 0L
     @Volatile var channelStarting = false
 
+    /** When a held key last repeated (0 once it's let go): rows and posters are flying past. */
+    @Volatile var heldAt = 0L
+
+    fun flyingPast(): Boolean = heldAt > 0 && SystemClock.uptimeMillis() - heldAt < 250
+
     fun busy(): Boolean = channelStarting || SystemClock.uptimeMillis() - lastKeyAt < QUIET_AFTER_MILLIS
 
     /** Waits for a quiet moment (at most [maxWaitMillis], so background work still gets done). */
