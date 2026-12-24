@@ -1007,8 +1007,8 @@ fun AppRoot(
     val christmasRail by produceState(initialValue = emptyList<Tile>(), playlistList) {
         if (!Christmas.inSeason(java.time.LocalDate.now())) return@produceState
         // In a quiet moment: it reads the whole library, which mustn't slow the first button presses.
-        delay(1_500)
-        app.tvplayer.ui.components.Quiet.await(maxWaitMillis = 15_000)
+        // (But not for long: a row that turns up late moves the ones below it.)
+        app.tvplayer.ui.components.Quiet.await(maxWaitMillis = 2_000)
         value = runCatching { container.metadata.christmas() }.getOrDefault(emptyList()).map { row ->
             Tile(
                 title = app.tvplayer.ui.components.Names.title(row.name),
