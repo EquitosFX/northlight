@@ -68,6 +68,8 @@ fun Modifier.carousel(carousel: Carousel, row: LazyListState, start: Int = 0): M
                     else -> FocusRequester.Default
                 }
             }
+            // Right at the end of a row stays there, rather than going to whatever is up and to the right.
+            exit = { direction -> if (direction == FocusDirection.Right) FocusRequester.Cancel else FocusRequester.Default }
         }
         .focusGroup()
 }

@@ -1822,6 +1822,17 @@ class ScreenshotTest {
         expectFocus("Films", "Left still goes to the menu")
     }
 
+    /** Right at the end of a row stays on its last tile (it used to go up to the My list button). */
+    @Test fun libraryRowEndStaysPut() {
+        open(Dest.FILMS)
+        press("right")
+        expectFocus("Ember Valley", "Continue watching, with one film in it")
+        press("right")
+        expectFocus("Ember Valley", "Right at the end of the row stays put")
+        press("up")
+        if (!focusedText().contains("My list") && !focusedText().contains("All categories")) problems += "Up from the first row should still reach the buttons, not \"${focusedText()}\""
+    }
+
     /** The same on Home. */
     @Test fun homeCarouselsStartAtTheirFirstTile() {
         open(Dest.HOME)
