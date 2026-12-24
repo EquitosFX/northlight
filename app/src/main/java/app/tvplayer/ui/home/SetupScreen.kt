@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -31,6 +32,7 @@ import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.LocalAutoFocus
+import app.tvplayer.ui.components.LocalHoldFocus
 import app.tvplayer.ui.settings.CopyFromBox
 import app.tvplayer.ui.settings.rememberPhoneSetup
 import app.tvplayer.ui.theme.AppTheme
@@ -57,8 +59,17 @@ fun SetupScreen(
     val first = remember { FocusRequester() }
     EntryPoint(first)
     val autoFocus = LocalAutoFocus.current
-    LaunchedEffect(copying) { if (!copying && autoFocus()) runCatching { first.requestFocus() } }
-    BackHandler(enabled = copying) { copying = false }
+    val holdFocus = LocalHoldFocus.current
+    fun stopCopying() {
+        // The highlight waits out of sight while the form makes way for the buttons.
+        holdFocus()
+        copying = false
+    }
+    LaunchedEffect(copying, state is ImportState.Working) {
+        withFrameNanos { }
+        if (!copying && autoFocus()) runCatching { first.requestFocus() }
+    }
+    BackHandler(enabled = copying) { stopCopying() }
 
     Row(
         modifier = Modifier.fillMaxSize().padding(start = 48.dp, end = 40.dp),
@@ -82,7 +93,7 @@ fun SetupScreen(
                     AppButton(text = "Loading your channels…", modifier = Modifier.focusRequester(first)) {}
                 }
                 else -> if (copying) {
-                    CopyFromBox(boxCopy, backup, open = true, onCancel = { copying = false })
+                    CopyFromBox(boxCopy, backup, open = true, onCancel = { stopCopying() })
                 } else {
                     if (now is ImportState.Failed) {
                         Label(text = now.message, style = AppType.bodyLarge, color = colors.live, maxLines = 3)
