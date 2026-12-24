@@ -306,23 +306,20 @@ internal fun LibraryView(
         runCatching { firstFocus.requestFocus() }
     }
 
-    // The row the highlight is on, and when it got there.
+    // The row the highlight is on, whether it's among the rows at all, and when it came in.
     val focusedRow = remember { arrayOfNulls<String>(1) }
-    val focusedAt = remember { longArrayOf(0L) }
-    // Coming in before the rows had all been found: the highlight landed on the first one there was (often
-    // the categories), and better ones have since appeared above it. If nothing's been pressed, it moves up
-    // to the real first row rather than being left behind, further down the page.
-    val firstBefore = remember { arrayOf(firstContent) }
+    val inRows = remember { booleanArrayOf(false) }
+    val cameInAt = remember { longArrayOf(0L) }
+    // Rows are found a moment after the page opens, and a list keeps its place when something's added above
+    // it: the better rows were left out of sight above the categories. The page goes back to its top instead,
+    // taking the highlight with it, unless the viewer has started moving about in it.
     LaunchedEffect(firstContent) {
-        val before = firstBefore[0]
-        firstBefore[0] = firstContent
-        // (Back from a title's page, the highlight belongs on that title, wherever it is.)
-        if (returning || before == null || firstContent == null || before == firstContent || focusedRow[0] != before) return@LaunchedEffect
-        if (app.tvplayer.ui.components.Quiet.lastKeyAt > focusedAt[0]) return@LaunchedEffect
+        if (firstContent == null || returning) return@LaunchedEffect
+        if (inRows[0] && app.tvplayer.ui.components.Quiet.lastKeyAt > cameInAt[0]) return@LaunchedEffect
         runCatching { listState.scrollToItem(0) }
         withFrameNanos { }
         withFrameNanos { }
-        runCatching { firstFocus.requestFocus() }
+        if (inRows[0] && focusedRow[0] != firstContent) runCatching { firstFocus.requestFocus() }
     }
 
     // After taking a tile off Continue watching, focus goes back to the start of the first row.
@@ -473,7 +470,11 @@ internal fun LibraryView(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = RowsTop),
+                    .padding(top = RowsTop)
+                    .onFocusChanged { focus ->
+                        if (focus.hasFocus && !inRows[0]) cameInAt[0] = android.os.SystemClock.uptimeMillis()
+                        inRows[0] = focus.hasFocus
+                    },
                 contentPadding = PaddingValues(bottom = 280.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -483,7 +484,6 @@ internal fun LibraryView(
                             modifier = Modifier.onFocusChanged { focus ->
                                 if (focus.hasFocus && focusedRow[0] != rowKey) {
                                     focusedRow[0] = rowKey
-                                    focusedAt[0] = android.os.SystemClock.uptimeMillis()
                                     scope.launch { runCatching { listState.animateScrollToItem(rowIndex) } }
                                 } else if (!focus.hasFocus && focusedRow[0] == rowKey) {
                                     focusedRow[0] = null

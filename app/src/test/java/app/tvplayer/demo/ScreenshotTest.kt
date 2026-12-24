@@ -1780,7 +1780,10 @@ class ScreenshotTest {
             progress.all().first { it.title == "Ember Valley" }.also { progress.delete(it.url) }
         }
         open(Dest.FILMS)
+        // (The rows from TMDB and the playlists arrive after the categories: the page still opens at its top.)
+        settle(10)
         press("right")
+        if (focusedText().startsWith("Recently added")) problems += "Into Films: the highlight landed on the categories, below the rows"
         expectHidden("CONTINUE WATCHING", "No Continue watching to begin with")
         runBlocking(Dispatchers.IO) { progress.save(film) }
         settle(20)
