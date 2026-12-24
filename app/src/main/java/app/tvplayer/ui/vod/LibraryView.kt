@@ -306,6 +306,25 @@ internal fun LibraryView(
         runCatching { firstFocus.requestFocus() }
     }
 
+    // The row the highlight is on, and when it got there.
+    val focusedRow = remember { arrayOfNulls<String>(1) }
+    val focusedAt = remember { longArrayOf(0L) }
+    // Coming in before the rows had all been found: the highlight landed on the first one there was (often
+    // the categories), and better ones have since appeared above it. If nothing's been pressed, it moves up
+    // to the real first row rather than being left behind, further down the page.
+    val firstBefore = remember { arrayOf(firstContent) }
+    LaunchedEffect(firstContent) {
+        val before = firstBefore[0]
+        firstBefore[0] = firstContent
+        // (Back from a title's page, the highlight belongs on that title, wherever it is.)
+        if (returning || before == null || firstContent == null || before == firstContent || focusedRow[0] != before) return@LaunchedEffect
+        if (app.tvplayer.ui.components.Quiet.lastKeyAt > focusedAt[0]) return@LaunchedEffect
+        runCatching { listState.scrollToItem(0) }
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
+
     // After taking a tile off Continue watching, focus goes back to the start of the first row.
     LaunchedEffect(removed) {
         if (removed == 0) return@LaunchedEffect
@@ -449,7 +468,6 @@ internal fun LibraryView(
                 override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
             }
         }
-        val focusedRow = remember { arrayOfNulls<String>(1) }
         CompositionLocalProvider(LocalBringIntoViewSpec provides rowsSpec) {
             LazyColumn(
                 state = listState,
@@ -465,6 +483,7 @@ internal fun LibraryView(
                             modifier = Modifier.onFocusChanged { focus ->
                                 if (focus.hasFocus && focusedRow[0] != rowKey) {
                                     focusedRow[0] = rowKey
+                                    focusedAt[0] = android.os.SystemClock.uptimeMillis()
                                     scope.launch { runCatching { listState.animateScrollToItem(rowIndex) } }
                                 } else if (!focus.hasFocus && focusedRow[0] == rowKey) {
                                     focusedRow[0] = null

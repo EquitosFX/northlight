@@ -1773,6 +1773,27 @@ class ScreenshotTest {
         if (left == "(nothing focused)") problems += "After removing, focus should land on the library's first row"
     }
 
+    /** Moving into Films before its first row has been found: the highlight moves up to that row when it arrives. */
+    @Test fun libraryFirstRowArrivesLate() {
+        val progress = app.container.database.progress()
+        val film = runBlocking(Dispatchers.IO) {
+            progress.all().first { it.title == "Ember Valley" }.also { progress.delete(it.url) }
+        }
+        open(Dest.FILMS)
+        press("right")
+        expectHidden("CONTINUE WATCHING", "No Continue watching to begin with")
+        runBlocking(Dispatchers.IO) { progress.save(film) }
+        settle(20)
+        expectShown("Continue watching", "Continue watching arrives above the other rows")
+        expectFocus("Ember Valley", "The highlight moves up to the first row when nothing has been pressed")
+        // Once the viewer has moved, it's left where they put it.
+        press("down")
+        val chosen = focusedText()
+        runBlocking(Dispatchers.IO) { progress.delete(film.url) }
+        settle(20)
+        if (focusedText() != chosen) problems += "The highlight should stay on \"$chosen\", but it moved to \"${focusedText()}\""
+    }
+
     /** Whether the library has a row called [title] (rows further down aren't drawn until scrolled to, so asks the screen's list). */
     private fun library(title: String): Boolean {
         if (isShown(title)) return true
