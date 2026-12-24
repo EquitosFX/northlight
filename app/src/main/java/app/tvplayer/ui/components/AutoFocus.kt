@@ -71,5 +71,8 @@ fun EntryPoint(requester: FocusRequester, into: EntryFocus) {
  * is physically nearest: the side menu lands on the open section, a category list on the chosen category.
  */
 @OptIn(ExperimentalComposeUiApi::class)
-fun Modifier.entersAt(entry: EntryFocus): Modifier =
-    focusProperties { enter = { entry.usableTarget() } }.focusGroup()
+fun Modifier.entersAt(entry: EntryFocus, unless: (androidx.compose.ui.focus.FocusDirection) -> Boolean = { false }): Modifier =
+    focusProperties { enter = { direction -> if (unless(direction)) FocusRequester.Cancel else entry.usableTarget() } }.focusGroup()
+
+internal fun androidx.compose.ui.focus.FocusDirection.isUpOrDown(): Boolean =
+    this == androidx.compose.ui.focus.FocusDirection.Up || this == androidx.compose.ui.focus.FocusDirection.Down

@@ -74,6 +74,8 @@ fun Sidebar(
     modifier: Modifier = Modifier,
     /** The last channel watched, named in the picture spot when nothing is playing. */
     lastChannel: String? = null,
+    /** Whether the highlight is in the open screen: only Left goes from there to the menu, never Up or Down. */
+    inScreen: () -> Boolean = { false },
 ) {
     val colors = AppTheme.colors
     Box(
@@ -155,7 +157,7 @@ fun Sidebar(
             }
             Column(
                 modifier = Modifier
-                    .entersAt(menuEntry)
+                    .entersAt(menuEntry, unless = { it.isUpOrDown() && inScreen() })
                     .onPreviewKeyEvent { event ->
                         val upDown = event.key == Key.DirectionUp || event.key == Key.DirectionDown
                         if (upDown && event.type == KeyEventType.KeyUp) holding[0] = false

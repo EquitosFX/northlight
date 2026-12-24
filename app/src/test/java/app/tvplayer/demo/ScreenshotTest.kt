@@ -1784,7 +1784,7 @@ class ScreenshotTest {
         rule.onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.let { (it.boundsInRoot.left / it.layoutInfo.density.density).toInt() } ?: Int.MAX_VALUE
 
     /** Down into a row starts at its first tile, however far along the row above; Up goes back to the tile that was left. */
-    @Test fun carouselsStartAtTheirFirstTile() {
+    @Test fun libraryCarouselsStartAtTheirFirstTile() {
         open(Dest.FILMS)
         press("right", "down")
         expectFocus("The Lantern Coast", "The Top 10 starts at number one")
@@ -1807,6 +1807,19 @@ class ScreenshotTest {
             if (focusedLeft() > 160) problems += "Down from \"$before\" landed on \"${focusedText()}\", ${focusedLeft()} dp along: not the first tile"
         }
         shot("11f-carousel-first-tile")
+    }
+
+    /** Down at the bottom of a page stays there: only Left goes to the menu. */
+    @Test fun downAtTheBottomStaysPut() {
+        open(Dest.FILMS)
+        press("right", "down", "right", "right")
+        expectFocus("Harbour of Glass", "Along a category with one row of films")
+        press("down")
+        expectFocus("Harbour of Glass", "Down with nothing below stays put")
+        press("up")
+        expectFocus("Harbour of Glass", "Up with nothing above stays put")
+        press("left", "left", "left")
+        expectFocus("Films", "Left still goes to the menu")
     }
 
     /** The same on Home. */
