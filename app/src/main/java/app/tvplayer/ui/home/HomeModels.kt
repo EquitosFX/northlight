@@ -31,6 +31,8 @@ data class Tile(
     val vod: VodItem? = null,
     /** A film or series to open (rather than play), such as a suggestion. */
     val open: VodRow? = null,
+    /** For a channel: the category it was picked from, which Up and Down then stay in. */
+    val list: String? = null,
 )
 
 /** A titled row of tiles. */

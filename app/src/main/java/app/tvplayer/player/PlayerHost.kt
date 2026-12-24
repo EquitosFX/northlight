@@ -133,7 +133,20 @@ fun PlayerHost(
     // Something else started playing (another episode, film or channel): the backup player steps aside.
     var backupFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(backup) { backupFor = if (backup != null) playingKey else null }
-    LaunchedEffect(playingKey) { if (backup != null && backupFor != null && playingKey != backupFor) backup = null }
+    LaunchedEffect(playingKey) {
+        if (backup != null && backupFor != null && playingKey != backupFor) backup = null
+        // Once per visit to a channel or film: going back to one later, it may be tried again.
+        triedBackup.retainAll { it == playingKey }
+    }
+    // Playing properly again, so the backup player is there again if it stops later.
+    LaunchedEffect(controller.status) { if (controller.status == PlaybackStatus.Playing) triedBackup.clear() }
+    // The network came back while the backup player had the stream: opened again from where it was.
+    LaunchedEffect(controller.networkToken) {
+        val stream = backup
+        if (controller.networkToken > 0 && stream != null) {
+            backup = (controller.backupStream() ?: stream).copy(opened = stream.opened + 1)
+        }
+    }
     Box(
         modifier = modifier
             .background(Color.Black)
@@ -220,6 +233,17 @@ fun PlayerHost(
                 onClose = {
                     backup = null
                     onClose()
+                },
+                onPlace = { at, length -> controller.backupAt(at, length) },
+                // At the end of an episode, on to the next, as with the normal player.
+                onEnded = {
+                    if (controller.hasNextEpisode) {
+                        backup = null
+                        controller.autoNext()
+                    } else {
+                        backup = null
+                        onClose()
+                    }
                 },
                 // A film or episode can go back to the normal player from where it got to.
                 onNormalPlayer = if (stream.live) null else { atMs: Long ->
@@ -467,7 +491,10 @@ private fun VodLayer(
     val nextTitle = controller.nextEpisodeTitle
     var upNextDismissed by remember(item.url) { mutableStateOf(false) }
     // Without TheIntroDB's credits time, Up next shows for an episode's last half minute.
-    val creditsAt = IntroDb.creditsStart(segments, duration)
+    val creditsKnown = IntroDb.creditsStart(segments, duration)
+    // Stopping at the credits counts as having finished it.
+    LaunchedEffect(creditsKnown, item.url) { controller.creditsAt = creditsKnown }
+    val creditsAt = creditsKnown
         ?: duration.takeIf { it > MIN_EPISODE_FOR_UP_NEXT_MILLIS }?.let { it - LATE_UP_NEXT_MILLIS }
     val upNext = !controlsOpen && !upNextDismissed && nextTitle != null && creditsAt != null &&
         position >= creditsAt && controller.status == PlaybackStatus.Playing &&
@@ -850,6 +877,8 @@ private fun BrowseBanner(controller: LivePlayerController, channel: LineupChanne
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Label(text = "OK to watch", style = AppType.title, color = colors.accent)
                 Label(text = "Up / Down for more · Back to stay", style = AppType.caption, color = colors.textDim)
+                // Which channels these are, when it's not all of them (chosen from Favourites or a category).
+                controller.zapGroupName?.let { Label(text = "In $it", style = AppType.caption, color = colors.textDim) }
             }
         }
     }
@@ -898,7 +927,7 @@ private fun StatusMessage(
     }
 
     val text = when (status) {
-        PlaybackStatus.Loading -> if (showLoading) "Tuning…" else null
+        PlaybackStatus.Loading -> if (!showLoading) null else if (film) "Loading…" else "Tuning…"
         is PlaybackStatus.Reconnecting -> "Reconnecting… (${status.attempt} of ${Reconnect.MAX_ATTEMPTS})"
         PlaybackStatus.TryingBackup -> "Trying another copy of this channel…"
         PlaybackStatus.Failed -> "This channel isn't playing right now.\nOK to try again · Up or Down to find another channel"

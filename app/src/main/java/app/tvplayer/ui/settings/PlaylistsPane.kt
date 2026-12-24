@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -234,7 +235,17 @@ private fun PlaylistRow(
         }
         if (!busy) {
             AppButton(text = "Refresh", onClick = onRefresh)
-            AppButton(text = if (confirming) "Confirm remove" else "Remove") {
+            // Moving off it (or leaving it a while) puts it back: it never waits, armed, for a later press.
+            LaunchedEffect(confirming) {
+                if (confirming) {
+                    kotlinx.coroutines.delay(8_000)
+                    confirming = false
+                }
+            }
+            AppButton(
+                text = if (confirming) "Confirm remove" else "Remove",
+                modifier = Modifier.onFocusChanged { if (!it.hasFocus) confirming = false },
+            ) {
                 if (confirming) onRemove() else confirming = true
             }
         }

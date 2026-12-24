@@ -236,13 +236,13 @@ fun AppRoot(
     }
     // The guide's category, kept while Skyfall is open.
 
-    fun play(channelId: Long?) {
-        controller.open(channelId)
+    fun play(channelId: Long?, list: String? = null) {
+        controller.open(channelId, list = list)
         mode = PlayerMode.FULL
     }
 
-    fun playKey(key: String) {
-        controller.open(null, key)
+    fun playKey(key: String, list: String? = null) {
+        controller.open(null, key, list)
         mode = PlayerMode.FULL
     }
 
@@ -336,7 +336,7 @@ fun AppRoot(
                     // Caught up with what's on now: back to the channel, live.
                     notice = "Caught up: back to ${channel.name} live."
                     catchupChannel = null
-                    play(channel.variantIds.first())
+                    play(channel.variantIds.first(), controller.group)
                 } else {
                     val shift = container.settings.catchupOffsetMinutes.first()
                     val item = container.playlists.catchupItem(channel, following, shift, preferId = controller.playingRow?.id)
@@ -567,9 +567,21 @@ fun AppRoot(
     val history by container.channels.recentChannels.collectAsStateWithLifecycle(initialValue = emptyList())
     val favouriteKeys by container.channels.favouriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
 
-    val recentTiles by produceState(initialValue = emptyList<Tile>(), history) {
+    // What's on now, on Home and Recents, looked at again each minute while either is showing (it used to
+    // stay as it was when the channel was last changed, hours out of date on a box left on).
+    var homeMinute by remember { mutableStateOf(0L) }
+    val captionsShowing = mode != PlayerMode.FULL && (dest == Dest.HOME || dest == Dest.RECENTS)
+    LaunchedEffect(captionsShowing) {
+        while (captionsShowing) {
+            homeMinute = System.currentTimeMillis() / 60_000L
+            delay(60_000L - System.currentTimeMillis() % 60_000L + 500L)
+        }
+    }
+
+    val recentTiles by produceState(initialValue = emptyList<Tile>(), history, homeMinute) {
+        val onNow = runCatching { container.channels.nowOnAll(history.map { it.playlistId to it.guideId }) }.getOrDefault(emptyMap())
         value = history.map { entry ->
-            val now = container.channels.nowOn(entry.playlistId, entry.guideId)
+            val now = entry.guideId?.let { onNow[entry.playlistId to it] }
             Tile(
                 title = entry.name,
                 caption = now?.title ?: "Channel ${entry.number}",
@@ -582,14 +594,15 @@ fun AppRoot(
 
     // Favourites, or the first channels when there are none yet, with what's on each.
     val favouriteOrder by app.tvplayer.data.FavouriteOrder.order.collectAsStateWithLifecycle()
-    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList, linkProvidersOn, favouriteOrder) {
+    val channelTiles by produceState(initialValue = (false to emptyList<Tile>()), favouriteKeys, playlistList, linkProvidersOn, favouriteOrder, homeMinute) {
         val started = android.os.SystemClock.uptimeMillis()
         val lineup = container.channels.lineup()
         val favourites = app.tvplayer.data.FavouriteOrder.sort(favouriteKeys.mapNotNull { lineup.findByKey(it) }.distinctBy { it.key }, favouriteOrder)
         val shown = favourites.ifEmpty { lineup.channels.take(30) }
-        val now = System.currentTimeMillis()
-        suspend fun tileFor(channel: LineupChannel): Tile {
-            val programme = container.channels.nowAndNext(channel).firstOrNull { it.start <= now }
+        // Asked for in one go, not a channel at a time.
+        val onNow = runCatching { container.channels.nowOnAll(shown.map { it.playlistId to it.guideId }) }.getOrDefault(emptyMap())
+        fun tileFor(channel: LineupChannel): Tile {
+            val programme = channel.guideId?.let { onNow[channel.playlistId to it] }
             return Tile(
                 title = channel.name,
                 caption = programme?.title ?: channel.group ?: "Live",
@@ -598,7 +611,8 @@ fun AppRoot(
                 logo = channel.logo,
             )
         }
-        value = favourites.isNotEmpty() to shown.map { tileFor(it) }
+        val list = if (favourites.isNotEmpty()) app.tvplayer.player.FAVOURITES_GROUP else null
+        value = favourites.isNotEmpty() to shown.map { tileFor(it).copy(list = list) }
         app.tvplayer.ui.components.Timing.note("Home: channel row", "${shown.size} channels in ${android.os.SystemClock.uptimeMillis() - started} ms")
     }
 
@@ -640,7 +654,7 @@ fun AppRoot(
         when {
             row != null -> openTitle(row)
             vod != null -> playVod(vod)
-            key != null -> playKey(key)
+            key != null -> playKey(key, tile.list)
             id != null -> play(id)
         }
     }
@@ -984,6 +998,9 @@ fun AppRoot(
     // November to Twelfth Night: a row of the Christmas films and series in the playlists.
     val christmasRail by produceState(initialValue = emptyList<Tile>(), playlistList) {
         if (!Christmas.inSeason(java.time.LocalDate.now())) return@produceState
+        // In a quiet moment: it reads the whole library, which mustn't slow the first button presses.
+        delay(1_500)
+        app.tvplayer.ui.components.Quiet.await(maxWaitMillis = 15_000)
         value = runCatching { container.metadata.christmas() }.getOrDefault(emptyList()).map { row ->
             Tile(
                 title = app.tvplayer.ui.components.Names.title(row.name),
@@ -1059,7 +1076,43 @@ fun AppRoot(
         }
     }
     // Keep the Shield's home screen rows in step with Continue watching and recent channels.
-    LaunchedEffect(progress, history) { container.homeRows.update(progress, history) }
+    // (Not while something fills the screen: every minute of a film used to rewrite both rows. They're
+    // brought up to date on leaving the player, and on leaving Skyfall altogether.)
+    LaunchedEffect(progress, history, mode == PlayerMode.FULL) {
+        if (mode == PlayerMode.FULL) return@LaunchedEffect
+        delay(2_000)
+        container.homeRows.update(progress, history)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) container.scope.launch {
+                // A moment for the place just reached to be saved.
+                delay(1_000)
+                runCatching { container.homeRows.update(container.channels.continueWatching.first(), container.channels.recentChannels.first()) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // The network coming back after dropping: whatever stopped playing picks itself up again.
+    DisposableEffect(controller) {
+        val manager = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            @Volatile var lost = false
+            override fun onLost(network: android.net.Network) { lost = true }
+            override fun onAvailable(network: android.net.Network) {
+                if (!lost) return
+                lost = false
+                scope.launch(Dispatchers.Main) {
+                    // A moment for the address and name lookups to work again.
+                    delay(1_500)
+                    controller.networkBack()
+                }
+            }
+        }
+        runCatching { manager?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { manager?.unregisterNetworkCallback(callback) } }
+    }
     // Open what was picked on the Shield's home screen.
     val link by container.openLink.collectAsStateWithLifecycle()
     LaunchedEffect(link) {
@@ -1212,7 +1265,7 @@ fun AppRoot(
                         rails = homeRails,
                         // In season, a big banner for the Christmas collection under the hero. (The old
                         // Live TV / TV guide / Films / Series / Search buttons were the menu's items again.)
-                        onChristmas = if (Christmas.inSeason(java.time.LocalDate.now())) ({ goTo(Dest.CHRISTMAS) }) else null,
+                        onChristmas = if (Christmas.inSeason(java.time.LocalDate.now()) && lists.orEmpty().any { it.movieCount + it.seriesCount > 0 }) ({ goTo(Dest.CHRISTMAS) }) else null,
                         onTile = { tile -> openTile(tile) },
                     )
                     Dest.RECENTS -> TopInset {
@@ -1365,7 +1418,7 @@ fun AppRoot(
                             dead = deadChannels,
                             channels = container.channels,
                             reminders = reminderIds,
-                            onWatch = { channel -> play(channel.variantIds.first()) },
+                            onWatch = { channel -> play(channel.variantIds.first(), channel.group) },
                             onRemind = { event, channel ->
                                 setReminder(Reminder(channel.key, channel.name, channel.logo, event.title, event.start, event.stop, event.description))
                             },
@@ -1426,7 +1479,8 @@ fun AppRoot(
                     Dest.GUIDE -> TopInset {
                         GuideScreen(
                             channels = container.channels,
-                            onPlay = { channel -> play(channel.variantIds.first()) },
+                            // Up and Down while watching stay in the category it was chosen from.
+                            onPlay = { channel -> play(channel.variantIds.first(), guideMemory.group) },
                             reminders = reminderIds,
                             onRemind = { channel, programme -> toggleReminder(channel, programme) },
                             notWorking = deadChannels,
@@ -1534,19 +1588,6 @@ fun AppRoot(
             })
         }
 
-        notice?.let { text ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 28.dp)
-                    .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
-                    .background(AppTheme.colors.scrim)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-            ) {
-                Label(text = text, style = AppType.body)
-            }
-        }
-
         SideEffect {
             controller.onSleep = {
                 controller.close()
@@ -1583,6 +1624,21 @@ fun AppRoot(
                         .onFocusChanged { pictureFocused = it.hasFocus }
                 },
             )
+        }
+        // (After the player, so it shows over what's playing: it used to be drawn behind it and never seen.
+        // At the top there, clear of the banner and the controls.)
+        notice?.let { text ->
+            val watching = mode == PlayerMode.FULL
+            Box(
+                modifier = Modifier
+                    .align(if (watching) Alignment.TopCenter else Alignment.BottomCenter)
+                    .padding(top = if (watching) 28.dp else 0.dp, bottom = if (watching) 0.dp else 28.dp)
+                    .clip(RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner))
+                    .background(AppTheme.colors.scrim)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Label(text = text, style = AppType.body)
+            }
         }
         // A trailer, over everything; the channel behind goes quiet while it plays.
         trailerId?.let { id ->

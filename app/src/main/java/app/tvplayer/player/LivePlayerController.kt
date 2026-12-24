@@ -262,6 +262,7 @@ class LivePlayerController(
     private var attempt = 0
     private var stopped = false
     private var loadJob: Job? = null
+    private var recentJob: Job? = null
     private var tuneJob: Job? = null
     private var retryJob: Job? = null
     private var stallJob: Job? = null
@@ -667,7 +668,8 @@ class LivePlayerController(
     }
 
     /** Loads the channel list and plays [channelId], or else the last channel watched, or else the first. */
-    fun open(channelId: Long?, key: String? = null) {
+    /** [list] is the category it was chosen from (null for every channel): Up and Down stay in it. */
+    fun open(channelId: Long?, key: String? = null, list: String? = null) {
         clearTrouble()
         leaveVod()
         loadJob?.cancel()
@@ -676,7 +678,6 @@ class LivePlayerController(
         loadJob = scope.launch {
             val built = channels.lineup()
             lineup = built
-            group = null
             if (built.isEmpty) {
                 player.stop()
                 current = null
@@ -689,6 +690,9 @@ class LivePlayerController(
                 ?: key?.let { built.findByKey(it) }
                 ?: lastKey?.let { built.findByKey(it) }
                 ?: built.channels.first()
+            // Kept only if the channel really is in it.
+            group = list
+            if (list != null && visibleChannels.none { it.key == start.key }) group = null
             tune(start)
         }
     }
@@ -711,6 +715,7 @@ class LivePlayerController(
     fun tune(channel: LineupChannel) {
         current?.takeIf { it.key != channel.key }?.let { previousChannel = it }
         leaveVod()
+        backupEnded()
         cancelRecovery()
         // For Settings › Updates and diagnostics › Speed: from choosing a channel to its picture showing.
         tunedAt = android.os.SystemClock.uptimeMillis()
@@ -723,7 +728,12 @@ class LivePlayerController(
         bannerToken++
         scope.launch {
             settings.setLastChannel(channel.key)
-            channels.recordWatched(channel)
+        }
+        // Into Recent channels once it's been watched for a moment, not every channel passed on the way.
+        recentJob?.cancel()
+        recentJob = scope.launch {
+            delay(RECENT_AFTER_MILLIS)
+            if (current?.key == channel.key && vod == null) channels.recordWatched(channel)
         }
         followGuide(channel)
         playVariant(PlaybackStatus.Loading)
@@ -735,6 +745,7 @@ class LivePlayerController(
         versionNotice = null
         backupWanted = 0
         leaveVod()
+        backupEnded()
         catchupOffset = 0
         catchupExact = null
         stopTimeshift()
@@ -755,7 +766,7 @@ class LivePlayerController(
         tuneJob = scope.launch {
             val saved = channels.progressFor(item.url)
             resumeAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else saved?.positionMs?.takeIf { position ->
-                position > MIN_RESUME_MILLIS && (saved.durationMs <= 0 || position < saved.durationMs - END_MARGIN_MILLIS)
+                position > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(position, saved.durationMs)
             } ?: 0L
             startVod(item, resumeAt)
         }
@@ -790,6 +801,7 @@ class LivePlayerController(
         val item = vod ?: return
         clearTrouble()
         status = PlaybackStatus.Loading
+        backupEnded()
         startVod(item, atMs.coerceAtLeast(0))
     }
 
@@ -885,8 +897,53 @@ class LivePlayerController(
         return BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs)
     }
 
+    /** The backup player has what's playing: this one keeps out of its way (coming back to Skyfall used to start both). */
+    private var backupActive = false
+    private var backupPosition = -1L
+    private var backupLength = 0L
+
+    /** Where the backup player has got to, so its place in a film or episode is kept like any other. */
+    fun backupAt(positionMs: Long, lengthMs: Long) {
+        if (!backupActive) return
+        if (positionMs > 0) backupPosition = positionMs
+        if (lengthMs > 0) backupLength = lengthMs
+    }
+
+    private fun backupEnded() {
+        backupActive = false
+        backupPosition = -1L
+        backupLength = 0L
+    }
+
+    /** Changes when the network has come back, so the backup player reopens its stream. */
+    var networkToken by mutableIntStateOf(0)
+        private set
+
+    /** The network has come back after dropping: anything that stopped because of it starts again by itself. */
+    fun networkBack() {
+        if (stopped) return
+        if (backupActive) {
+            networkToken++
+            return
+        }
+        when (status) {
+            PlaybackStatus.Failed, PlaybackStatus.Loading, PlaybackStatus.TryingBackup, is PlaybackStatus.Reconnecting -> {
+                app.tvplayer.ui.components.Timing.note("Network", "came back; started again")
+                val paused = vod != null && !player.playWhenReady
+                retry()
+                if (paused) player.pause()
+            }
+            else -> Unit
+        }
+    }
+
+    /** When this film's or episode's credits start, if it's known (set by the player's screen). */
+    var creditsAt: Long? = null
+
     /** Lets go of the stream (most providers allow one connection) while the backup player has it. */
     fun releaseForBackup() {
+        backupActive = true
+        backupPosition = -1L
         tuneJob?.cancel()
         stopTimeshift()
         player.stop()
@@ -1158,6 +1215,11 @@ class LivePlayerController(
         if (from > 0) player.seekTo(from)
         player.play()
         watchForStall()
+        keepPlace()
+    }
+
+    /** Saves the place in a film or episode every so often while it plays. */
+    private fun keepPlace() {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (true) {
@@ -1196,8 +1258,11 @@ class LivePlayerController(
     private fun saveVodProgress() {
         val item = vod ?: return
         if (item.catchup) return
-        val position = player.currentPosition
-        val duration = player.duration.coerceAtLeast(0)
+        // (From the backup player, while it's the one playing.)
+        if (backupActive && backupPosition < 0) return
+        val position = if (backupActive) backupPosition else player.currentPosition
+        val duration = if (backupActive) backupLength else player.duration.coerceAtLeast(0)
+        val credits = creditsAt
         // Time watched since the last save: forward play only (not a jump ahead or back).
         if (timedUrl == item.url && timedAt >= 0) {
             val watched = position - timedAt
@@ -1207,7 +1272,7 @@ class LivePlayerController(
         timedAt = position
         if (position < MIN_RESUME_MILLIS) return
         scope.launch {
-            if (duration > 0 && position > duration - END_MARGIN_MILLIS) {
+            if (app.tvplayer.core.player.Finished.isOver(position, duration, credits)) {
                 channels.clearProgress(item.url)
                 leaveNextEpisode(item)
                 onFinished?.invoke(item)
@@ -1236,6 +1301,7 @@ class LivePlayerController(
         if (vod == null) return
         saveVodProgress()
         progressJob?.cancel()
+        creditsAt = null
         vod = null
     }
 
@@ -1292,7 +1358,7 @@ class LivePlayerController(
     fun neighbour(from: LineupChannel?, delta: Int): LineupChannel? {
         // Looking at the next channel: the provider's servers made ready, so choosing it starts sooner.
         ConnectAhead.soon(http)
-        val list = visibleChannels
+        val list = zapList()
         if (list.isEmpty()) return null
         val index = list.indexOfFirst { it.key == (from ?: current)?.key }
         return if (index < 0) list.first() else list[Lineup.step(list.size, index, delta)]
@@ -1302,8 +1368,18 @@ class LivePlayerController(
     suspend fun nowAndNextFor(channel: LineupChannel): List<ProgrammeEntity> =
         if (channel.guideId == null) emptyList() else runCatching { channels.nowAndNext(channel) }.getOrDefault(emptyList())
 
-    fun zap(delta: Int) {
+    /** What Up and Down go through: the chosen category, or every channel when what's playing isn't in it (or it's the only one). */
+    private fun zapList(): List<LineupChannel> {
         val list = visibleChannels
+        return if (group != null && (list.size < 2 || list.none { it.key == current?.key })) lineup.channels else list
+    }
+
+    /** The category Up and Down are staying in, by name, or null for every channel. */
+    val zapGroupName: String?
+        get() = group?.takeIf { zapList() !== lineup.channels }?.let { if (it == FAVOURITES_GROUP) "Favourites" else it }
+
+    fun zap(delta: Int) {
+        val list = zapList()
         if (list.isEmpty()) return
         val index = list.indexOfFirst { it.key == current?.key }
         tune(if (index < 0) list.first() else list[Lineup.step(list.size, index, delta)])
@@ -1334,8 +1410,11 @@ class LivePlayerController(
         playVariant(PlaybackStatus.Loading)
     }
 
+    private var pausedAway = false
+
     /** The app went into the background: let go of the stream. */
     fun onStop() {
+        pausedAway = vod != null && !player.playWhenReady
         if (vod != null) {
             saveVodProgress()
             resumeAt = mediaPosition()
@@ -1361,11 +1440,18 @@ class LivePlayerController(
         awakeSince = android.os.SystemClock.uptimeMillis()
         if (!stopped) return
         stopped = false
+        // The backup player carries on by itself.
+        if (backupActive) {
+            if (vod != null) keepPlace()
+            return
+        }
         val item = vod
         if (item != null) {
             attempt = 0
             status = PlaybackStatus.Loading
             startVod(item, resumeAt)
+            // Left paused: still paused on coming back, at the same place.
+            if (pausedAway) player.pause()
         } else if (current != null) {
             attempt = 0
             playVariant(PlaybackStatus.Loading)
@@ -1378,6 +1464,7 @@ class LivePlayerController(
         // off something started later.
         cancelSleep()
         leaveVod()
+        backupEnded()
         loadJob?.cancel()
         tuneJob?.cancel()
         guideJob?.cancel()
@@ -2083,9 +2170,10 @@ class LivePlayerController(
         const val QUIET_RETRY_WINDOW_MILLIS = 8_000L
         val SLEEP_OPTIONS = listOf(0, 30, 60, 90, 120)
         const val GUIDE_REFRESH_MILLIS = 60_000L
+        /** How long a channel plays before it counts as watched, for Recent channels. */
+        const val RECENT_AFTER_MILLIS = 15_000L
         const val PROGRESS_SAVE_MILLIS = 10_000L
         const val MIN_RESUME_MILLIS = 30_000L
-        const val END_MARGIN_MILLIS = 120_000L
         const val UP_NEXT_SECONDS = 10
 
         /** How long without a remote press before asking "Are you still watching?" (as Netflix does). */

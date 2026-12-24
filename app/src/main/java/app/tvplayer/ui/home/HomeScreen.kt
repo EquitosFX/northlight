@@ -463,7 +463,7 @@ private fun ChristmasBanner(onClick: () -> Unit, down: FocusRequester?) {
             Label(text = "❄", style = AppType.display.copy(fontSize = 56.sp, lineHeight = 60.sp), color = white)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Label(text = "THE CHRISTMAS COLLECTION", style = AppType.overline, color = gold)
-                Label(text = "Festive films and series, all in one place", style = AppType.detailTitle, color = white)
+                Label(text = "Festive films and series", style = AppType.detailTitle, color = white)
                 app.tvplayer.ui.theme.christmasCountdown(java.time.LocalDate.now())?.let {
                     Label(text = it, style = AppType.bodyLarge, color = white.copy(alpha = 0.85f))
                 }

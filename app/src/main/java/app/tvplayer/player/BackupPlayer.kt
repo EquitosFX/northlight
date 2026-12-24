@@ -54,6 +54,8 @@ data class BackupStream(
     val startMs: Long = 0,
     /** The viewer's lip-sync setting, in milliseconds. */
     val audioDelayMs: Int = 0,
+    /** Counts the times it's been opened again (after the network dropped). */
+    val opened: Int = 0,
 )
 
 /**
@@ -95,6 +97,10 @@ fun BackupPlayerLayer(
     firstProblem: String? = null,
     onZap: ((Int) -> Unit)?,
     onClose: () -> Unit,
+    /** Where it's got to and how long it is, every so often, so the place is kept. */
+    onPlace: (Long, Long) -> Unit = { _, _ -> },
+    /** A film or episode reached its end. */
+    onEnded: () -> Unit = onClose,
     /** Back to the normal player from this point (films and episodes). */
     onNormalPlayer: ((Long) -> Unit)? = null,
     /** The subtitle look chosen in Settings, followed as far as VLC's own subtitles allow. */
@@ -102,7 +108,7 @@ fun BackupPlayerLayer(
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
-    var problem by remember { mutableStateOf<String?>(null) }
+    var problem by remember(stream) { mutableStateOf<String?>(null) }
     var state by remember { mutableStateOf("Opening with the backup player…") }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -143,7 +149,10 @@ fun BackupPlayerLayer(
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
                 MediaPlayer.Event.EncounteredError -> problem = "The backup player couldn't play it either." +
                     (firstProblem?.let { " $it." } ?: " It may be off air.")
-                MediaPlayer.Event.EndReached -> if (!stream.live) onClose()
+                MediaPlayer.Event.EndReached -> if (!stream.live) {
+                    if (length > 0) onPlace(length, length)
+                    onEnded()
+                }
             }
         }
         val media = Media(vlc, Uri.parse(stream.url)).apply {
@@ -163,6 +172,13 @@ fun BackupPlayerLayer(
                 player.release()
                 vlc.release()
             }
+        }
+    }
+
+    LaunchedEffect(stream) {
+        while (true) {
+            delay(2_000)
+            if (!stream.live && playing) onPlace(position, length)
         }
     }
 
@@ -199,15 +215,15 @@ fun BackupPlayerLayer(
                 val player = engine?.second ?: return@onPreviewKeyEvent false
                 bannerToken++
                 when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
                         if (player.isPlaying) player.pause() else player.play()
                         true
                     }
-                    Key.DirectionLeft -> {
+                    Key.DirectionLeft, Key.MediaRewind -> {
                         if (!stream.live && player.isSeekable) player.time = (player.time - 10_000).coerceAtLeast(0)
                         true
                     }
-                    Key.DirectionRight -> {
+                    Key.DirectionRight, Key.MediaFastForward -> {
                         if (!stream.live && player.isSeekable) player.time = player.time + 10_000
                         true
                     }

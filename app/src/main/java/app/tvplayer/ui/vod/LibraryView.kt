@@ -99,6 +99,8 @@ internal data class HeroPick(
     val note: String? = null,
     /** The row it's in ("No. 3 · Top 10 films this week"), shown above it. */
     val from: String? = null,
+    /** How far through it is, when part-watched. */
+    val progress: Float? = null,
 )
 
 private fun VodRow.pick(from: String?) = HeroPick(name, kind, logo, from = from)
@@ -108,7 +110,7 @@ private val EpisodeSuffix = Regex(""" · S\d+ E\d+""")
 private fun Tile.pick(): HeroPick {
     val episode = EpisodeSuffix.containsMatchIn(vod?.title ?: title)
     val name = (vod?.title ?: title).substringBefore(" · ").trim()
-    return HeroPick(name, if (episode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, logo, caption, "Continue watching")
+    return HeroPick(name, if (episode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, logo, caption, "Continue watching", progress)
 }
 
 private val SideMargin = 48.dp
@@ -267,9 +269,9 @@ internal fun LibraryView(
             coil.Coil.imageLoader(logoContext).enqueue(coil.request.ImageRequest.Builder(logoContext).data(url).build())
         }
     }
-    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId), info?.tmdbId) {
+    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId, shown?.kind == ChannelEntity.KIND_SERIES), info?.tmdbId) {
         val id = info?.tmdbId
-        value = metadata.peekLogo(id)
+        value = metadata.peekLogo(id, shown?.kind == ChannelEntity.KIND_SERIES)
         if (id != null) value = runCatching { metadata.titleLogo(id, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
     }
 
@@ -361,7 +363,9 @@ internal fun LibraryView(
                 (info?.year ?: shownName.year)?.toString(),
                 info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
                 info?.runtimeMinutes?.takeIf { it > 0 && pick.kind != ChannelEntity.KIND_SERIES }?.let {
-                    "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + it * 60_000L)
+                    // (From where it was left, when part-watched.)
+                    val left = (it * (1f - (pick.progress ?: 0f))).toLong().coerceAtLeast(1)
+                    "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + left * 60_000L)
                 },
                 info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
                 scores?.imdb?.let { "IMDb $it" } ?: info?.rating?.let(::tmdbRating),

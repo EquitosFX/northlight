@@ -459,6 +459,21 @@ class ScreenshotTest {
         expectHidden("Favourites", "OK on a category shows just the listings")
     }
 
+    /** Up and Down while watching stay in the category the channel was chosen from. */
+    @Test fun zapWithinCategory() {
+        open(Dest.GUIDE)
+        press("right")
+        moveTo("Sport", "down", max = 8, step = "Down to the Sport category")
+        press("ok", "ok")
+        settle(16)
+        press("up")
+        expectShown("In Sport", "The banner says which channels Up and Down are going through")
+        expectShown("Atlas Sport 2", "Up from Atlas Sport 1 is the next sport channel")
+        shot("09d-browse-within-category")
+        press("up")
+        expectHidden("Harbour Movies", "Up again stays in Sport")
+    }
+
     /** A finished episode leaves the next one in Continue watching, marked "Next episode". */
     @Test fun nextEpisodeInContinueWatching() {
         runBlocking(Dispatchers.IO) {
@@ -1474,6 +1489,8 @@ class ScreenshotTest {
         expectShown("30 s", "The film's controls skip 30 seconds")
         expectShown("5 min", "The film's controls skip 5 minutes")
         expectShown("Harbour of Glass", "The film's controls show its title")
+        expectShown("Loading…", "A film says it's loading")
+        expectHidden("Tuning…", "Only channels are tuned")
         expectShown("Backup player", "A film can be switched to the backup player from its controls")
         // Picture: zoom or stretch, kept for the film.
         val startedOn = focusedText()

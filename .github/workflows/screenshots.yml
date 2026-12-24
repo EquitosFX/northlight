@@ -12,6 +12,9 @@ permissions:
 jobs:
   screenshots:
     runs-on: ubuntu-latest
+    # On a test branch a failed attempt doesn't fail the run (no email for unfinished work): the job itself
+    # still shows as failed, and main, which is what gets published, stays strict.
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 

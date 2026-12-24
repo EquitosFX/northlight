@@ -43,6 +43,20 @@ class MetadataRepository(
         runCatching { extrasFile?.takeIf { it.exists() }?.inputStream()?.use(props::load) }
     }
 
+    /** Many small additions close together are written to the file once. */
+    @Volatile private var saveQueued = false
+    private val saver by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { work -> Thread(work, "extras-saver").apply { isDaemon = true } }
+    }
+    private fun saveExtrasSoon() {
+        if (saveQueued) return
+        saveQueued = true
+        saver.schedule({
+            saveQueued = false
+            saveExtras()
+        }, 5, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     private fun saveExtras() = synchronized(extras) {
         runCatching { extrasFile?.outputStream()?.use { extras.store(it, null) } }
     }
@@ -217,19 +231,39 @@ class MetadataRepository(
         }
     }
 
-    private val logos = HashMap<Long, String?>()
+    // Kept between openings too (in the extras file), a title with no artwork included, so it's asked for
+    // once. By films and series apart: TMDB numbers them separately, and the same number is two titles.
+    private val logos = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val seasons = HashMap<Pair<Long, Int>, List<TmdbEpisode>>()
 
     /** The series' name as artwork (its title logo), or null. Needs a TMDB key. */
     /** The title logo found earlier, without waiting. */
-    fun peekLogo(tmdbId: Long?): String? = tmdbId?.let { logos[it] }
+    fun peekLogo(tmdbId: Long?, isSeries: Boolean): String? = tmdbId?.let { knownLogo(logoKey(it, isSeries)) }?.ifEmpty { null }
+
+    private fun logoKey(tmdbId: Long, isSeries: Boolean) = (if (isSeries) "logo.tv." else "logo.film.") + tmdbId
+
+    /** The logo's address, "" when TMDB has none (asked again after a month), or null when not asked yet. */
+    private fun knownLogo(name: String): String? {
+        logos[name]?.let { return it }
+        val kept = synchronized(extras) { extras.getProperty(name) } ?: return null
+        val url = kept.substringAfter('|')
+        val at = kept.substringBefore('|').toLongOrNull() ?: 0L
+        if (url.isEmpty() && System.currentTimeMillis() - at > 30 * 86_400_000L) return null
+        logos[name] = url
+        return url
+    }
 
     suspend fun titleLogo(tmdbId: Long, isSeries: Boolean): String? = withContext(Dispatchers.IO) {
-        logos[tmdbId]?.let { return@withContext it }
+        val name = logoKey(tmdbId, isSeries)
+        knownLogo(name)?.let { return@withContext it.ifEmpty { null } }
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
-        val logo = runCatching { TmdbParser.parseLogo(get(TmdbUrls.images(if (isSeries) "tv" else "movie", tmdbId), key)) }.getOrNull()
-        logos[tmdbId] = logo
+        // (Not answered, say with no network: nothing is remembered, so it's asked again next time.)
+        val answer = runCatching { get(TmdbUrls.images(if (isSeries) "tv" else "movie", tmdbId), key) }.getOrElse { return@withContext null }
+        val logo = runCatching { TmdbParser.parseLogo(answer) }.getOrNull()
+        logos[name] = logo.orEmpty()
+        synchronized(extras) { extras.setProperty(name, "${System.currentTimeMillis()}|${logo.orEmpty()}") }
+        saveExtrasSoon()
         logo
     }
 

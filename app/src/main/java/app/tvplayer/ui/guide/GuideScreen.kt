@@ -195,8 +195,10 @@ fun GuideScreen(
     metadata: app.tvplayer.data.MetadataRepository? = null,
 ) {
     val colors = AppTheme.colors
-    val now = remember { System.currentTimeMillis() }
-    val liveStart = remember { now - now % HALF_HOUR }
+    // The time now, moved on as the guide stays open (in quiet moments), so what's on now, the days and
+    // "back to now" are never those of when it was opened.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val liveStart = now - now % HALF_HOUR
     // Sizes from Settings › TV guide.
     val textSize by (settings?.guideTextSize ?: kotlinx.coroutines.flow.flowOf(1)).collectAsStateWithLifecycle(initialValue = 1)
     val showLogos by (settings?.guideLogos ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
@@ -248,10 +250,20 @@ fun GuideScreen(
     var windowStart by windowState
     // The time now, for the line through the listings: kept up to date while the guide is open.
     val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var followNow by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000)
             clock.longValue = System.currentTimeMillis()
+            // Each minute, but never in the middle of someone moving about.
+            val quietFor = android.os.SystemClock.uptimeMillis() - app.tvplayer.ui.components.Quiet.lastKeyAt
+            if (clock.longValue - now >= 60_000 && quietFor > 5_000) {
+                // The listings follow into the next half hour if they were showing now and nobody has
+                // touched the remote for a while (someone choosing something keeps their place).
+                val follow = windowState.longValue == now - now % HALF_HOUR && quietFor > 60_000
+                now = clock.longValue
+                if (follow) followNow++
+            }
         }
     }
     // Read lazily by the rows, so moving the window doesn't rebuild them.
@@ -493,6 +505,20 @@ fun GuideScreen(
     val keepCategories by remember { derivedStateOf { !listings || categoriesShown.value > 0f } }
     val categoryWidth = 150.dp
     val hadFocus = remember { booleanArrayOf(false) }
+    var gridFocused by remember { mutableStateOf(false) }
+    // Left open into the next half hour: the listings move on to now, and the highlight with them.
+    LaunchedEffect(followNow) {
+        if (followNow == 0 || windowStart == liveStart) return@LaunchedEffect
+        val row = focusedRow[0]
+        if (listings && row >= 0 && gridFocused) {
+            holdingForJump = true
+            holdFocus()
+            anchor[0] = now
+            movingVertically[0] = true
+            jumpState.value = Jump(row, now)
+        }
+        moveWindow(liveStart)
+    }
     // In the listings, moving in from the side menu lands on the entry channel's programme on now.
     if (listings) EntryPoint(entryFocus)
     app.tvplayer.ui.components.WatchFrames(memory.frames)
@@ -522,7 +548,10 @@ fun GuideScreen(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { translationX = categoriesShown.value * categoryWidth.toPx() }
-            .onFocusChanged { if (it.hasFocus) listings = true },
+            .onFocusChanged {
+                gridFocused = it.hasFocus
+                if (it.hasFocus) listings = true
+            },
     ) {
         if (look.details) {
             Header(focusedState = focusedState, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
@@ -562,7 +591,11 @@ fun GuideScreen(
                 // Dips for a moment as a held Left or Right jumps a day.
                 .graphicsLayer { alpha = dayDip.value }
                 // The row cut off at the bottom fades away, so it's clear there are more channels below.
-                .fadeBottomEdge(height = 40.dp) { rowsList.canScrollForward }
+                .fadeBottomEdge(height = 40.dp) {
+                    // Not over the highlighted channel: it's always shown at full strength.
+                    val last = rowsList.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    rowsList.canScrollForward && (focusedState.value == null || !gridFocused || focusedRow[0] < last)
+                }
                 // A line down through every channel at the time now, so it's easy to see how far into each
                 // programme it is. Drawn over the listings (and only redrawn as the grid slides or the minute changes).
                 .drawWithContent {

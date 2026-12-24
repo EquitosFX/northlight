@@ -116,15 +116,21 @@ fun SearchScreen(
     }
 
     val text = query.trim()
-    val results by produceState<List<VodRow>?>(initialValue = emptyList(), text) {
+    // While a new search is under way the last results stay up (they used to vanish and come back with
+    // every letter); [searchedFor] is what the results are for.
+    var searchedFor by remember { mutableStateOf("") }
+    val results by produceState<List<VodRow>?>(initialValue = null, text) {
         if (text.length < 2) {
-            value = emptyList()
+            value = null
+            searchedFor = ""
             return@produceState
         }
-        value = null
         delay(300) // wait for typing to pause
-        value = channels.search(text)
+        val found = channels.search(text)
+        value = found
+        searchedFor = text
     }
+    val searching = text.length >= 2 && searchedFor != text
 
     // Actors, directors and writers, from TMDB when a key is set.
     val people by produceState<List<TmdbPerson>>(initialValue = emptyList(), text) {
@@ -155,8 +161,8 @@ fun SearchScreen(
     // everything again, rather than an empty page under "12 titles". (Waits a moment: the results go
     // blank while a search is under way, and people come from TMDB a little after the titles.)
     val latestCounts by androidx.compose.runtime.rememberUpdatedState(counts)
-    LaunchedEffect(text, results, people) {
-        if (results == null || text.length < 2 || only == SearchOnly.ALL) return@LaunchedEffect
+    LaunchedEffect(text, results, people, searching) {
+        if (results == null || searching || text.length < 2 || only == SearchOnly.ALL) return@LaunchedEffect
         delay(if (only == SearchOnly.PEOPLE) 1500 else 250)
         if ((latestCounts[only] ?: 0) == 0 && (latestCounts[SearchOnly.ALL] ?: 0) > 0) only = SearchOnly.ALL
     }
@@ -233,10 +239,11 @@ fun SearchScreen(
         val list = results
         val status = when {
             text.length < 2 -> if (history.items.isEmpty()) "Type at least two letters." else ""
-            list == null -> "Searching…"
+            list == null || (searching && list.isEmpty()) -> "Searching…"
             list.isEmpty() && people.isEmpty() -> "Nothing found for \"$text\"."
             else -> listOfNotNull(
-                list.size.takeIf { it > 0 }?.let { if (it == 1) "1 title" else "$it titles" },
+                allTitles.size.takeIf { it > 0 }?.let { if (it == 1) "1 title" else "$it titles" },
+                allLive.size.takeIf { it > 0 }?.let { if (it == 1) "1 channel" else "$it channels" },
                 people.size.takeIf { it > 0 }?.let { if (it == 1) "1 person" else "$it people" },
             ).joinToString(" · ")
         }

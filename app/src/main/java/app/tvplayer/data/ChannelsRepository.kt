@@ -179,6 +179,18 @@ class ChannelsRepository(
         return db.programmes().inRange(playlistId, guideId, now, now + 1).firstOrNull()
     }
 
+    /** What's on now on several channels (each by its playlist and guide id), asked for in one go. */
+    suspend fun nowOnAll(channels: List<Pair<Long, String?>>): Map<Pair<Long, String>, ProgrammeEntity> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val found = HashMap<Pair<Long, String>, ProgrammeEntity>()
+        for ((playlist, wanted) in channels.filter { it.second != null }.groupBy({ it.first }, { it.second!! })) {
+            for (ids in wanted.distinct().chunked(400)) {
+                db.programmes().onNow(playlist, ids, now).forEach { found[playlist to it.channelGuideId] = it }
+            }
+        }
+        found
+    }
+
     suspend fun row(id: Long): ChannelEntity? = withContext(Dispatchers.IO) { db.channels().getBlocking(id) }
 
     /** Changes whenever a TV guide is downloaded again. */

@@ -256,6 +256,10 @@ interface ProgrammeDao {
     )
     suspend fun inRange(playlistId: Long, guideId: String, from: Long, to: Long): List<ProgrammeEntity>
 
+    /** What's on at [now] on several of a playlist's guide channels, in one go. */
+    @Query("SELECT * FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds) AND stop > :now AND start <= :now")
+    suspend fun onNow(playlistId: Long, guideIds: List<String>, now: Long): List<ProgrammeEntity>
+
     /** Programmes that may be sport: a sport genre, two sides ("v"), or marked live. */
     @Query(
         "SELECT * FROM programmes WHERE stop > :from AND start < :to AND (category LIKE '%sport%' " +

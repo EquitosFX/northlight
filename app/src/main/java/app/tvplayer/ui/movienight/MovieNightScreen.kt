@@ -567,7 +567,8 @@ private fun Shortlist(
                     onClick = { onOpen(pick.row) },
                     onFocus = { state.focusedPick = index },
                     modifier = Modifier
-                        .width(118.dp)
+                        // (Six of them and the buttons beside them fit the screen.)
+                        .width(98.dp)
                         .graphicsLayer { alpha = appear.value; compositingStrategy = CompositingStrategy.ModulateAlpha }
                         .offset(y = (20 * (1 - appear.value)).dp)
                         .then(if (index == 0) Modifier.focusRequester(firstPoster) else Modifier),

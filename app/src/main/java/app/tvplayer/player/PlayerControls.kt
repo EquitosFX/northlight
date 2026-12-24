@@ -173,6 +173,7 @@ fun PlayerControls(
                 behind = behind,
                 startClock = controller.vod?.catchupPlan?.startMs,
                 focusRequester = timelineFocus,
+                speed = controller.speed,
                 onSeek = { controller.seekToMedia(it) },
             )
             // Scrolls sideways if the buttons don't all fit, so none is ever off the edge.
@@ -400,6 +401,8 @@ private fun Timeline(
     /** For catch-up: the programme's start, so the marker can show the time of day. */
     startClock: Long?,
     focusRequester: FocusRequester,
+    /** How fast it's playing, for when it will end. */
+    speed: Float = 1f,
     onSeek: (Long) -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -411,11 +414,13 @@ private fun Timeline(
     }
     var focused by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Long?>(null) }
+    val jumped = remember { booleanArrayOf(false) }
     // Jump once the marker has stayed put for a moment, so holding Left/Right doesn't restart the stream at every step.
     LaunchedEffect(pending) {
         val target = pending ?: return@LaunchedEffect
         delay(SCRUB_SETTLE_MILLIS)
-        onSeek(target)
+        // (Already gone there with OK: not a second jump to the same place.)
+        if (!jumped[0]) onSeek(target)
         delay(1_500)
         pending = null
     }
@@ -439,15 +444,20 @@ private fun Timeline(
                 }.coerceAtLeast(if (startClock != null) 60_000L else 0L) // catch-up servers work in whole minutes
                 when (event.key) {
                     Key.DirectionLeft -> {
+                        jumped[0] = false
                         pending = ((pending ?: position) - step).coerceIn(0, duration)
                         true
                     }
                     Key.DirectionRight -> {
+                        jumped[0] = false
                         pending = ((pending ?: position) + step).coerceIn(0, duration)
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        pending?.let(onSeek)
+                        pending?.takeIf { !jumped[0] }?.let {
+                            jumped[0] = true
+                            onSeek(it)
+                        }
                         true
                     }
                     else -> false
@@ -511,7 +521,7 @@ private fun Timeline(
                 }
                 Spacer(Modifier.weight(1f))
                 Label(
-                    text = "Ends ${app.tvplayer.ui.components.clockTime(now + (duration - position))}",
+                    text = "Ends ${app.tvplayer.ui.components.clockTime(now + ((duration - position) / speed).toLong())}",
                     style = AppType.label,
                     color = colors.textDim,
                 )

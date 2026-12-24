@@ -135,7 +135,7 @@ internal fun SeriesPane(
     }
     // IMDb, Rotten Tomatoes and Metacritic, when an OMDb key is saved.
     val ratings by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) { value = metadata.ratings(info, isSeries = true) }
-    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId), info?.tmdbId) {
+    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId, isSeries = true), info?.tmdbId) {
         value = info?.tmdbId?.let { metadata.titleLogo(it, isSeries = true) }
     }
     val trailer = rememberTrailer(metadata, info, isSeries = true)
