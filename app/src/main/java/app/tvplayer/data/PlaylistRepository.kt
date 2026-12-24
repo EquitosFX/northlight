@@ -164,6 +164,40 @@ class PlaylistRepository(
         importInto(id, isNew = true)
     }
 
+    /**
+     * Changes a playlist's details (a new address or password from the provider) and loads it again, keeping
+     * its favourites, history and places. If the new details don't work, the old ones stay.
+     */
+    fun edit(playlistId: Long, name: String, address: String, username: String, password: String) = runJob {
+        val old = db.playlists().getBlocking(playlistId) ?: throw IOException("That playlist no longer exists.")
+        val label = name.trim().ifEmpty { old.name }
+        state.value = ImportState.Working(label, "Checking", 0)
+        val new = if (old.type == PlaylistEntity.TYPE_XTREAM) {
+            val account = XtreamAccount(address, username.trim(), password.trim())
+            val auth = XtreamParser.parseAuth(fetchText(XtreamUrls.api(account)))
+            if (!auth.authorised) throw XtreamException("The server rejected that username or password.")
+            old.copy(
+                name = label, address = account.baseUrl, username = account.username, password = account.password,
+                guideUrls = XtreamUrls.guide(account), accountStatus = auth.status, expiresAt = auth.expiresAtSeconds?.times(1000),
+            )
+        } else {
+            old.copy(name = label, address = address.trim())
+        }
+        // Only its name changed: nothing to download.
+        if (new.address == old.address && new.username == old.username && new.password == old.password) {
+            db.playlists().updateBlocking(old.copy(name = label))
+            state.value = ImportState.Idle
+            return@runJob
+        }
+        db.playlists().updateBlocking(new)
+        try {
+            importInto(playlistId, isNew = false)
+        } catch (e: Exception) {
+            db.playlists().updateBlocking(old)
+            throw e
+        }
+    }
+
     fun refresh(playlistId: Long) = runJob { importInto(playlistId, isNew = false) }
 
     /**

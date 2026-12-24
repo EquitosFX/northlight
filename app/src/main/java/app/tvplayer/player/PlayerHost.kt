@@ -761,7 +761,7 @@ private fun InfoBanner(controller: LivePlayerController, modifier: Modifier = Mo
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Logo(url = channel.logo, modifier = Modifier.size(56.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
                     Label(text = "${channel.number}  ${channel.name}", style = AppType.headline)
                     NowNextLines(controller.nowNext)
                     if (details.isNotEmpty()) {
@@ -778,6 +778,8 @@ private fun InfoBanner(controller: LivePlayerController, modifier: Modifier = Mo
                         color = colors.textFaint,
                     )
                 }
+                // The time now.
+                PlayerClock(Modifier.align(Alignment.Top))
             }
         }
     }

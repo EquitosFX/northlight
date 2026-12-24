@@ -741,6 +741,7 @@ fun episodeQueue(series: app.tvplayer.data.db.VodRow, episodes: List<app.tvplaye
             poster = series.logo,
             userAgent = series.userAgent,
             referrer = series.referrer,
+            episodeName = ownEpisodeName(episode.title, series.name),
         )
     }
 

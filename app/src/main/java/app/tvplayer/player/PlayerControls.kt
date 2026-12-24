@@ -75,14 +75,11 @@ import kotlinx.coroutines.launch
 
 /** The icons on the player buttons, drawn rather than taken from a font so they're crisp at any size. */
 /** How far the row of buttons reaches past the words above it, at each end. */
-private val ButtonRowOverhang = 36.dp
+private val ButtonRowOverhang = 6.dp
 
-enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE }
+enum class ControlIcon { REWIND, PLAY, PAUSE, FORWARD, LIVE, SUBTITLES, AUDIO, CHANNELS, NEXT, SLEEP, STAR, STAR_FILLED, COPIES, PICTURE, SPEED }
 
-private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, EPISODES }
-
-/** A button that's just an icon: what it does is said under the buttons while it's highlighted. */
-private enum class ControlHint { STAR, COPIES, PICTURE }
+private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, SPEED, EPISODES }
 
 /**
  * The player's controls, shown when OK is pressed while watching: a timeline, then play/pause,
@@ -108,7 +105,10 @@ fun PlayerControls(
     var seekable by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf(Panel.NONE) }
     var touched by remember { mutableIntStateOf(0) }
-    var hint by remember { mutableStateOf<ControlHint?>(null) }
+    // Down from Pause; and each panel's own button, which takes the highlight back when its panel closes.
+    val optionsFocus = remember { FocusRequester() }
+    val panelButtons = remember { Panel.entries.associateWith { FocusRequester() } }
+    var lastPanel by remember { mutableStateOf<Panel?>(null) }
     val playFocus = remember { FocusRequester() }
     val panelFocus = remember { FocusRequester() }
     // When the controls open, focus waits on an invisible spot with Pause shown highlighted: OK pauses
@@ -138,9 +138,11 @@ fun PlayerControls(
     }
     LaunchedEffect(panel) {
         if (panel != Panel.NONE) {
+            lastPanel = if (panel == Panel.FIND) Panel.SUBTITLES else panel
             runCatching { panelFocus.requestFocus() }
         } else if (!resting) {
-            runCatching { playFocus.requestFocus() }
+            val back = lastPanel?.let { panelButtons[it] }
+            if (back == null || runCatching { back.requestFocus() }.isFailure) runCatching { playFocus.requestFocus() }
         }
     }
     BackHandler {
@@ -163,7 +165,10 @@ fun PlayerControls(
                 .padding(start = 48.dp, end = 48.dp, top = 64.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            info()
+            Row(verticalAlignment = Alignment.Top) {
+                Box(modifier = Modifier.weight(1f)) { info() }
+                PlayerClock()
+            }
             Spacer(Modifier.height(4.dp))
             Timeline(
                 live = live,
@@ -176,20 +181,11 @@ fun PlayerControls(
                 speed = controller.speed,
                 onSeek = { controller.seekToMedia(it) },
             )
-            // Scrolls sideways if the buttons don't all fit, so none is ever off the edge.
+            // Two rows: playing (rewind, pause, forward) and, one press down, everything else. Each scrolls
+            // sideways if it doesn't fit, so nothing is ever off the edge.
             Row(
-                modifier = Modifier
-                    // The buttons use a little more of the screen's width than the words above, so they all fit.
-                    .layout { measurable, constraints ->
-                        val extra = ButtonRowOverhang.roundToPx()
-                        val wider = if (constraints.hasBoundedWidth) constraints.copy(maxWidth = constraints.maxWidth + 2 * extra) else constraints
-                        val placeable = measurable.measure(wider)
-                        layout((placeable.width - 2 * extra).coerceIn(constraints.minWidth, constraints.maxWidth), placeable.height) { placeable.place(-extra, 0) }
-                    }
-                    .horizontalScroll(rememberScrollState())
-                    // Room at each end for the highlighted button, which grows a little.
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.controlRow(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -226,9 +222,10 @@ fun PlayerControls(
                                     focusManager.moveFocus(if (event.key == Key.DirectionLeft) FocusDirection.Left else FocusDirection.Right)
                                     true
                                 }
+                                // Down goes to the options, on their first button.
                                 Key.DirectionDown -> {
                                     resting = false
-                                    runCatching { playFocus.requestFocus() }
+                                    if (runCatching { optionsFocus.requestFocus() }.isFailure) runCatching { playFocus.requestFocus() }
                                     true
                                 }
                                 // OK again pauses (above, when the button is let go).
@@ -247,7 +244,10 @@ fun PlayerControls(
                 ControlButton(
                     if (playing) ControlIcon.PAUSE else ControlIcon.PLAY,
                     if (playing) "Pause" else "Play",
-                    modifier = Modifier.focusRequester(playFocus),
+                    modifier = Modifier
+                        .focusRequester(playFocus)
+                        // Down is always the first option, not whichever happens to be underneath.
+                        .focusProperties { down = optionsFocus },
                     // When the controls open, Pause shows as highlighted: OK presses it.
                     highlighted = resting,
                 ) { controller.togglePause() }
@@ -262,23 +262,41 @@ fun PlayerControls(
                         controller.goLive()
                     }
                 }
-                Spacer(Modifier.width(6.dp))
-                ControlButton(ControlIcon.SUBTITLES, "Subtitles") { panel = Panel.SUBTITLES }
-                ControlButton(ControlIcon.AUDIO, "Audio") { panel = Panel.AUDIO }
-                // Zoom or stretch, for films and episodes. (Live TV's row is full: there it's in Audio, under the sound.)
-                if (!live) ControlButton(ControlIcon.PICTURE, "Picture") { panel = Panel.PICTURE }
-                if (onChannels != null) ControlButton(ControlIcon.CHANNELS, "Channels") { onChannels() }
+                if (!live && controller.hasNextEpisode) {
+                    ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
+                }
+            }
+            Row(
+                modifier = Modifier.controlRow(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // The first one there is takes Down from the row above.
+                var firstTaken = false
+                fun option(which: Panel? = null): Modifier {
+                    val first = !firstTaken
+                    firstTaken = true
+                    return Modifier
+                        .then(if (first) Modifier.focusRequester(optionsFocus) else Modifier)
+                        .then(if (which != null) Modifier.focusRequester(panelButtons.getValue(which)) else Modifier)
+                        .focusProperties { up = playFocus }
+                }
+                // A series: every episode, to jump to any (the next one first).
+                if (!live && controller.episodes.isNotEmpty()) {
+                    ControlButton(ControlIcon.CHANNELS, "Episodes", modifier = option(Panel.EPISODES)) { panel = Panel.EPISODES }
+                }
+                ControlButton(ControlIcon.SUBTITLES, "Subtitles", modifier = option(Panel.SUBTITLES)) { panel = Panel.SUBTITLES }
+                ControlButton(ControlIcon.AUDIO, "Audio", modifier = option(Panel.AUDIO)) { panel = Panel.AUDIO }
+                // Zoom or stretch.
+                ControlButton(ControlIcon.PICTURE, "Picture", modifier = option(Panel.PICTURE)) { panel = Panel.PICTURE }
+                if (!live) {
+                    ControlButton(ControlIcon.SPEED, if (controller.speed == 1f) "Speed" else "Speed " + speedLabel(controller.speed), modifier = option(Panel.SPEED)) { panel = Panel.SPEED }
+                }
+                if (onChannels != null) ControlButton(ControlIcon.CHANNELS, "Channels", modifier = option()) { onChannels() }
                 val channel = controller.current
                 // The channel's copies (an HD and an FHD stream, say): choose which one plays.
                 if (live && channel != null && channel.variantIds.size > 1) {
-                    ControlButton(
-                        ControlIcon.COPIES,
-                        "Stream",
-                        compact = true,
-                        modifier = Modifier.onFocusChanged {
-                            if (it.hasFocus) hint = ControlHint.COPIES else if (hint == ControlHint.COPIES) hint = null
-                        },
-                    ) { panel = Panel.STREAMS }
+                    ControlButton(ControlIcon.COPIES, "Stream", modifier = option(Panel.STREAMS)) { panel = Panel.STREAMS }
                 }
                 // Adds the channel to Favourites (or takes it off).
                 if (live && channel != null) {
@@ -286,44 +304,22 @@ fun PlayerControls(
                     ControlButton(
                         if (favourite) ControlIcon.STAR_FILLED else ControlIcon.STAR,
                         if (favourite) "In Favourites" else "Add to Favourites",
-                        compact = true,
-                        modifier = Modifier.onFocusChanged {
-                            if (it.hasFocus) hint = ControlHint.STAR else if (hint == ControlHint.STAR) hint = null
-                        },
+                        modifier = option(),
                     ) { controller.toggleFavourite(channel) }
                 }
                 // Each press moves on: off, 30 min, 1 hour, 1½ hours, 2 hours, off.
-                // A fixed width, so the button doesn't grow off the edge as the time is added.
-                ControlButton(ControlIcon.SLEEP, sleepLabel(controller.sleepMinutes), modifier = Modifier.width(108.dp)) {
+                ControlButton(ControlIcon.SLEEP, sleepLabel(controller.sleepMinutes), modifier = option().width(108.dp)) {
                     controller.cycleSleep()
-                }
-                // A series: every episode, to jump to any (the next one first, so OK twice still plays it).
-                if (!live && controller.episodes.isNotEmpty()) {
-                    ControlButton(ControlIcon.CHANNELS, "Episodes") { panel = Panel.EPISODES }
-                } else if (!live && controller.hasNextEpisode) {
-                    ControlButton(ControlIcon.NEXT, "Next episode") { controller.skipEpisode(+1) }
                 }
                 // Plays it in the second player instead, from the same point: to compare, or when this one struggles.
                 if (!live && controller.vod?.catchup != true) {
-                    ControlButton(ControlIcon.COPIES, "Backup player") {
+                    ControlButton(ControlIcon.COPIES, "Backup player", modifier = option()) {
                         controller.tryBackupPlayer()
                         onHide()
                     }
                 }
             }
-            val hinted = controller.current
-            if (live && hint != null && hinted != null) {
-                // What an icon-only button does, said underneath (the buttons are just icons, so the row fits).
-                Label(
-                    text = when (hint) {
-                        ControlHint.STAR -> if (hinted.key in controller.favourites) "★ ${hinted.name} is in Favourites · OK to take it off" else "OK to add ${hinted.name} to Favourites"
-                        ControlHint.PICTURE -> "Picture: ${controller.pictureFit.label} · OK to zoom or stretch"
-                        else -> "${hinted.name} comes in ${hinted.variantIds.size} copies · OK to choose which one plays"
-                    },
-                    style = AppType.caption,
-                    color = colors.accent,
-                )
-            } else if (live && !seekable) {
+            if (live && !seekable) {
                 Label(
                     text = when {
                         controller.timeshiftMinutes == 0 -> "Pause and rewind live TV is off. Turn it on in Settings › Player."
@@ -373,8 +369,8 @@ fun PlayerControls(
                             onDone = { panel = Panel.NONE },
                         )
                         AudioSyncRows(controller, focus = if (tracks) null else panelFocus)
-                        if (live) PictureRows(controller) else SpeedRows(controller)
                     }
+                    Panel.SPEED -> SpeedPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.EPISODES -> EpisodesPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.STREAMS -> StreamPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
@@ -384,6 +380,30 @@ fun PlayerControls(
             }
         }
     }
+}
+
+/** A row of the controls: a little wider than the words above, with room for the highlighted button to grow. */
+@Composable
+private fun Modifier.controlRow(): Modifier = this
+    .layout { measurable, constraints ->
+        val extra = ButtonRowOverhang.roundToPx()
+        val wider = if (constraints.hasBoundedWidth) constraints.copy(maxWidth = constraints.maxWidth + 2 * extra) else constraints
+        val placeable = measurable.measure(wider)
+        layout((placeable.width - 2 * extra).coerceIn(constraints.minWidth, constraints.maxWidth), placeable.height) { placeable.place(-extra, 0) }
+    }
+    .horizontalScroll(rememberScrollState())
+    .padding(horizontal = 6.dp)
+
+/** The time, at the top right of the controls and the channel banner. */
+@Composable
+fun PlayerClock(modifier: Modifier = Modifier) {
+    val now by androidx.compose.runtime.produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(5_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    Label(text = app.tvplayer.ui.components.clockTime(now), style = AppType.detailTitle, modifier = modifier)
 }
 
 /**
@@ -617,6 +637,11 @@ private fun DrawScope.drawIcon(icon: ControlIcon, tint: Color) {
             drawPath(triangle(w * 0.12f, w * 0.72f, true), tint)
             drawRect(tint, Offset(w * 0.74f, h * 0.15f), Size(w * 0.14f, h * 0.7f))
         }
+        ControlIcon.SPEED -> {
+            // A dial with its needle.
+            drawArc(tint, startAngle = 150f, sweepAngle = 240f, useCenter = false, topLeft = Offset(w * 0.1f, h * 0.16f), size = Size(w * 0.8f, h * 0.8f), style = Stroke(width = w * 0.09f, cap = StrokeCap.Round))
+            drawLine(tint, Offset(w * 0.5f, h * 0.58f), Offset(w * 0.7f, h * 0.36f), strokeWidth = w * 0.1f, cap = StrokeCap.Round)
+        }
         ControlIcon.LIVE -> {
             drawCircle(tint, radius = w * 0.16f, center = Offset(w / 2, h / 2))
             drawCircle(tint, radius = w * 0.36f, center = Offset(w / 2, h / 2), style = Stroke(width = w * 0.09f))
@@ -714,7 +739,7 @@ private fun TrackPanel(
         }
         if (isText) row("Off", options.none { it.selected }) { controller.selectTrack(type, null); onDone() }
         options.forEach { option -> row(option.label, option.selected) { controller.selectTrack(type, option); onDone() } }
-        if (!isText && options.isEmpty()) Label(text = "No other audio on this channel.", style = AppType.body, color = colors.textDim)
+        if (!isText && options.isEmpty()) Label(text = if (controller.vod != null) "No other sound to choose here." else "No other audio on this channel.", style = AppType.body, color = colors.textDim)
         if (isText && options.isEmpty()) {
             Label(
                 text = if (extra == null) "This channel isn't sending any subtitles." else "This film has no subtitles of its own.",
@@ -836,14 +861,21 @@ private fun AudioSyncRows(controller: LivePlayerController, focus: FocusRequeste
     }
 }
 
-/** Playback speed for films and episodes, under the sound settings in Audio. */
+/** Playback speed for films and episodes. */
 @Composable
-private fun SpeedRows(controller: LivePlayerController) {
+private fun SpeedPanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
     val colors = AppTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(text = "Speed", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
+        Label(text = "Speed", style = AppType.headline, modifier = Modifier.padding(bottom = 2.dp))
         for (value in SPEEDS) {
-            PanelRow(text = speedLabel(value), selected = controller.speed == value) { controller.chooseSpeed(value) }
+            PanelRow(
+                text = speedLabel(value),
+                selected = controller.speed == value,
+                modifier = if (value == controller.speed) Modifier.focusRequester(focus) else Modifier,
+            ) {
+                controller.chooseSpeed(value)
+                onDone()
+            }
         }
         Label(text = "Kept for this film or series until you watch something else.", style = AppType.caption, color = colors.textFaint, maxLines = 2)
     }
@@ -854,19 +886,6 @@ private val SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
 internal fun speedLabel(value: Float): String = if (value == 1f) "Normal" else
     (if (value % 1f == 0f) value.toInt().toString() else value.toString().trimEnd('0')) + "×"
 
-/** The picture choices on live TV, under the sound settings in Audio. */
-@Composable
-private fun PictureRows(controller: LivePlayerController) {
-    val colors = AppTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(text = "Picture", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
-        PictureFit.entries.forEach { fit ->
-            PanelRow(text = fit.label, selected = controller.pictureFit == fit) { controller.choosePictureFit(fit) }
-        }
-        Label(text = "Zoom or stretch, kept for this channel.", style = AppType.caption, color = colors.textFaint)
-    }
-}
-
 /**
  * The series' episodes, to play any of them without leaving the player: the next one first (so OK on
  * Episodes then OK plays it, as Next episode did), then every episode, the one playing ticked.
@@ -875,13 +894,14 @@ private fun PictureRows(controller: LivePlayerController) {
 private fun EpisodesPanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
     val colors = AppTheme.colors
     val all = controller.episodes
+    val watched = app.tvplayer.ui.components.LocalWatched.current
     val playing = all.indexOfFirst { it.url == controller.vod?.url }
     val next = all.getOrNull(playing + 1)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (playing - 2).coerceAtLeast(0))
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Label(text = "Episodes", style = AppType.title)
         if (next != null) {
-            PanelRow(text = "Next: " + next.title.substringAfter(" · ", next.title), selected = false, modifier = Modifier.focusRequester(focus)) {
+            PanelRow(text = "Next: " + episodeLine(next), selected = false, modifier = Modifier.focusRequester(focus)) {
                 controller.playEpisode(next)
                 onDone()
             }
@@ -890,8 +910,10 @@ private fun EpisodesPanel(controller: LivePlayerController, focus: FocusRequeste
             items(all.size) { index ->
                 val item = all[index]
                 PanelRow(
-                    text = item.title.substringAfter(" · ", item.title),
+                    text = episodeLine(item),
                     selected = index == playing,
+                    // Watched to the end before.
+                    trailing = if (index != playing && item.url in watched) "Watched" else null,
                     modifier = if (next == null && index == playing) Modifier.focusRequester(focus) else Modifier,
                 ) {
                     if (index != playing) controller.playEpisode(item)
@@ -903,18 +925,22 @@ private fun EpisodesPanel(controller: LivePlayerController, focus: FocusRequeste
     }
 }
 
+/** "S1 E2 · The Informant", or just "S1 E2" when the playlist doesn't name it. */
+private fun episodeLine(item: VodItem): String =
+    listOfNotNull(item.title.substringAfter(" · ", item.title), item.episodeName).joinToString(" · ")
+
 /** Zoom or stretch the picture, kept for what's playing. */
 @Composable
 private fun PicturePanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
     val colors = AppTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(text = "Picture", style = AppType.title)
+        Label(text = "Picture", style = AppType.headline, modifier = Modifier.padding(bottom = 2.dp))
         PictureFit.entries.forEachIndexed { index, fit ->
             Column {
                 PanelRow(
                     text = fit.label,
                     selected = controller.pictureFit == fit,
-                    modifier = if (index == 0) Modifier.focusRequester(focus) else Modifier,
+                    modifier = if (controller.pictureFit == fit) Modifier.focusRequester(focus) else Modifier,
                 ) {
                     controller.choosePictureFit(fit)
                     onDone()
@@ -939,7 +965,7 @@ private fun sleepLabel(minutes: Int) = when (minutes) {
 }
 
 @Composable
-private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modifier, trailing: String? = null, onClick: () -> Unit) {
     val colors = AppTheme.colors
     FocusSurface(
         onClick = onClick,
@@ -957,7 +983,8 @@ private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modif
         ) {
             val ink = if (focused) colors.onAccent else colors.text
             Label(text = if (selected) "✓" else "", style = AppType.title, color = ink, modifier = Modifier.width(14.dp))
-            Label(text = text, style = AppType.title, color = ink, maxLines = 1)
+            Label(text = text, style = AppType.title, color = ink, maxLines = 1, modifier = Modifier.weight(1f))
+            trailing?.let { Label(text = it, style = AppType.caption, color = if (focused) colors.onAccent else colors.textFaint) }
         }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tvplayer.core.subtitles.OpenSubtitles
@@ -51,6 +52,9 @@ import app.tvplayer.ui.theme.AppType
 import kotlinx.coroutines.launch
 
 /** The parts of the player's settings, each shown in its own Settings section. */
+/** The pages of Settings › Player. */
+internal enum class PlayerGroup(val label: String) { LIVE("Live TV"), PICTURE("Picture"), SOUND("Sound"), PLAYBACK("Playback") }
+
 enum class PlayerPart { PLAYER, CATCHUP, SUBTITLES, SUBTITLE_KEY }
 
 /** Settings › Player, Subtitles, TV guide (catch-up timing) and Online services (the OpenSubtitles key). */
@@ -84,6 +88,7 @@ fun PlayerPane(
     var user by remember(saved) { mutableStateOf(saved.username) }
     var password by remember(saved) { mutableStateOf(saved.password) }
     var status by remember { mutableStateOf<String?>(null) }
+    var shownGroup by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(PlayerGroup.LIVE) }
 
     Column(
         modifier = Modifier
@@ -92,6 +97,18 @@ fun PlayerPane(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (PlayerPart.PLAYER in parts) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            // Four short pages rather than one very long one; moving along the names shows each.
+            androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (group in PlayerGroup.entries) {
+                    ChoiceChip(
+                        label = group.label,
+                        selected = shownGroup == group,
+                        modifier = Modifier.onFocusChanged { if (it.hasFocus) shownGroup = group },
+                    ) { shownGroup = group }
+                }
+            }
+            if (shownGroup == PlayerGroup.LIVE) {
             Label(text = "Pause and rewind live TV", style = AppType.titleLarge)
             Label(
                 text = "Keeps the channel you're watching on this TV box's storage, so you can pause, rewind and catch up to live. " +
@@ -106,19 +123,21 @@ fun PlayerPane(
                 }
             }
 
-            Label(text = "Backup player", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(text = "Still watching? (live TV)", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
             Label(
-                text = "When a channel or film won't play, Skyfall tries it again with a second player (VLC's engine), " +
-                    "which copes with more unusual streams.",
+                text = "When a channel has been on for hours without a press of the remote, stop it and ask, so a box left on " +
+                    "with the TV switched off doesn't stream all night. OK carries on.",
                 style = AppType.body,
                 color = colors.textDim,
-                maxLines = 2,
+                maxLines = 3,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceChip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
-                ChoiceChip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
+                listOf(2 to "After 2 hours", 4 to "After 4 hours", 6 to "After 6 hours", 0 to "Never").forEach { (hours, label) ->
+                    ChoiceChip(label = label, selected = liveIdleHours == hours) { scope.launch { settings.setLiveIdleHours(hours) } }
+                }
             }
-
+            }
+            if (shownGroup == PlayerGroup.PICTURE) {
             Label(text = "Picture", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
             Label(
                 text = "If the screen flashes black when the picture shrinks, grows or slides (often with 4K channels), " +
@@ -132,8 +151,89 @@ fun PlayerPane(
                 ChoiceChip(label = "Smooth resizing", selected = smoothResizing) { scope.launch { settings.setSmoothResizing(true) } }
             }
 
+            Label(text = "Match frame rate", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Switches the TV to 50 Hz for UK channels (and 24 Hz for films) while watching, for smooth movement. " +
+                    "Most noticeable on Google TV, which runs at 60 Hz. The screen may go dark for a second as it switches.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
+                ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
+            }
+            }
+            if (shownGroup == PlayerGroup.SOUND) {
+            Label(text = "Surround sound", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Dolby and DTS sound is normally sent to your TV or soundbar to decode. Some soundbars pop or crackle " +
+                    "while paused that way; letting this box decode it stops that, but a soundbar on the TV's ARC port then " +
+                    "usually gets stereo rather than surround. Applies from the next thing you play.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 4,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "TV or soundbar decodes it", selected = !decodeSurround) { scope.launch { settings.setDecodeSurround(false) } }
+                ChoiceChip(label = "This box decodes it", selected = decodeSurround) { scope.launch { settings.setDecodeSurround(true) } }
+            }
+
+            Label(text = "Sound language", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "Where a film, episode or channel has its sound in more than one language, play it in this one. " +
+                    "A language you pick in the player (OK › Audio) for one title still wins for that title.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 3,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { ChoiceChip(label = "As the stream sets", selected = soundLanguage.isEmpty()) { scope.launch { settings.setSoundLanguage("") } } }
+                items(SettingsRepository.LANGUAGES) { (code, name) ->
+                    ChoiceChip(label = name, selected = soundLanguage == code) { scope.launch { settings.setSoundLanguage(code) } }
+                }
+            }
+
+            Label(text = "Sound in sync", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "If voices don't match lips (common with soundbars and some TVs), move the sound. " +
+                    "This is the usual setting; in the player (OK › Audio) it can be set for one channel or film.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppButton("Earlier") { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
+                androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
+                    Label(
+                        text = when {
+                            audioDelay == 0 -> "In step"
+                            audioDelay > 0 -> "$audioDelay ms later"
+                            else -> "${-audioDelay} ms earlier"
+                        },
+                        style = AppType.title,
+                        color = if (audioDelay == 0) colors.text else colors.accent,
+                    )
+                }
+                AppButton("Later") { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
+                if (audioDelay != 0) AppButton("Reset") { scope.launch { settings.setAudioDelayMs(0) } }
+            }
+            }
+            if (shownGroup == PlayerGroup.PLAYBACK) {
+            Label(text = "Backup player", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
+            Label(
+                text = "When a channel or film won't play, Skyfall tries it again with a second player (VLC's engine), " +
+                    "which copes with more unusual streams.",
+                style = AppType.body,
+                color = colors.textDim,
+                maxLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip(label = "Use when needed", selected = backupPlayer) { scope.launch { settings.setBackupPlayer(true) } }
+                ChoiceChip(label = "Off", selected = !backupPlayer) { scope.launch { settings.setBackupPlayer(false) } }
+            }
+
             Label(text = "Buffer", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            val context = androidx.compose.ui.platform.LocalContext.current
             var buffer by remember { mutableStateOf(app.tvplayer.player.BufferSize.saved(context)) }
             val bufferChanged = remember { mutableStateOf(false) }
             Label(
@@ -172,62 +272,6 @@ fun PlayerPane(
                 }
             }
 
-            Label(text = "Match frame rate", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            Label(
-                text = "Switches the TV to 50 Hz for UK channels (and 24 Hz for films) while watching, for smooth movement. " +
-                    "Most noticeable on Google TV, which runs at 60 Hz. The screen may go dark for a second as it switches.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 3,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceChip(label = "On", selected = matchFrameRate) { scope.launch { settings.setMatchFrameRate(true) } }
-                ChoiceChip(label = "Off", selected = !matchFrameRate) { scope.launch { settings.setMatchFrameRate(false) } }
-            }
-
-            Label(text = "Surround sound", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            Label(
-                text = "Dolby and DTS sound is normally sent to your TV or soundbar to decode. Some soundbars pop or crackle " +
-                    "while paused that way; letting this box decode it stops that, but a soundbar on the TV's ARC port then " +
-                    "usually gets stereo rather than surround. Applies from the next thing you play.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 4,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceChip(label = "TV or soundbar decodes it", selected = !decodeSurround) { scope.launch { settings.setDecodeSurround(false) } }
-                ChoiceChip(label = "This box decodes it", selected = decodeSurround) { scope.launch { settings.setDecodeSurround(true) } }
-            }
-
-            Label(text = "Sound language", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            Label(
-                text = "Where a film, episode or channel has its sound in more than one language, play it in this one. " +
-                    "A language you pick in the player (OK › Audio) for one title still wins for that title.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 3,
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { ChoiceChip(label = "As the stream sets", selected = soundLanguage.isEmpty()) { scope.launch { settings.setSoundLanguage("") } } }
-                items(SettingsRepository.LANGUAGES) { (code, name) ->
-                    ChoiceChip(label = name, selected = soundLanguage == code) { scope.launch { settings.setSoundLanguage(code) } }
-                }
-            }
-
-            Label(text = "Still watching? (live TV)", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            Label(
-                text = "When a channel has been on for hours without a press of the remote, stop it and ask, so a box left on " +
-                    "with the TV switched off doesn't stream all night. OK carries on.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 3,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(2 to "After 2 hours", 4 to "After 4 hours", 6 to "After 6 hours", 0 to "Never").forEach { (hours, label) ->
-                    ChoiceChip(label = label, selected = liveIdleHours == hours) { scope.launch { settings.setLiveIdleHours(hours) } }
-                }
-            }
-
             Label(text = "Still watching? (series)", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
             Label(
                 text = "When episodes have played one after another for 90 minutes without a press of the remote, pause and " +
@@ -240,30 +284,6 @@ fun PlayerPane(
                 ChoiceChip(label = "Ask me", selected = askStillWatching) { scope.launch { settings.setAskStillWatching(true) } }
                 ChoiceChip(label = "Keep playing", selected = !askStillWatching) { scope.launch { settings.setAskStillWatching(false) } }
             }
-
-            Label(text = "Sound in sync", style = AppType.titleLarge, modifier = Modifier.padding(top = 14.dp))
-            Label(
-                text = "If voices don't match lips (common with soundbars and some TVs), move the sound. " +
-                    "This is the usual setting; in the player (OK › Audio) it can be set for one channel or film.",
-                style = AppType.body,
-                color = colors.textDim,
-                maxLines = 2,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppButton("Earlier") { scope.launch { settings.setAudioDelayMs(audioDelay - 50) } }
-                androidx.compose.foundation.layout.Box(modifier = Modifier.width(150.dp), contentAlignment = Alignment.Center) {
-                    Label(
-                        text = when {
-                            audioDelay == 0 -> "In step"
-                            audioDelay > 0 -> "$audioDelay ms later"
-                            else -> "${-audioDelay} ms earlier"
-                        },
-                        style = AppType.title,
-                        color = if (audioDelay == 0) colors.text else colors.accent,
-                    )
-                }
-                AppButton("Later") { scope.launch { settings.setAudioDelayMs(audioDelay + 50) } }
-                if (audioDelay != 0) AppButton("Reset") { scope.launch { settings.setAudioDelayMs(0) } }
             }
         }
 

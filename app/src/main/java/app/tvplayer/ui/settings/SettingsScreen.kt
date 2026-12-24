@@ -66,6 +66,8 @@ enum class SettingsSection(val label: String) {
 fun SettingsScreen(
     /** The section to open on (Updates, when an update was chosen from the offer on opening). */
     startSection: SettingsSection? = null,
+    /** Straight into the section's first button, rather than its name in the list. */
+    startInside: Boolean = false,
     themeId: ThemeId,
     onThemeChange: (ThemeId) -> Unit,
     playlists: PlaylistRepository,
@@ -74,6 +76,8 @@ fun SettingsScreen(
     updates: UpdateRepository,
     subtitles: SubtitlesRepository,
     backup: BackupRepository? = null,
+    /** Setting this box up from another one. */
+    boxCopy: app.tvplayer.data.BoxCopy? = null,
     /** Keeping favourites, My list and Continue watching the same on the viewer's other boxes. */
     sync: app.tvplayer.data.SyncRepository? = null,
     channels: ChannelsRepository? = null,
@@ -90,7 +94,12 @@ fun SettingsScreen(
     val firstFocus = remember { FocusRequester() }
     EntryPoint(firstFocus)
     val autoFocus = LocalAutoFocus.current
-    LaunchedEffect(Unit) { if (autoFocus()) runCatching { firstFocus.requestFocus() } }
+    val insideFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (startInside) androidx.compose.runtime.withFrameNanos { }
+        if (startInside && runCatching { insideFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+        if (autoFocus()) runCatching { firstFocus.requestFocus() }
+    }
 
     Row(
         modifier = Modifier
@@ -162,6 +171,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .size(1.dp)
                         .focusRequester(pageTop)
+                        .focusRequester(insideFocus)
                         .onFocusChanged { state ->
                             if (state.isFocused) pageScope.launch { focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) }
                         }
@@ -170,7 +180,7 @@ fun SettingsScreen(
                 Label(text = section.label, style = AppType.headline, modifier = Modifier.padding(start = 6.dp))
                 when (section) {
                     SettingsSection.PLAYLISTS -> {
-                        PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide)
+                        PlaylistsPane(repo = playlists, onWatch = onWatch, onGuide = onGuide, settings = settings, updates = updates)
                         ProvidersPart(settings = settings, playlists = playlists)
                         if (channels != null && check != null) {
                             MaintenancePane(settings, channels, check, playlists, refresh = true, channelCheck = false, speed = false)
@@ -187,13 +197,23 @@ fun SettingsScreen(
                     SettingsSection.PLAYER -> PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.PLAYER))
                     SettingsSection.SUBTITLES -> PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.SUBTITLES))
                     SettingsSection.ONLINE -> {
+                        // Long keys are no fun with a remote: the phone's page takes them all.
+                        var keysByPhone by remember { mutableStateOf(false) }
+                        if (keysByPhone) {
+                            PhoneAdd(phone = rememberPhoneSetup(playlists, settings, updates), onCancel = { keysByPhone = false }, title = "Type the keys on your phone")
+                        } else {
+                            app.tvplayer.ui.components.AppButton(
+                                text = "Type these on your phone",
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            ) { keysByPhone = true }
+                        }
                         TmdbPane(settings = settings, metadata = metadata)
                         PlayerPane(settings = settings, subtitles = subtitles, parts = setOf(PlayerPart.SUBTITLE_KEY))
                     }
                     SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = true, guide = false)
                     SettingsSection.BACKUP -> {
                         sync?.let { SyncPane(it) }
-                        backup?.let { BackupPane(it) }
+                        backup?.let { BackupPane(it, boxCopy) }
                     }
                     SettingsSection.UPDATES -> {
                         UpdatesPane(updates = updates)

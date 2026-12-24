@@ -37,7 +37,7 @@ import java.util.Locale
 
 /** Settings › Backup and restore: on this Shield, and to or from a phone over the home network. */
 @Composable
-fun BackupPane(backup: BackupRepository) {
+fun BackupPane(backup: BackupRepository, boxCopy: app.tvplayer.data.BoxCopy? = null) {
     val colors = AppTheme.colors
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
@@ -107,6 +107,22 @@ fun BackupPane(backup: BackupRepository) {
             app.tvplayer.ui.components.QrCode(url, size = 140.dp)
         }
         phoneStatus?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
+
+        Label(text = "Set up another box from this one", style = AppType.titleLarge, modifier = Modifier.padding(top = 16.dp))
+        address?.substringAfterLast('/')?.let { code ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Label(text = "This box's code", style = AppType.body, color = colors.textDim)
+                Label(text = code.uppercase().chunked(3).joinToString(" "), style = AppType.display.copy(fontSize = 28.sp, lineHeight = 34.sp), color = colors.accent)
+            }
+        }
+        Label(
+            text = "Leave this page open here. On the other box choose Copy from another box and type the code: its playlists, " +
+                "sign-ins, keys, favourites and settings are copied across your Wi-Fi.",
+            style = AppType.body,
+            color = colors.textDim,
+            maxLines = 3,
+        )
+        if (boxCopy != null) CopyFromBox(boxCopy, backup)
     }
 }
 

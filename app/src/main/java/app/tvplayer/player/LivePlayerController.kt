@@ -88,6 +88,8 @@ data class VodItem(
     val alternatives: List<VodItem> = emptyList(),
     /** Which version this is ("4K · EN"), for saying so when it changes. */
     val versionLabel: String? = null,
+    /** An episode's own name, when the playlist gives it. */
+    val episodeName: String? = null,
 ) {
     /** A past programme from a channel's catch-up: not kept in Continue watching. */
     val catchup: Boolean get() = catchupPlan != null

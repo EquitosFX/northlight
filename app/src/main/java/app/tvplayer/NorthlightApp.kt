@@ -154,6 +154,9 @@ class AppContainer(context: Context) {
 
     val backup: BackupRepository by lazy { BackupRepository(appContext, database, settings, myList, playlists) }
 
+    /** Sets this box up from another one on the same network. */
+    val boxCopy: app.tvplayer.data.BoxCopy by lazy { app.tvplayer.data.BoxCopy(http) }
+
     val sync: app.tvplayer.data.SyncRepository by lazy { app.tvplayer.data.SyncRepository(appContext, database, myList, channels, http, scope) }
 
     val channelCheck: ChannelCheckRepository by lazy { ChannelCheckRepository(appContext, database, http, scope) }

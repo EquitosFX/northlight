@@ -35,12 +35,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.delay
 
 /** Width of the side panel when open, and how much of it stays showing when tucked away. */
@@ -84,6 +82,7 @@ fun Sidebar(
             .fillMaxHeight()
             .background(Brush.verticalGradient(listOf(colors.groundTop, colors.groundMid))),
     ) {
+        // (Tucked away, the strip of icons drawn over this edge says where you are: see [SidebarStrip].)
         // A faint edge line where the panel meets the content.
         Box(
             modifier = Modifier
@@ -208,6 +207,45 @@ fun Sidebar(
     }
 }
 
+/** How wide the closed menu's strip of icons is. It sits in the margin the screens already leave. */
+val SidebarStripWidth = 46.dp
+
+/**
+ * The menu when it's closed: each section's icon, the open one lit, level with its place in the menu.
+ * Only for seeing (Left opens the menu itself). [shown] is how far closed the menu is, 0 to 1.
+ */
+@Composable
+fun SidebarStrip(selected: Dest, badged: Set<Dest>, shown: () -> Float, modifier: Modifier = Modifier) {
+    val colors = AppTheme.colors
+    Box(
+        modifier = modifier
+            .width(SidebarStripWidth)
+            .fillMaxHeight()
+            .graphicsLayer { alpha = shown() }
+            .background(Brush.verticalGradient(listOf(colors.groundTop, colors.groundMid))),
+    ) {
+        Box(Modifier.align(Alignment.CenterEnd).width(1.dp).fillMaxHeight().background(colors.glassBorder))
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            for (dest in SidebarSections) {
+                val here = dest == selected
+                Box(
+                    modifier = Modifier
+                        .size(width = 34.dp, height = 29.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (here) colors.glassStrong else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MenuIcon(dest, tint = if (here) colors.accent else colors.textDim, modifier = Modifier.size(18.dp))
+                    if (dest in badged) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(6.dp).clip(CircleShape).background(colors.accent))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun MenuItem(
     dest: Dest,
@@ -240,10 +278,11 @@ private fun MenuItem(
         Row(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 14.dp),
+                .padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            MenuIcon(dest, tint = if (focused || current) colors.text else colors.textDim, modifier = Modifier.size(17.dp))
             Label(
                 text = dest.label,
                 style = if (focused || current) AppType.menuSelected else AppType.menu,
@@ -256,8 +295,8 @@ private fun MenuItem(
 
 @Composable
 private fun rememberClock(): String {
-    val format = remember { DateTimeFormatter.ofPattern("h.mma", Locale.UK) }
-    fun now() = LocalTime.now().format(format).lowercase(Locale.UK)
+    // The same way of writing the time as the guide and everywhere else ("21:30").
+    fun now() = clockTime(System.currentTimeMillis())
     var text by remember { mutableStateOf(now()) }
     LaunchedEffect(Unit) {
         while (true) {

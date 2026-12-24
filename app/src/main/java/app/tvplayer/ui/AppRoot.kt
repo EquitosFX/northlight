@@ -467,6 +467,7 @@ fun AppRoot(
     val updateReady by container.updates.available.collectAsStateWithLifecycle()
     // A newer build found: offered once each time Skyfall opens, until it's installed.
     var updateOffered by remember { mutableStateOf<Int?>(null) }
+    var settingsInside by remember { mutableStateOf(false) }
     var settingsStart by remember { mutableStateOf<app.tvplayer.ui.settings.SettingsSection?>(null) }
     val entryFocus = remember { EntryFocus() }
     val autoFocusAllowed = remember { { !(menuFocused || pictureFocused || startupPending) } }
@@ -678,6 +679,21 @@ fun AppRoot(
     }
 
     val lists = playlistList
+    // Nothing here yet (or the very first playlist is still coming in): Home is the set-up page.
+    val importing by container.playlists.importState.collectAsStateWithLifecycle()
+    val settingUp = lists != null &&
+        (lists.isEmpty() || (importing is app.tvplayer.data.ImportState.Working && lists.all { it.liveCount + it.movieCount + it.seriesCount == 0 }))
+    // Its first button has the highlight from the start, not the menu. When the channels are in, Home's does.
+    val wasSettingUp = remember { booleanArrayOf(false) }
+    LaunchedEffect(settingUp, startupPending) {
+        if (startupPending || dest != Dest.HOME || mode == PlayerMode.FULL) return@LaunchedEffect
+        if (settingUp || wasSettingUp[0]) {
+            wasSettingUp[0] = settingUp
+            repeat(3) { withFrameNanos { } }
+            if (settingUp && !menuFocused && contentFocused) return@LaunchedEffect
+            runCatching { contentFocus.requestFocus() }
+        }
+    }
     val lastWatched = history.firstOrNull()
 
     // Background work also holds off while a channel is starting.
@@ -884,16 +900,8 @@ fun AppRoot(
         }
     }
     val hero = when {
-        lists == null -> HomeHero("SKYFALL", "Loading…", null, null, null, "Settings", onPrimary = { goTo(Dest.SETTINGS) })
-        lists.isEmpty() -> HomeHero(
-            overline = "WELCOME",
-            title = "Welcome to Skyfall",
-            tagline = "Add your Xtream Codes account or M3U playlist to bring in your channels, films and series.",
-            meta = null,
-            logo = null,
-            primaryLabel = "Add a playlist",
-            onPrimary = { goTo(Dest.SETTINGS) },
-        )
+        // (Only for the moment before the playlists are read.)
+        lists == null -> HomeHero("SKYFALL", "Loading…", null, null, null, "TV guide", onPrimary = { goTo(Dest.GUIDE) })
         firstProgress != null -> HomeHero(
             overline = "CARRY ON WATCHING",
             title = app.tvplayer.ui.components.Names.withEpisode(firstProgress.title),
@@ -1260,7 +1268,18 @@ fun AppRoot(
                 if (shownPerson != null) {
                     TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openTitle(row) }) }
                 } else when (dest) {
-                    Dest.HOME -> HomeScreen(
+                    Dest.HOME -> if (settingUp) app.tvplayer.ui.home.SetupScreen(
+                        playlists = container.playlists,
+                        settings = container.settings,
+                        updates = container.updates,
+                        backup = container.backup,
+                        boxCopy = container.boxCopy,
+                        onType = {
+                            settingsStart = app.tvplayer.ui.settings.SettingsSection.PLAYLISTS
+                            settingsInside = true
+                            goTo(Dest.SETTINGS)
+                        },
+                    ) else HomeScreen(
                         hero = hero,
                         rails = homeRails,
                         // In season, a big banner for the Christmas collection under the hero. (The old
@@ -1509,6 +1528,7 @@ fun AppRoot(
                     Dest.SETTINGS -> TopInset {
                         SettingsScreen(
                             startSection = settingsStart.also { settingsStart = null },
+                            startInside = remember { settingsInside.also { settingsInside = false } },
                             themeId = themeId,
                             onThemeChange = onThemeChange,
                             playlists = container.playlists,
@@ -1517,6 +1537,7 @@ fun AppRoot(
                             updates = container.updates,
                             subtitles = container.subtitles,
                             backup = container.backup,
+                            boxCopy = container.boxCopy,
                             sync = container.sync,
                             channels = container.channels,
                             check = container.channelCheck,
@@ -1530,6 +1551,14 @@ fun AppRoot(
                 }
                 }
                 }
+            }
+            // Closed, the menu is a slim strip of its icons, in the margin the screens already leave.
+            if (!sidebarHidden) {
+                app.tvplayer.ui.components.SidebarStrip(
+                    selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
+                    badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
+                    shown = { (-panelSlide.value / (SidebarWidth - SidebarPeek)).coerceIn(0f, 1f).let { closed -> ((closed - 0.6f) / 0.4f).coerceIn(0f, 1f) } },
+                )
             }
             Sidebar(
                 // The Holiday Collection opens from Home, so Home stays marked in the menu.
@@ -1596,6 +1625,8 @@ fun AppRoot(
         }
         if (mode != PlayerMode.NONE) {
             val colors = AppTheme.colors
+            // (Ticks on episodes already watched, in the player's episode list.)
+            CompositionLocalProvider(LocalWatched provides watchedMarks) {
             PlayerHost(
                 controller = controller,
                 subtitles = container.subtitles,
@@ -1624,6 +1655,7 @@ fun AppRoot(
                         .onFocusChanged { pictureFocused = it.hasFocus }
                 },
             )
+            }
         }
         // (After the player, so it shows over what's playing: it used to be drawn behind it and never seen.
         // At the top there, clear of the banner and the controls.)
