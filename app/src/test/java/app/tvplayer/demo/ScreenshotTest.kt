@@ -24,6 +24,7 @@ import app.tvplayer.ui.theme.christmasCountdown
 import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
+import app.tvplayer.data.BoxCopy
 import app.tvplayer.data.PhoneLinkServer
 import app.tvplayer.data.db.VodRow
 import app.tvplayer.core.vod.VodVersions
@@ -408,12 +409,21 @@ class ScreenshotTest {
     @Test fun welcome() {
         open(Dest.HOME)
         expectShown("Welcome to Skyfall", "Fresh install")
+        // The phone's code is there without a press, and the first button has the highlight.
+        if (!isShown("phone's browser") && !isShown("isn't connected to a network")) {
+            problems += "A fresh install should show the phone's code straight away (or say there's no network)"
+        }
+        expectFocus("Type them on this TV", "A fresh install starts on the set-up's first button")
+        expectHidden("CHRISTMAS COLLECTION", "No Christmas banner with nothing to put in it")
         shot("00a-welcome")
-        press("right")
-        expectFocus("Add a playlist", "Right from the menu on a fresh install")
+        press("down", "ok")
+        expectShown("Its code", "Copying from another box asks for its code")
+        shot("00d-copy-from-box")
+        press("back")
+        expectFocus("Type them on this TV", "Back from copying returns to the set-up's buttons")
         press("ok")
-        expectShown("Add Xtream Codes account", "Add a playlist opens Settings › Playlists")
-        expectHidden("Welcome to Skyfall", "Add a playlist leaves Home")
+        expectFocus("Add Xtream Codes account", "Typing the details goes straight to adding a playlist")
+        expectHidden("Welcome to Skyfall", "Typing the details leaves Home")
         shot("00b-welcome-to-playlists")
         // Adding from a phone: a QR code and a page to type the details into.
         expectShown("Add from your phone", "Playlists offers adding from a phone")
@@ -423,9 +433,10 @@ class ScreenshotTest {
             problems += "Add from your phone should show the QR code (or say there's no network)"
         }
         shot("00c-add-from-phone")
-        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Done").performClick()
         settle()
-        expectShown("Add Xtream Codes account", "Cancel returns to the playlists")
+        expectShown("Add Xtream Codes account", "Done returns to the playlists")
+        if (BoxCopy.clean(" ABC 23d ") != "abc23d" || BoxCopy.clean("abc") != null) problems += "A box's code should be read however it's typed"
         // What the phone sends is read as typed, spaces and symbols included.
         val form = PhoneLinkServer.parseForm("type=xtream&name=My+TV&server=http%3A%2F%2Fexample.com%3A8080&username=a%40b&password=p%26ss")
         if (form != mapOf("type" to "xtream", "name" to "My TV", "server" to "http://example.com:8080", "username" to "a@b", "password" to "p&ss")) {
@@ -647,9 +658,11 @@ class ScreenshotTest {
         if (!focusedText().contains("Pause") && !focusedText().contains("Play")) {
             problems += "OK on Play/Pause moved focus to \"${focusedText()}\""
         }
+        // Down to the options, on the first of them.
+        press("down")
+        expectFocus("Subtitles", "Down from Play goes to the first option")
         // Atlas News comes in two copies: the Stream button lists them, and choosing one plays it first from then on.
-        repeat(12) { if (!isShown("OK to choose which one plays")) press("right") }
-        expectShown("comes in 2 copies", "The Stream button says what it does")
+        moveTo("Stream", "right", max = 8, step = "Along the options to Stream")
         press("ok")
         expectShown("Automatic (best quality first)", "The Stream list offers the usual order")
         expectShown("Atlas News FHD", "The Stream list shows the FHD copy")
@@ -660,7 +673,7 @@ class ScreenshotTest {
         moveTo("Atlas News HD", "down", max = 4, step = "Down the Stream list to the HD copy")
         press("ok")
         expectHidden("Automatic (best quality first)", "Choosing a copy closes the list")
-        repeat(12) { if (!isShown("OK to choose which one plays")) press("right") }
+        expectFocus("Stream", "Closing the Stream list goes back to its button")
         press("ok")
         expectShown("Plays first", "The chosen copy is marked as playing first")
         // Back to the usual order.
@@ -668,11 +681,11 @@ class ScreenshotTest {
         press("ok")
         // The star adds the channel to Favourites, and takes it off again.
         fun starSays() = when {
-            isShown("is in Favourites · OK to take it off") -> "in"
-            isShown("to Favourites") -> "out"
+            isShown("In Favourites") -> "in"
+            isShown("Add to Favourites") -> "out"
             else -> null
         }
-        repeat(12) { if (starSays() == null) press("right") }
+        moveTo("Favourites", "right", max = 6, step = "Along the options to Favourites")
         val starBefore = starSays()
         if (starBefore == null) problems += "Along the controls to the favourite star: it should say what it does"
         press("ok")
@@ -686,6 +699,12 @@ class ScreenshotTest {
         expectShown("Volume boost", "The Audio panel has a volume boost")
         expectShown("Kept for this channel", "The Audio panel says its choices are kept for the channel")
         shot("09b6-audio-boost")
+        press("back")
+        // Picture has its own button on live TV too (it used to be at the bottom of Audio).
+        press("right")
+        expectFocus("Picture", "Picture is next to Audio on live TV")
+        press("ok")
+        expectShown("Zoom to fill", "Live TV's picture can be zoomed")
         press("back")
         // The last button, Sleep, is on screen and can be reached.
         moveTo("Sleep", "right", max = 12, step = "Along the controls to Sleep")
@@ -1493,17 +1512,15 @@ class ScreenshotTest {
         expectHidden("Tuning…", "Only channels are tuned")
         expectShown("Backup player", "A film can be switched to the backup player from its controls")
         // Picture: zoom or stretch, kept for the film.
-        val startedOn = focusedText()
+        press("down")
         moveTo("Picture", "right", max = 12, step = "Along the film controls to Picture")
         press("ok")
         expectShown("Zoom to fill", "Picture offers zoom")
         expectShown("Stretch to fill", "Picture offers stretch")
         shot("13b2-film-picture")
         press("back")
-        repeat(12) { if (focusedText() != startedOn) press("left") }
         shot("13b-film-controls")
-        press("right")
-        moveTo("Subtitles", "right", step = "Along the film controls to Subtitles")
+        moveTo("Subtitles", "left", step = "Along the film controls to Subtitles")
         press("ok")
         expectShown("Find on OpenSubtitles", "Films can search OpenSubtitles")
         press("down", "ok")
@@ -1825,22 +1842,21 @@ class ScreenshotTest {
         press("ok")
         expectHidden("Skip intro", "OK skips the intro")
         // The episodes inside the player: the next one first, then every episode.
-        press("ok")
-        moveTo("Episodes", "right", max = 14, step = "Along the episode's controls to Episodes")
+        press("ok", "down")
+        expectFocus("Episodes", "Down from Play is the episode list")
         press("ok")
         expectShown("Next: ", "The player's episode list starts with the next episode")
         expectFocus("Next: ", "The next episode is highlighted, so OK plays it")
         shot("17f-player-episodes")
         press("back")
         expectHidden("Next: ", "Back closes the episode list")
-        // Speed, under the sound settings in Audio.
-        moveTo("Audio", "right", max = 14, step = "Along the controls to Audio")
+        moveTo("Speed", "right", max = 8, step = "Along the options to Speed")
         press("ok")
-        expectShown("Speed", "Films and episodes can play faster or slower (OK › Audio)")
-        moveTo("1.5×", "down", max = 24, step = "Down the Audio panel to 1.5×")
-        press("ok")
+        expectFocus("Normal", "Speed opens on the speed it's playing at")
+        moveTo("1.5×", "down", max = 6, step = "Down to 1.5×")
         shot("17g-player-speed")
-        press("back")
+        press("ok")
+        expectFocus("Speed 1.5×", "The Speed button says how fast it's playing")
         press("back")
         // Back on the page, the button offers to resume it (skipping the intro moved it to 1:30).
         press("back")
@@ -2106,23 +2122,31 @@ class ScreenshotTest {
 
         press("down")
         expectFocus("Player", "Down to the Player section")
-        expectShown("Pause and rewind live TV", "Player section")
-        expectShown("Backup player", "Player section has the backup player setting")
-        expectShown("Smooth resizing", "Player section offers smooth resizing for the picture")
+        expectShown("Pause and rewind live TV", "Player opens on its live TV settings")
+        expectShown("After 4 hours", "Live TV asks whether anyone's still watching after 4 hours unless changed")
         // The design system: a chosen setting carries a tick, the same on every settings screen.
         if (rule.onAllNodesWithText("✓").fetchSemanticsNodes().isEmpty()) problems += "Chosen settings should show a tick"
-        expectShown("When the picture stops", "Player section has how long a stopped picture waits")
-        expectShown("15 seconds", "A stopped picture waits 15 seconds unless changed")
-        expectShown("Match frame rate", "Player section has frame-rate matching")
-        expectShown("This box decodes it", "Player section lets the box decode surround sound (for soundbars that pop when paused)")
-        expectShown("Still watching?", "Player section can ask whether anyone's still watching before more episodes play")
-        expectShown("Keep playing", "Player section can turn the still-watching question off")
-        expectShown("Sound language", "Player section has the sound language")
+        press("right")
+        expectFocus("Live TV", "Right goes to the pages of Player")
+        press("right")
+        expectShown("Smooth resizing", "Picture page offers smooth resizing")
+        expectShown("Match frame rate", "Picture page has frame-rate matching")
+        press("right")
+        expectShown("This box decodes it", "Sound page lets the box decode surround sound (for soundbars that pop when paused)")
+        expectShown("Sound language", "Sound page has the sound language")
         expectShown("As the stream sets", "Sound language starts as the stream sets it")
-        expectShown("After 4 hours", "Live TV asks whether anyone's still watching after 4 hours unless changed")
-        expectShown("Buffer", "Player section has the buffer size")
-        expectShown("Largest", "Player section offers a bigger buffer")
+        expectShown("Sound in sync", "Sound page has lip sync")
+        press("right")
+        expectShown("Backup player", "Playback page has the backup player setting")
+        expectShown("When the picture stops", "Playback page has how long a stopped picture waits")
+        expectShown("15 seconds", "A stopped picture waits 15 seconds unless changed")
+        expectShown("Still watching?", "Playback page can ask whether anyone's still watching before more episodes play")
+        expectShown("Keep playing", "Playback page can turn the still-watching question off")
+        expectShown("Buffer", "Playback page has the buffer size")
+        expectShown("Largest", "Playback page offers a bigger buffer")
         shot("22a-settings-player")
+        press("left", "left", "left", "left")
+        expectFocus("Player", "Left from the pages returns to Player")
 
         press("down")
         expectFocus("Subtitles", "Down to the Subtitles section")
@@ -2133,6 +2157,7 @@ class ScreenshotTest {
 
         press("down")
         expectFocus("Online services", "Down to Online services")
+        expectShown("Type these on your phone", "The keys can be typed on a phone")
         expectShown("OMDb: more ratings", "Online services offers more ratings")
         expectShown("OMDb key", "Online services has a place for the OMDb key")
         expectShown("OpenSubtitles API key", "Online services has the subtitles key")
@@ -2149,6 +2174,7 @@ class ScreenshotTest {
         press("down")
         expectShown("Save a backup now", "Backup section")
         expectShown("Sync with your other boxes", "Backup section offers sync between boxes")
+        expectShown("Copy from another box", "Backup section can copy another box's set-up")
         shot("22d-settings-backup")
 
         DemoData.offerUpdate = true
