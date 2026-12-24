@@ -539,12 +539,13 @@ class ScreenshotTest {
         // Holding OK on what's on now, on a channel with catch-up, offers it from the start.
         expectShown("hold OK to watch from the start", "The guide says a programme can be started again")
         holdOk()
-        expectShown("Watch from the start", "Holding OK on what's on now offers it from its beginning")
+        // (Exact words: the hint above the listings also ends "watch from the start".)
+        if (rule.onAllNodesWithText("Watch from the start").fetchSemanticsNodes().isEmpty()) problems += "Holding OK on what's on now offers it from its beginning: no such button"
         expectShown("Watch live", "Holding OK offers it live too")
         shot("07m-guide-restart")
         rule.onNodeWithText("Cancel").performClick()
         settle()
-        expectHidden("Watch from the start", "Cancel closes the choices")
+        expectHidden("Watch live", "Cancel closes the choices")
         // On a channel without catch-up, holding OK adds it to Favourites (without playing it); again takes it off.
         press("down", "down", "down", "down")
         val heldOn = focusedText()
@@ -1213,7 +1214,7 @@ class ScreenshotTest {
         repeat(6) {
             if (!found) {
                 press("left")
-                found = rule.onAllNodesWithText("OK to watch from the start", substring = true).fetchSemanticsNodes().isNotEmpty()
+                found = rule.onAllNodesWithText("Catch-up · OK to watch from the start", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
         }
         if (!found) problems += "Left in the guide didn't reach a catch-up programme"
