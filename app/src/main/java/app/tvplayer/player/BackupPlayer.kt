@@ -105,6 +105,10 @@ fun BackupPlayerLayer(
     onEnded: () -> Unit = onClose,
     /** Back to the normal player from this point (films and episodes). */
     onNormalPlayer: ((Long) -> Unit)? = null,
+    /** There's a picture, after this many milliseconds of playing (told once there is one, and again after a minute). */
+    onPictureShown: (Long) -> Unit = {},
+    /** It can't show it either. True if something else is being tried instead. */
+    onCouldNot: () -> Boolean = { false },
     /** The subtitle look chosen in Settings, followed as far as VLC's own subtitles allow. */
     subtitleLook: app.tvplayer.data.SubtitleLook = app.tvplayer.data.SubtitleLook(),
 ) {
@@ -119,16 +123,23 @@ fun BackupPlayerLayer(
     var bannerVisible by remember { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
 
+    // Sound but no picture from the box's video chip: the same again, decoded by the processor instead.
+    var software by remember(stream) { mutableStateOf(false) }
+    val current = androidx.compose.runtime.rememberUpdatedState(onCouldNot)
+    val shown = androidx.compose.runtime.rememberUpdatedState(onPictureShown)
+    val media = remember(stream, software) { arrayOfNulls<Media>(1) }
+
     // VLC's engine and player live as long as this layer.
-    val engine = remember(stream) {
+    val engine = remember(stream, software) {
         runCatching {
-            val basic = arrayListOf("--network-caching=2000", "--http-reconnect", "--no-stats")
+            // (Its counts of pictures shown are kept on: they say whether there's anything on screen.)
+            val basic = arrayListOf("--network-caching=2000", "--http-reconnect")
             // If this box's VLC won't take the subtitle options, it still opens without them.
             val vlc = runCatching { LibVLC(context, ArrayList(basic + vlcSubtitleOptions(subtitleLook))) }.getOrElse { LibVLC(context, basic) }
             vlc to MediaPlayer(vlc)
         }.onFailure { problem = "The backup player isn't available on this device." }.getOrNull()
     }
-    val layout = remember(stream) { runCatching { VLCVideoLayout(context) }.getOrNull() }
+    val layout = remember(stream, software) { runCatching { VLCVideoLayout(context) }.getOrNull() }
 
     DisposableEffect(engine, layout) {
         val (vlc, player) = engine ?: return@DisposableEffect onDispose { }
@@ -140,7 +151,7 @@ fun BackupPlayerLayer(
                     if (stream.subtitleDelayMs != 0) runCatching { player.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
                     layout?.keepScreenOn = true
                     playing = true
-                    state = "Playing with the backup player"
+                    state = if (software) "Playing with the backup player (by the box's processor, which can be jerky in 4K)" else "Playing with the backup player"
                 }
                 // Paused, the TV may sleep as usual (no picture left burning in).
                 MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> {
@@ -150,7 +161,7 @@ fun BackupPlayerLayer(
                 MediaPlayer.Event.Buffering -> if (event.buffering < 100f) state = "Buffering… ${event.buffering.toInt()}%"
                 MediaPlayer.Event.TimeChanged -> position = event.timeChanged
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
-                MediaPlayer.Event.EncounteredError -> problem = "The backup player couldn't play it either." +
+                MediaPlayer.Event.EncounteredError -> if (!current.value()) problem = "The backup player couldn't play it either." +
                     (firstProblem?.let { " $it." } ?: " It may be off air.")
                 MediaPlayer.Event.EndReached -> if (!stream.live) {
                     if (length > 0) onPlace(length, length)
@@ -158,22 +169,59 @@ fun BackupPlayerLayer(
                 }
             }
         }
-        val media = Media(vlc, Uri.parse(stream.url)).apply {
+        val opened = Media(vlc, Uri.parse(stream.url)).apply {
             stream.userAgent?.let { addOption(":http-user-agent=$it") }
             stream.referrer?.let { addOption(":http-referrer=$it") }
-            if (stream.startMs > 0) addOption(":start-time=${stream.startMs / 1000}")
-            setHWDecoderEnabled(true, false)
+            // (Opened a second time, it carries on from where the first got to.)
+            val from = if (software && position > 0) position else stream.startMs
+            if (from > 0 && !stream.live) addOption(":start-time=${from / 1000}")
+            setHWDecoderEnabled(!software, false)
         }
-        player.media = media
-        media.release()
+        player.media = opened
+        media[0] = opened
         player.play()
         onDispose {
             runCatching {
                 player.setEventListener(null)
                 player.stop()
                 player.detachViews()
+                media[0]?.release()
+                media[0] = null
                 player.release()
                 vlc.release()
+            }
+        }
+    }
+
+    // Whether there's anything to see: sound alone for ten seconds means this way can't show it.
+    LaunchedEffect(stream, software) {
+        var played = 0L
+        var seen = false
+        while (true) {
+            delay(500)
+            if (!playing) continue
+            played += 500
+            val player = engine?.second ?: return@LaunchedEffect
+            if (!seen) {
+                val pictures = runCatching { media[0]?.stats?.displayedPictures }.getOrNull() ?: continue
+                if (pictures > 0) {
+                    seen = true
+                    notePicture(stream, software)
+                    shown.value(played)
+                } else if (played >= NO_PICTURE_MILLIS && runCatching { player.videoTracksCount }.getOrDefault(0) > 0) {
+                    if (!software) {
+                        state = "No picture yet: trying another way…"
+                        bannerToken++
+                        playing = false
+                        software = true
+                    } else if (!current.value()) {
+                        problem = "Neither player can show this picture on this box" + (firstProblem?.let { " ($it)" } ?: "") + ". Another copy of it, in HD, should play."
+                    }
+                    return@LaunchedEffect
+                }
+            } else if (played >= CHOSEN_MILLIS) {
+                shown.value(played)
+                return@LaunchedEffect
             }
         }
     }
@@ -248,7 +296,7 @@ fun BackupPlayerLayer(
             }
             .focusable(),
     ) {
-        if (layout != null) {
+        if (layout != null) androidx.compose.runtime.key(layout) {
             AndroidView(
                 factory = {
                     layout.apply {
@@ -290,6 +338,15 @@ fun BackupPlayerLayer(
         ) { Label(text = "BACKUP PLAYER", style = AppType.caption, color = colors.accent) }
     }
 }
+
+/** Which way the backup player ended up showing something, for the Speed report. */
+private fun notePicture(stream: BackupStream, software: Boolean) = app.tvplayer.ui.components.Timing.note(
+    "Backup player",
+    "${stream.title}: showing a picture" + if (software) ", decoded by the processor" else ", decoded by the video chip",
+)
+
+private const val NO_PICTURE_MILLIS = 10_000L
+private const val CHOSEN_MILLIS = 60_000L
 
 private fun clockText(millis: Long): String {
     val s = millis / 1000

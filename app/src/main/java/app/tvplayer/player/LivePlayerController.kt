@@ -25,6 +25,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import app.tvplayer.core.player.PictureRescue
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -171,7 +172,8 @@ class LivePlayerController(
         // is tried from the same point before giving up.
         val next = item?.alternatives?.firstOrNull()
         if (item != null && next != null) {
-            val at = mediaPosition().coerceAtLeast(0)
+            val at = backupPosition.takeIf { it > 0 } ?: mediaPosition().coerceAtLeast(0)
+            backupEnded()
             app.tvplayer.ui.components.Timing.note("Film version", "${item.versionLabel ?: "First version"} wouldn't play; trying ${next.versionLabel ?: "another version"}")
             versionNotice = (if (item.catchupPlan != null) "That copy of the channel wouldn't play it, so trying " else "That version wouldn't play, so trying ") +
                 (next.versionLabel?.takeIf { it.isNotEmpty() } ?: "another version")
@@ -183,6 +185,12 @@ class LivePlayerController(
             startVod(replacement, at)
             return
         }
+        giveUp(why, picture)
+    }
+
+    /** Says what's wrong; the backup player takes over from here if it hasn't been tried. */
+    private fun giveUp(why: app.tvplayer.core.player.Trouble, picture: String?) {
+        val item = vod
         problem = app.tvplayer.core.player.Problems.explain(
             trouble = why,
             http = lastHttp.takeIf { why == app.tvplayer.core.player.Trouble.HTTP },
@@ -292,6 +300,14 @@ class LivePlayerController(
     private val extractors = DefaultExtractorsFactory().setTsExtractorFlags(
         DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
     )
+
+    /** What this box can show, and which Dolby Vision to play as ordinary HDR. */
+    private val boxPicture = BoxPicture(context)
+    private val plainDolby = PlainDolby(extractors, boxPicture::playsPlain)
+
+    /** Films the normal player couldn't show and the backup player could: straight to it next time. */
+    private val backupFirst = BackupFirst(context)
+    @Volatile private var backupAllowed = true
 
     private val audioDelay = AudioDelay()
 
@@ -622,6 +638,7 @@ class LivePlayerController(
         .build()
         .also { exo ->
             scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
+            scope.launch { settings.backupPlayer.collect { backupAllowed = it } }
             scope.launch { settings.askStillWatching.collect { askStillWatching = it } }
             scope.launch { settings.soundLanguage.collect { soundLanguage = it } }
             scope.launch { settings.subtitlesShown.collect { subtitlesShown = it } }
@@ -787,6 +804,9 @@ class LivePlayerController(
         streamInfo = null
         vod = item
         attempt = 0
+        frozenRounds = 0
+        backupStartAt = null
+        backupTriedFor = null
         status = PlaybackStatus.Loading
         controlsToken++
         tuneJob = scope.launch {
@@ -822,12 +842,37 @@ class LivePlayerController(
         backupWanted = 0
     }
 
+    /** Where the backup player should start, when it's used before the normal player has opened the film. */
+    private var backupStartAt: Long? = null
+    private var backupTriedFor: String? = null
+    private var normalHadNoPicture = false
+
+    /** The backup player has a picture showing for what's playing: remembered, so it's used first next time. */
+    fun backupShowsPicture(playedMillis: Long) {
+        val item = vod ?: return
+        if (item.catchup || !(normalHadNoPicture || playedMillis >= BACKUP_CHOSEN_MILLIS) || backupFirst.has(item.url)) return
+        backupFirst.remember(item.url)
+        app.tvplayer.ui.components.Timing.note("Film picture", "${item.title}: shown by the backup player, which will be used first next time")
+    }
+
+    /** The backup player couldn't show it either: on to another copy if there is one (true). */
+    fun backupCouldNot(): Boolean {
+        val item = vod ?: return false
+        backupFirst.forget(item.url)
+        if (item.alternatives.isEmpty()) return false
+        fail(app.tvplayer.core.player.Trouble.NO_PICTURE)
+        return true
+    }
+
     /** Back from the backup player to the normal one, at [atMs] into the film or episode. */
     fun returnFromBackup(atMs: Long) {
         val item = vod ?: return
         clearTrouble()
         status = PlaybackStatus.Loading
         backupEnded()
+        // (The viewer's choice: this one isn't sent straight to the backup player again.)
+        backupFirst.forget(item.url)
+        normalHadNoPicture = false
         startVod(item, atMs.coerceAtLeast(0))
     }
 
@@ -916,7 +961,7 @@ class LivePlayerController(
         vod?.let { item ->
             val plan = item.catchupPlan
             val url = if (plan != null) runCatching { plan.urlFrom(catchupOffset) }.getOrNull() ?: item.url else item.url
-            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else mediaPosition(), audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
+            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else backupStartAt ?: mediaPosition(), audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
         }
         val channel = current ?: return null
         val row = channels.row(channel.variantIds.first()) ?: return null
@@ -970,6 +1015,8 @@ class LivePlayerController(
     fun releaseForBackup() {
         backupActive = true
         backupPosition = -1L
+        backupTriedFor = vod?.url
+        backupStartAt = null
         tuneJob?.cancel()
         stopTimeshift()
         player.stop()
@@ -1297,6 +1344,19 @@ class LivePlayerController(
         catchupJob?.cancel()
         pendingCatchup = null
         if (stopped) return
+        normalHadNoPicture = false
+        if (item.catchupPlan == null && backupAllowed && backupTriedFor != item.url && backupFirst.has(item.url)) {
+            // The normal player couldn't show this one last time.
+            normalHadNoPicture = true
+            backupStartAt = from
+            player.stop()
+            // (From here on the place kept is the backup player's, not this one's nought.)
+            backupActive = true
+            backupPosition = -1L
+            keepPlace()
+            tryBackupPlayer()
+            return
+        }
         if (item.catchupPlan != null) {
             // Catch-up restarts are requests from a new time, not seeks.
             if (from > 0) restartCatchup(from - from % MINUTE, exact = from) else {
@@ -1884,7 +1944,8 @@ class LivePlayerController(
      * takes over). Radio-style channels with no video at all are left alone.
      */
     private fun watchForPicture() {
-        pictureJob?.cancel()
+        // (Loading again part-way doesn't start the wait again.)
+        if (pictureJob?.isActive == true) return
         pictureJob = scope.launch {
             delay(NO_PICTURE_MILLIS)
             if (firstFrameSeen || vod != null || stopped) return@launch
@@ -1914,25 +1975,87 @@ class LivePlayerController(
      * A film or episode whose sound plays but whose picture never appears (a black screen): usually
      * a picture format this box can't decode, such as some 4K Dolby Vision. After eight seconds of
      * playing it stops and says which format it is, rather than leave the sound going over black.
-     * Titles with no picture at all are left alone.
+     * Loading again part-way (a skip, or a nudge to free a stuck picture) doesn't start the count again.
      */
     private fun watchForFilmPicture() {
-        pictureJob?.cancel()
+        if (pictureJob?.isActive == true) return
         pictureJob = scope.launch {
-            var played = 0L
-            while (played < FILM_NO_PICTURE_MILLIS) {
+            val dark = app.tvplayer.core.player.DarkTime(FILM_NO_PICTURE_MILLIS)
+            while (true) {
                 delay(500)
                 if (firstFrameSeen || vod == null || stopped) return@launch
-                if (player.isPlaying) played += 500
+                val video = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                // A picture this box says it can't decode won't turn up however long it's given.
+                val hopeless = player.currentTracks.groups.isNotEmpty() && video.none { it.isSupported(true) }
+                if (dark.passed(500, player.isPlaying, if (hopeless) FILM_HOPELESS_MILLIS else FILM_NO_PICTURE_MILLIS)) break
             }
-            val video = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-            if (video.isEmpty()) return@launch
-            val name = pictureName(video.first().mediaTrackGroup.getFormat(0))
-            app.tvplayer.ui.components.Timing.note("No picture", "${vod?.title}: $name")
-            player.stop()
-            fail(app.tvplayer.core.player.Trouble.NO_PICTURE, picture = name)
+            noFilmPicture("nothing shown")
         }
     }
+
+    /** A film's or episode's picture isn't there (or won't keep moving): the next way of showing it is tried. */
+    private fun noFilmPicture(why: String) {
+        val item = vod ?: return
+        val format = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }?.mediaTrackGroup?.getFormat(0)
+        // Catch-up of a radio channel has no picture to show.
+        if (format == null && item.catchup) return
+        val name = format?.let(::pictureName) ?: "a format this player doesn't know"
+        val profile = PictureRescue.dolbyProfile(format?.sampleMimeType, format?.codecs)
+        val step = PictureRescue.next(
+            dolbyProfile = profile,
+            alreadyPlain = boxPicture.playsPlain(profile),
+            backupReady = backupAllowed && !item.catchup && backupTriedFor != item.url,
+            fourK = format != null && (format.width >= 3000 || format.height >= 2000),
+            boxShowsFourK = boxPicture.showsFourK,
+            otherCopies = item.alternatives.size,
+        )
+        app.tvplayer.ui.components.Timing.note(
+            "Film picture",
+            "${item.title}: $name, $why with ${videoDecoder ?: "no decoder"}; next: " + when (step) {
+                PictureRescue.Step.PLAIN_DOLBY -> "as ordinary HDR"
+                PictureRescue.Step.BACKUP_PLAYER -> "backup player"
+                PictureRescue.Step.OTHER_COPY -> if (item.alternatives.isEmpty()) "nothing left to try" else "another copy"
+            },
+        )
+        val at = mediaPosition()
+        player.stop()
+        when (step) {
+            PictureRescue.Step.PLAIN_DOLBY -> {
+                boxPicture.usePlain(profile ?: return)
+                status = PlaybackStatus.Loading
+                // (Stopping cancels this check; the restart begins a new one.)
+                scope.launch { if (vod?.url == item.url) startVod(item, at) }
+            }
+            PictureRescue.Step.BACKUP_PLAYER -> {
+                normalHadNoPicture = true
+                giveUp(app.tvplayer.core.player.Trouble.NO_PICTURE, name)
+            }
+            PictureRescue.Step.OTHER_COPY -> fail(app.tvplayer.core.player.Trouble.NO_PICTURE, picture = name)
+        }
+    }
+
+    /** Times a film's picture has stopped and been started again without moving on properly. */
+    private var frozenRounds = 0
+
+    /** For the Speed report: how the film that's playing is being shown, to look back at if it went wrong. */
+    private fun noteFilmPicture() {
+        val item = vod?.takeIf { !it.catchup } ?: return
+        if (filmNoteFor == item.url) return
+        filmNoteFor = item.url
+        scope.launch {
+            delay(12_000)
+            if (vod?.url != item.url) return@launch
+            val format = player.videoFormat ?: return@launch
+            val counters = player.videoDecoderCounters
+            counters?.ensureUpdated()
+            app.tvplayer.ui.components.Timing.note(
+                "Film picture",
+                "${item.title}: ${pictureName(format)} with ${videoDecoder ?: "no decoder"}, " +
+                    "${counters?.renderedOutputBufferCount ?: 0} frames shown, ${counters?.droppedBufferCount ?: 0} dropped in the first 12 seconds",
+            )
+        }
+    }
+    private var filmNoteFor: String? = null
 
     private fun pictureName(format: Format): String = app.tvplayer.core.player.PictureName.of(
         format.sampleMimeType, format.codecs, format.width, format.height,
@@ -2017,12 +2140,16 @@ class LivePlayerController(
         freezeJob = scope.launch {
             var lastFrames = -1
             var stuckSeconds = 0
+            var steady = 0
             var nudges = 0
             while (isActive) {
                 delay(1_000)
                 val counters = player.videoDecoderCounters
                 val shouldMove = player.playbackState == Player.STATE_READY && player.playWhenReady &&
-                    status == PlaybackStatus.Playing && player.videoFormat != null
+                    status == PlaybackStatus.Playing && player.videoFormat != null &&
+                    // Before there's been a picture at all, [watchForPicture] and [watchForFilmPicture] decide.
+                    // (Nudging it then kept starting their wait again, and a film sat black for ever.)
+                    firstFrameSeen
                 if (counters == null || !shouldMove) {
                     lastFrames = -1
                     stuckSeconds = 0
@@ -2032,7 +2159,12 @@ class LivePlayerController(
                 val frames = counters.renderedOutputBufferCount + counters.skippedOutputBufferCount + counters.droppedBufferCount
                 if (frames == lastFrames) stuckSeconds++ else {
                     stuckSeconds = 0
-                    if (frames - lastFrames > 50) nudges = 0
+                    // (Properly: more than the odd frame a second, which is a box that can't keep up.)
+                    if (frames - lastFrames > 10) steady++ else steady = 0
+                    if (steady >= 10) {
+                        nudges = 0
+                        frozenRounds = 0
+                    }
                 }
                 lastFrames = frames
                 if (stuckSeconds < FREEZE_SECONDS) continue
@@ -2050,8 +2182,15 @@ class LivePlayerController(
                     }
                 } else {
                     nudges = 0
-                    how = "started again"
-                    retry()
+                    if (vod != null && ++frozenRounds >= 2) {
+                        // It isn't coming back this way: another way of showing it.
+                        frozenRounds = 0
+                        how = "tried another way"
+                        noFilmPicture("the picture kept stopping")
+                    } else {
+                        how = "started again"
+                        retry()
+                    }
                 }
                 app.tvplayer.ui.components.Timing.note(
                     "Picture froze",
@@ -2079,7 +2218,7 @@ class LivePlayerController(
         }
         // Subtitle files added from OpenSubtitles are local files; everything else comes over the network.
         val factory = if (subtitles.isEmpty()) data else DefaultDataSource.Factory(context, data)
-        val opened = if (catchupLength == null) extractors else QuickCatchup(extractors, catchupLength) { catchupSized = it }
+        val opened = if (catchupLength == null) plainDolby else QuickCatchup(extractors, catchupLength) { catchupSized = it }
         return DefaultMediaSourceFactory(factory, opened).createMediaSource(item.build())
     }
 
@@ -2251,6 +2390,7 @@ class LivePlayerController(
             if (vod?.catchup == true) noteCatchupPicture()
             firstFrameSeen = true
             pictureJob?.cancel()
+            noteFilmPicture()
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -2281,6 +2421,12 @@ class LivePlayerController(
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
         const val FILM_NO_PICTURE_MILLIS = 8_000L
+
+        /** The same for a picture the box says it can't decode: just long enough to be sure. */
+        const val FILM_HOPELESS_MILLIS = 1_000L
+
+        /** Watched this long in the backup player, when chosen from the controls, it's used first next time. */
+        const val BACKUP_CHOSEN_MILLIS = 60_000L
 
         /** Dropped frames worth mentioning in the info line (a handful at the start is normal). */
         const val DROPPED_TO_SHOW = 25

@@ -110,6 +110,7 @@ fun PlayerHost(
     MatchRefreshRate(fps = controller.frameRate, on = matchFrameRate && mode == PlayerMode.FULL, channelKey = controller.current?.key ?: controller.vod?.url)
     // The backup player takes over when the normal player gives up, once per channel or film.
     var backup by remember { mutableStateOf<BackupStream?>(null) }
+    var backupFor by remember { mutableStateOf<String?>(null) }
     val triedBackup = remember { HashSet<String>() }
     val playingKey = controller.vod?.url ?: controller.current?.key
     LaunchedEffect(controller.status, playingKey, mode) {
@@ -118,20 +119,21 @@ fun PlayerHost(
         triedBackup += playingKey
         val stream = controller.backupStream() ?: return@LaunchedEffect
         controller.releaseForBackup()
+        backupFor = playingKey
         backup = stream
     }
     // Or when asked for from a film's controls, to compare how the two players show it.
-    LaunchedEffect(controller.backupWanted) {
+    LaunchedEffect(controller.backupWanted, mode) {
         if (controller.backupWanted == 0 || backup != null || mode != PlayerMode.FULL) return@LaunchedEffect
         // Used once: whatever plays next starts in the normal player again.
         controller.backupTaken()
         val stream = controller.backupStream() ?: return@LaunchedEffect
         playingKey?.let { triedBackup += it }
         controller.releaseForBackup()
+        backupFor = playingKey
         backup = stream
     }
     // Something else started playing (another episode, film or channel): the backup player steps aside.
-    var backupFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(backup) { backupFor = if (backup != null) playingKey else null }
     LaunchedEffect(playingKey) {
         if (backup != null && backupFor != null && playingKey != backupFor) backup = null
@@ -235,6 +237,9 @@ fun PlayerHost(
                     onClose()
                 },
                 onPlace = { at, length -> controller.backupAt(at, length) },
+                onPictureShown = { played -> controller.backupShowsPicture(played) },
+                // Nor could it: another copy of the film, if there is one.
+                onCouldNot = { controller.backupCouldNot().also { moved -> if (moved) backup = null } },
                 // At the end of an episode, on to the next, as with the normal player.
                 onEnded = {
                     if (controller.hasNextEpisode) {
