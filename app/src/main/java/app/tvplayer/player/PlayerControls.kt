@@ -99,6 +99,9 @@ fun PlayerControls(
     val colors = AppTheme.colors
     val live = controller.vod == null
     var position by remember { mutableLongStateOf(0L) }
+    // Some way into a film, episode or past programme: it can be started again. (Kept once shown, so the
+    // buttons don't move about.)
+    var partWay by remember { mutableStateOf(controller.vod != null && controller.mediaPosition() > PART_WAY_MILLIS) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
     var behind by remember { mutableLongStateOf(0L) }
@@ -123,6 +126,7 @@ fun PlayerControls(
         runCatching { restFocus.requestFocus() }
         while (true) {
             position = controller.mediaPosition()
+            if (controller.vod != null && position > PART_WAY_MILLIS) partWay = true
             duration = controller.mediaDuration()
             playing = controller.player.isPlaying
             seekable = controller.mediaSeekable
@@ -283,9 +287,10 @@ fun PlayerControls(
                         .focusProperties { up = playFocus }
                 }
                 // What's on now, from its beginning (where the channel has catch-up, or this box has it recorded).
-                if (live && controller.restartFrom != null) {
+                // The same for a film, episode or past programme that's part-way through.
+                if (if (live) controller.restartFrom != null else partWay) {
                     ControlButton(ControlIcon.RESTART, "From the start", modifier = option()) {
-                        controller.restartProgramme()
+                        controller.startAgain()
                         onHide()
                     }
                 }
@@ -327,9 +332,12 @@ fun PlayerControls(
                     }
                 }
             }
-            if (live && !seekable) {
+            val whyNot = if (live) controller.whyNotFromStart else null
+            if (live && (!seekable || whyNot != null)) {
                 Label(
                     text = when {
+                        // (The more useful thing to know, when there's no "From the start" button.)
+                        whyNot != null -> whyNot
                         controller.timeshiftMinutes == 0 -> "Pause and rewind live TV is off. Turn it on in Settings › Player."
                         controller.status != PlaybackStatus.Playing -> "Rewinding is ready once the channel starts playing."
                         else -> "This channel can't be rewound."
@@ -1111,6 +1119,9 @@ private fun clock(millis: Long): String {
     val s = total % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
+
+/** Far enough in that starting again is worth offering. */
+private const val PART_WAY_MILLIS = 10_000L
 
 private const val STEP_MILLIS = 30_000L
 private const val BIG_STEP_MILLIS = 300_000L

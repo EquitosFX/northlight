@@ -687,7 +687,7 @@ private fun VodLayer(
                     )
                     Box(modifier = Modifier.weight(1f))
                     Label(
-                        text = if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
+                        text = (if (position > 10_000) "OK then ▼: from the start · " else "") + if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
                         style = AppType.label,
                         color = colors.textDim,
                     )
@@ -776,6 +776,7 @@ private fun InfoBanner(controller: LivePlayerController, modifier: Modifier = Mo
                     val back = controller.previousChannel?.takeIf { it.key != channel.key }
                     Label(
                         text = listOfNotNull(
+                            if (controller.restartFrom != null) "OK then ▼: watch from the start" else null,
                             back?.let { "▶ again: back to ${it.name}" },
                             if (channel.key in controller.favourites) "★ Favourite · hold OK to remove" else "Hold OK: favourite",
                         ).joinToString("  ·  "),

@@ -1844,6 +1844,38 @@ class ScreenshotTest {
         if (focusedLeft() > 160) problems += "Down from the second tile landed on \"${focusedText()}\", ${focusedLeft()} dp along: not the first tile"
     }
 
+    /** What's playing can be started again from the player itself: a film resumed part-way, and what's on live TV. */
+    @Test fun playerFromTheStart() {
+        open(Dest.HOME)
+        press("right")
+        expectFocus("Resume", "Home opens on carrying on with the film")
+        press("ok")
+        expectShown("from the start", "A film resumed part-way says how to start it again")
+        press("ok", "down")
+        expectFocus("From the start", "Down from Play, part-way through a film, offers its beginning")
+        shot("13e-film-from-the-start")
+        press("ok")
+        press("ok")
+        expectShown("0:00 /", "The film is back at its beginning")
+        shot("13e2-film-started-again")
+    }
+
+    @Test fun liveFromTheStart() {
+        open(Dest.HOME)
+        press("right", "right")
+        expectFocus("Live", "Home's live channel")
+        press("ok")
+        expectShown("watch from the start", "The channel's banner says how to watch from the start")
+        shot("09g-live-from-the-start")
+        // A channel the provider keeps no recordings of says why there's no such button.
+        press("up", "up", "up", "up", "ok")
+        settle(10)
+        press("ok")
+        expectHidden("From the start", "No button where it can't be done")
+        expectShown("it can't be played from the start", "And it says why")
+        shot("09g2-live-no-catch-up")
+    }
+
     /** Moving into Films before its first row has been found: the highlight moves up to that row when it arrives. */
     @Test fun libraryFirstRowArrivesLate() {
         val progress = app.container.database.progress()

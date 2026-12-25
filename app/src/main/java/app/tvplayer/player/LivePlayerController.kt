@@ -1171,6 +1171,25 @@ class LivePlayerController(
     private fun recordedSince(start: Long, now: Long): Boolean =
         liveSeekable && player.duration - LIVE_OFFSET_MILLIS >= now - start
 
+    /** Why what's on can't be watched from its beginning, for saying so (null when it can). */
+    val whyNotFromStart: String?
+        get() {
+            if (vod != null || current == null || restartFrom != null) return null
+            val now = System.currentTimeMillis()
+            return if (nowNext.none { it.start <= now && it.stop > now }) {
+                "The TV guide doesn't say what's on this channel, so it can't be played from the start."
+            } else {
+                "Your provider doesn't keep recordings of this channel, so it can't be played from the start."
+            }
+        }
+
+    /** A film, episode or past programme from its beginning again. */
+    fun startAgain() {
+        if (vod == null) return restartProgramme()
+        seekToMedia(0)
+        player.play()
+    }
+
     /** The programme on now, from its beginning. */
     fun restartProgramme() {
         val start = restartFrom ?: return
