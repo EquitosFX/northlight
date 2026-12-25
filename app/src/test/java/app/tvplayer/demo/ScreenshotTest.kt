@@ -1871,8 +1871,9 @@ class ScreenshotTest {
         press("up", "up", "up", "up", "ok")
         settle(10)
         press("ok")
-        expectHidden("From the start", "No button where it can't be done")
-        expectShown("it can't be played from the start", "And it says why")
+        expectShown("it can't be played from the start", "It says why it can't be done")
+        press("down")
+        expectFocus("Subtitles", "No From the start button there: the options begin with Subtitles")
         shot("09g2-live-no-catch-up")
     }
 

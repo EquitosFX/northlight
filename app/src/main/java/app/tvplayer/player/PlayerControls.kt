@@ -286,6 +286,10 @@ fun PlayerControls(
                         .then(if (which != null) Modifier.focusRequester(panelButtons.getValue(which)) else Modifier)
                         .focusProperties { up = playFocus }
                 }
+                // A series: every episode, to jump to any (the next one first).
+                if (!live && controller.episodes.isNotEmpty()) {
+                    ControlButton(ControlIcon.CHANNELS, "Episodes", modifier = option(Panel.EPISODES)) { panel = Panel.EPISODES }
+                }
                 // What's on now, from its beginning (where the channel has catch-up, or this box has it recorded).
                 // The same for a film, episode or past programme that's part-way through.
                 if (if (live) controller.restartFrom != null else partWay) {
@@ -293,10 +297,6 @@ fun PlayerControls(
                         controller.startAgain()
                         onHide()
                     }
-                }
-                // A series: every episode, to jump to any (the next one first).
-                if (!live && controller.episodes.isNotEmpty()) {
-                    ControlButton(ControlIcon.CHANNELS, "Episodes", modifier = option(Panel.EPISODES)) { panel = Panel.EPISODES }
                 }
                 ControlButton(ControlIcon.SUBTITLES, "Subtitles", modifier = option(Panel.SUBTITLES)) { panel = Panel.SUBTITLES }
                 ControlButton(ControlIcon.AUDIO, "Audio", modifier = option(Panel.AUDIO)) { panel = Panel.AUDIO }

@@ -687,7 +687,7 @@ private fun VodLayer(
                     )
                     Box(modifier = Modifier.weight(1f))
                     Label(
-                        text = (if (position > 10_000) "OK then ▼: from the start · " else "") + if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
+                        text = (if (position > 10_000 && controller.episodes.isEmpty()) "OK then ▼: from the start · " else "") + if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
                         style = AppType.label,
                         color = colors.textDim,
                     )
