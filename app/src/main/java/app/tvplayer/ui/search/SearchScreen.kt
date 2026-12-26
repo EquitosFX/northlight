@@ -129,7 +129,7 @@ fun SearchScreen(
             searchedFor = ""
             return@produceState
         }
-        delay(300) // wait for typing to pause
+        delay(180) // wait for typing to pause (a search overtaken by the next letter is dropped part-way)
         val found = channels.search(text)
         value = found
         searchedFor = text

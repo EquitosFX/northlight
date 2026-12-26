@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import app.tvplayer.data.db.ProgrammeEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Read-only access to the live channels and their TV guide, for the player and the guide screen. */
@@ -536,6 +537,8 @@ class ChannelsRepository(
         val index = searchIndex()
         val found = ArrayList<Long>()
         for (i in index.ids.indices) {
+            // Another letter typed: this search isn't wanted any more.
+            if (i and 0xFFF == 0) coroutineContext.ensureActive()
             var rank = SearchText.rank(index.names[i], query)
             if (rank == 0) continue
             val live = index.kinds[i].toInt() == 0
