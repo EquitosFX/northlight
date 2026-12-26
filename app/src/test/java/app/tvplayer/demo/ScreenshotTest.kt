@@ -1945,6 +1945,11 @@ class ScreenshotTest {
         runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")); app.container.settings.setBackupPlayer(false) }
         app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
         val demo = app.container.testResponder!!
+        // The same words every ten seconds, the last staying on past the end.
+        val lines = (0 until 60).joinToString("\n") { i ->
+            fun at(seconds: Int) = "00:%02d:%02d,000".format(seconds / 60, seconds % 60)
+            "${i + 1}\n${at(i * 10)} --> ${if (i == 59) at(1_800) else at(i * 10 + 10)}\nIt came down off the ridge.\n"
+        }
         app.container.testResponder = okhttp3.Interceptor { chain ->
             val url = chain.request().url
             fun reply(body: ByteArray, type: String, code: Int = 200, range: String? = null) = okhttp3.Response.Builder()
@@ -1962,7 +1967,7 @@ class ScreenshotTest {
                     {"attributes":{"language":"en","release":"Ember.Valley.2024.WEB-DL","download_count":400,"files":[{"file_id":78,"file_name":"b.srt"}]}}]}""".toByteArray(), "application/json",
                 )
                 url.host == "api.opensubtitles.com" -> reply("""{"link":"https://dl.opensubtitles.test/77.srt"}""".toByteArray(), "application/json")
-                url.host == "dl.opensubtitles.test" -> reply("1\n00:00:00,000 --> 00:30:00,000\nIt came down off the ridge.\n".toByteArray(), "text/plain")
+                url.host == "dl.opensubtitles.test" -> reply(lines.toByteArray(), "text/plain")
                 else -> demo.intercept(chain)
             }
         }
