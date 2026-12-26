@@ -129,7 +129,7 @@ class AppContainer(context: Context) {
         val density = androidx.compose.ui.unit.Density(appContext)
         val height = screen.heightPixels
         app.tvplayer.ui.components.paintAhead(
-            listOf(colors.groundTop, colors.groundMid, colors.groundBottom), vertical = false, extras = fadeExtras(theme, snowFalls = !lowPower),
+            listOf(colors.groundTop, colors.groundMid, colors.groundBottom), vertical = false, extras = app.tvplayer.ui.components.fadeExtras(theme, snowFalls = !lowPower),
             size = androidx.compose.ui.unit.IntSize(screen.widthPixels, height), density = density,
         )
         val menu = listOf(colors.groundTop, colors.groundMid)
