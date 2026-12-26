@@ -215,6 +215,26 @@ fun PlayerHost(
         } else {
             MiniLayer(onExpand = onExpand)
         }
+        // The sound or the subtitles being moved, over the picture as it plays.
+        LaunchedEffect(playingKey, mode, backup != null) { controller.stopAdjusting() }
+        controller.adjusting?.takeIf { mode == PlayerMode.FULL }?.let { what ->
+            val sound = what == Adjusting.SOUND
+            SyncBar(
+                what = what,
+                ms = if (sound) controller.audioDelayMs else controller.subtitleDelayMs,
+                most = if (sound) controller.mostSound else controller.mostSubtitles,
+                keptFor = if (controller.vod != null) "kept for this film or series" else "kept for this channel",
+                onReset = when {
+                    sound -> if (controller.soundIsOwn) controller::resetAudioDelay else null
+                    controller.subtitleDelayMs != 0 -> ({ controller.changeSubtitleDelay(-controller.subtitleDelayMs) })
+                    else -> null
+                },
+                onMove = { by -> if (sound) controller.changeAudioDelay(by) else controller.changeSubtitleDelay(by) },
+                onPlayPause = { controller.togglePause() },
+                onDone = { controller.stopAdjusting() },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
         if (controller.sleepWarning && mode == PlayerMode.FULL) {
             SleepWarning(modifier = Modifier.align(Alignment.TopEnd).padding(28.dp))
         }
@@ -303,8 +323,10 @@ private fun FullScreenLayer(
     BackHandler { if (controller.current == null) onClose() else onMinimise() }
     BackHandler(enabled = browsing != null) { browsing = null }
 
-    LaunchedEffect(listOpen, controlsOpen) {
-        if (!listOpen && !controlsOpen) runCatching { surfaceFocus.requestFocus() }
+    // (While the sound or subtitles are being moved, the bar at the top has the keys.)
+    val adjusting = controller.adjusting != null
+    LaunchedEffect(listOpen, controlsOpen, adjusting) {
+        if (!listOpen && !controlsOpen && !adjusting) runCatching { surfaceFocus.requestFocus() }
     }
 
     Box(
@@ -313,7 +335,7 @@ private fun FullScreenLayer(
             .focusRequester(surfaceFocus)
             .onKeyEvent { event ->
                 // While the channel list or the controls are open, they handle the keys.
-                if (listOpen || controlsOpen) return@onKeyEvent false
+                if (listOpen || controlsOpen || adjusting) return@onKeyEvent false
                 val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
                 // OK, when not choosing a channel from the banner: acted on when let go, so holding it can
                 // mean something else (favourite).
@@ -417,13 +439,13 @@ private fun FullScreenLayer(
                     else -> false
                 }
             }
-            .focusProperties { canFocus = !listOpen && !controlsOpen }
+            .focusProperties { canFocus = !listOpen && !controlsOpen && !adjusting }
             .focusable(),
     ) {
         val browsed = browsing
         if (browsed != null) {
             BrowseBanner(controller = controller, channel = browsed, modifier = Modifier.align(Alignment.BottomCenter))
-        } else if (!controlsOpen) {
+        } else if (!controlsOpen && !adjusting) {
             InfoBanner(controller = controller, modifier = Modifier.align(Alignment.BottomCenter))
         }
         StatusMessage(status = controller.status, problem = controller.problem, film = controller.vod != null, modifier = Modifier.align(Alignment.Center))
@@ -483,13 +505,15 @@ private fun VodLayer(
     var playing by remember { mutableStateOf(true) }
 
     BackHandler { onClose() }
-    LaunchedEffect(controlsOpen) { if (!controlsOpen) runCatching { focus.requestFocus() } }
+    // The controls are up, or the bar for moving the sound or subtitles: that has the keys, and the rest keeps clear.
+    val busy = controlsOpen || controller.adjusting != null
+    LaunchedEffect(busy) { if (!busy) runCatching { focus.requestFocus() } }
 
     // Skip intro / recap and an early Up next, from TheIntroDB's timings.
     // Asked again once the length is known (SkipDB matches timings to the file's length).
     val known = duration > 0
     val segments by produceState(IntroSegments(), item.url, known) { value = intros.segments(item, duration) }
-    val skip = if (controlsOpen) null else IntroDb.offer(segments, position, duration)
+    val skip = if (busy) null else IntroDb.offer(segments, position, duration)
     val nextTitle = controller.nextEpisodeTitle
     var upNextDismissed by remember(item.url) { mutableStateOf(false) }
     // Without TheIntroDB's credits time, Up next shows for an episode's last half minute.
@@ -498,7 +522,7 @@ private fun VodLayer(
     LaunchedEffect(creditsKnown, item.url) { controller.creditsAt = creditsKnown }
     val creditsAt = creditsKnown
         ?: duration.takeIf { it > MIN_EPISODE_FOR_UP_NEXT_MILLIS }?.let { it - LATE_UP_NEXT_MILLIS }
-    val upNext = !controlsOpen && !upNextDismissed && nextTitle != null && creditsAt != null &&
+    val upNext = !busy && !upNextDismissed && nextTitle != null && creditsAt != null &&
         position >= creditsAt && controller.status == PlaybackStatus.Playing &&
         // Paused in the credits: no countdown into the next episode until it plays again.
         playing
@@ -564,7 +588,7 @@ private fun VodLayer(
             .fillMaxSize()
             .focusRequester(focus)
             .onKeyEvent { event ->
-                if (controlsOpen || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (busy || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     // OK opens the controls (pause, skip, subtitles, audio, next episode).
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -604,7 +628,7 @@ private fun VodLayer(
                     else -> false
                 }
             }
-            .focusProperties { canFocus = !controlsOpen }
+            .focusProperties { canFocus = !busy }
             .focusable(),
     ) {
         StatusMessage(status = controller.status, problem = controller.problem, film = controller.vod != null, modifier = Modifier.align(Alignment.Center))
@@ -644,7 +668,7 @@ private fun VodLayer(
             )
         }
         AnimatedVisibility(
-            visible = !controlsOpen && (visible || !playing),
+            visible = !busy && (visible || !playing),
             enter = fadeIn(androidx.compose.animation.core.tween(QUICK_FADE_MILLIS)),
             exit = fadeOut(),
             modifier = Modifier

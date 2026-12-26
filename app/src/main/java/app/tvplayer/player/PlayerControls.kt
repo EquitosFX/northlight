@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +64,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
+import app.tvplayer.core.player.Sync
 import app.tvplayer.core.subtitles.SubtitleResult
 import app.tvplayer.data.SubtitlesRepository
 import app.tvplayer.ui.components.FocusSurface
@@ -153,6 +155,11 @@ fun PlayerControls(
             val back = lastPanel?.let { panelButtons[it] }
             if (back == null || runCatching { back.requestFocus() }.isFailure) runCatching { playFocus.requestFocus() }
         }
+    }
+    // Moved while watching: the controls go, and a slim bar at the top takes over.
+    fun adjust(what: Adjusting) {
+        controller.startAdjusting(what)
+        onHide()
     }
     BackHandler {
         if (panel == Panel.FIND) panel = Panel.SUBTITLES else if (panel != Panel.NONE) panel = Panel.NONE else onHide()
@@ -368,16 +375,15 @@ fun PlayerControls(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        TrackPanel(
-                            heading = "Subtitles",
-                            controller = controller,
-                            type = C.TRACK_TYPE_TEXT,
+                        SubtitlesPanel(
+                            options = remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_TEXT) },
+                            live = live,
+                            moved = controller.subtitleDelayMs,
                             focus = panelFocus,
-                            extra = if (live) null else "Find on OpenSubtitles…" to { panel = Panel.FIND },
-                            onDone = { panel = Panel.NONE },
+                            onChoose = { controller.selectTrack(C.TRACK_TYPE_TEXT, it); panel = Panel.NONE },
+                            onFind = { panel = Panel.FIND },
+                            onSync = { adjust(Adjusting.SUBTITLES) },
                         )
-                        // (Only where there are subtitles to move.)
-                        if (remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_TEXT).isNotEmpty() }) SubtitleTimingRows(controller)
                     }
                     // Scrolls: the tracks, lip sync and the volume boost don't all fit at once.
                     Panel.AUDIO -> Column(
@@ -389,14 +395,11 @@ fun PlayerControls(
                         val tracks = remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_AUDIO).isNotEmpty() }
                         val spare = remember { FocusRequester() }
                         TrackPanel(
-                            heading = "Audio",
                             controller = controller,
-                            type = C.TRACK_TYPE_AUDIO,
                             focus = if (tracks) panelFocus else spare,
-                            extra = null,
                             onDone = { panel = Panel.NONE },
                         )
-                        AudioSyncRows(controller, focus = if (tracks) null else panelFocus)
+                        AudioSyncRows(controller, focus = if (tracks) null else panelFocus, onSync = { adjust(Adjusting.SOUND) })
                     }
                     Panel.SPEED -> SpeedPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
@@ -749,38 +752,70 @@ private fun DrawScope.drawIcon(icon: ControlIcon, tint: Color) {
 }
 
 @Composable
-private fun TrackPanel(
-    heading: String,
-    controller: LivePlayerController,
-    type: Int,
+private fun TrackPanel(controller: LivePlayerController, focus: FocusRequester, onDone: () -> Unit) {
+    val options = remember(controller.controlsToken) { controller.trackOptions(C.TRACK_TYPE_AUDIO) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label(text = "Audio", style = AppType.headline, modifier = Modifier.padding(bottom = 8.dp))
+        options.forEachIndexed { index, option ->
+            PanelRow(text = option.label, selected = option.selected, modifier = if (index == 0) Modifier.focusRequester(focus) else Modifier) {
+                controller.selectTrack(C.TRACK_TYPE_AUDIO, option)
+                onDone()
+            }
+        }
+        if (options.isEmpty()) {
+            Label(
+                text = if (controller.vod != null) "No other sound to choose here." else "No other audio on this channel.",
+                style = AppType.body,
+                color = AppTheme.colors.textDim,
+            )
+        }
+    }
+}
+
+/**
+ * Subtitles: off, any downloaded (by the name they had in the list, the latest first), finding more and moving
+ * them, and then the film's own, which can be dozens of languages: nothing else is left at the bottom, under them.
+ */
+@Composable
+internal fun SubtitlesPanel(
+    options: List<LivePlayerController.TrackOption>,
+    live: Boolean,
+    /** How far they're moved against the picture, in milliseconds. */
+    moved: Int,
     focus: FocusRequester,
-    extra: Pair<String, () -> Unit>?,
-    onDone: () -> Unit,
+    onChoose: (LivePlayerController.TrackOption?) -> Unit,
+    onFind: () -> Unit,
+    onSync: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    val options = remember(controller.controlsToken) { controller.trackOptions(type) }
-    val isText = type == C.TRACK_TYPE_TEXT
+    val (downloaded, own) = options.partition { it.downloaded != null }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(text = heading, style = AppType.headline, modifier = Modifier.padding(bottom = 8.dp))
-        var first = true
-        @Composable
-        fun row(text: String, selected: Boolean, onClick: () -> Unit) {
-            val mod = if (first) Modifier.focusRequester(focus) else Modifier
-            first = false
-            PanelRow(text = text, selected = selected, modifier = mod, onClick = onClick)
+        Label(text = "Subtitles", style = AppType.headline, modifier = Modifier.padding(bottom = 8.dp))
+        PanelRow(text = "Off", selected = options.none { it.selected }, modifier = Modifier.focusRequester(focus)) { onChoose(null) }
+        for (option in downloaded) {
+            PanelRow(text = option.label, selected = option.selected, below = "OpenSubtitles · ${option.downloaded}") { onChoose(option) }
         }
-        if (isText) row("Off", options.none { it.selected }) { controller.selectTrack(type, null); onDone() }
-        options.forEach { option -> row(option.label, option.selected) { controller.selectTrack(type, option); onDone() } }
-        if (!isText && options.isEmpty()) Label(text = if (controller.vod != null) "No other sound to choose here." else "No other audio on this channel.", style = AppType.body, color = colors.textDim)
-        if (isText && options.isEmpty()) {
+        if (options.isNotEmpty()) {
+            PanelRow(text = "Adjust sync while watching…", selected = false, below = if (moved == 0) null else Sync.subtitles(moved), onClick = onSync)
+        }
+        if (!live) PanelRow(text = "Find on OpenSubtitles…", selected = false, onClick = onFind)
+        if (own.isNotEmpty()) {
             Label(
-                text = if (extra == null) "This channel isn't sending any subtitles." else "This film has no subtitles of its own.",
+                text = if (live) "On this channel" else "In this film or episode",
+                style = AppType.caption,
+                color = colors.textFaint,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            for (option in own) PanelRow(text = option.label, selected = option.selected) { onChoose(option) }
+        }
+        if (options.isEmpty()) {
+            Label(
+                text = if (live) "This channel isn't sending any subtitles." else "This film has no subtitles of its own.",
                 style = AppType.body,
                 color = colors.textDim,
                 maxLines = 2,
             )
         }
-        extra?.let { (text, action) -> row(text, false) { action() } }
     }
 }
 
@@ -858,53 +893,19 @@ private fun StreamPanel(controller: LivePlayerController, focus: FocusRequester,
     }
 }
 
-/** Subtitles that come too early or too late (often ones downloaded for a different copy): moved a quarter of a second at a time. */
+/** Lip sync (moved while watching: see [SyncBar]) and the volume boost. */
 @Composable
-private fun SubtitleTimingRows(controller: LivePlayerController) {
+private fun AudioSyncRows(controller: LivePlayerController, focus: FocusRequester? = null, onSync: () -> Unit) {
     val colors = AppTheme.colors
-    val ms = controller.subtitleDelayMs
-    val seconds = "%.2f".format(Locale.UK, kotlin.math.abs(ms) / 1000f).trimEnd('0').trimEnd('.')
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label(text = "Subtitle timing", style = AppType.title)
-        Label(
-            text = when {
-                ms == 0 -> "As they come"
-                ms > 0 -> "$seconds seconds later"
-                else -> "$seconds seconds earlier"
-            },
-            style = AppType.label,
-            color = if (ms == 0) colors.textDim else colors.accent,
-        )
-        PanelRow(text = "Earlier (− ¼ second)", selected = false) { controller.changeSubtitleDelay(-250) }
-        PanelRow(text = "Later (+ ¼ second)", selected = false) { controller.changeSubtitleDelay(+250) }
-        if (ms != 0) PanelRow(text = "Back to normal", selected = false) { controller.changeSubtitleDelay(-ms) }
-        Label(
-            text = "Kept for this ${if (controller.vod != null) "film or series" else "channel"} only.",
-            style = AppType.caption,
-            color = colors.textFaint,
-        )
-    }
-}
-
-/** Lip sync: move the sound earlier or later against the picture, in 50 ms steps. */
-@Composable
-private fun AudioSyncRows(controller: LivePlayerController, focus: FocusRequester? = null) {
-    val colors = AppTheme.colors
-    val ms = controller.audioDelayMs
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Label(text = "Sound in sync", style = AppType.title)
-        Label(
-            text = when {
-                ms == 0 -> "In step with the picture"
-                ms > 0 -> "Sound $ms ms later"
-                else -> "Sound ${-ms} ms earlier"
-            },
-            style = AppType.label,
-            color = if (ms == 0) colors.textDim else colors.accent,
+        PanelRow(
+            text = "Adjust sync while watching…",
+            selected = false,
+            below = if (controller.audioDelayMs == 0) null else Sync.sound(controller.audioDelayMs),
+            modifier = if (focus != null) Modifier.focusRequester(focus) else Modifier,
+            onClick = onSync,
         )
-        PanelRow(text = "Sound earlier (− 50 ms)", selected = false, modifier = if (focus != null) Modifier.focusRequester(focus) else Modifier) { controller.changeAudioDelay(-50) }
-        PanelRow(text = "Sound later (+ 50 ms)", selected = false) { controller.changeAudioDelay(+50) }
-        if (controller.soundIsOwn) PanelRow(text = "Back to the usual setting", selected = false) { controller.resetAudioDelay() }
 
         // Louder, for a quiet channel or film (often 5.1 films, whose voices sit quietly in the centre).
         Label(text = "Volume boost", style = AppType.title, modifier = Modifier.padding(top = 8.dp))
@@ -1025,11 +1026,19 @@ private fun sleepLabel(minutes: Int) = when (minutes) {
 }
 
 @Composable
-private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modifier, trailing: String? = null, onClick: () -> Unit) {
+private fun PanelRow(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    trailing: String? = null,
+    /** A second, smaller line; the first may then run to two (file names are long, and differ at the end). */
+    below: String? = null,
+    onClick: () -> Unit,
+) {
     val colors = AppTheme.colors
     FocusSurface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().height(40.dp),
+        modifier = modifier.fillMaxWidth().then(if (below == null) Modifier.height(40.dp) else Modifier.heightIn(min = 52.dp)),
         shape = RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner),
         container = if (selected) colors.glassStrong else Color.Transparent,
         focusedContainer = colors.accent,
@@ -1037,13 +1046,16 @@ private fun PanelRow(text: String, selected: Boolean, modifier: Modifier = Modif
         focusScale = 1.01f,
     ) { focused ->
         Row(
-            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp),
+            modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp, vertical = if (below == null) 0.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val ink = if (focused) colors.onAccent else colors.text
             Label(text = if (selected) "✓" else "", style = AppType.title, color = ink, modifier = Modifier.width(14.dp))
-            Label(text = text, style = AppType.title, color = ink, maxLines = 1, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Label(text = text, style = AppType.title, color = ink, maxLines = if (below == null) 1 else 2)
+                below?.let { Label(text = it, style = AppType.caption, color = if (focused) colors.onAccent else colors.textDim, maxLines = 1) }
+            }
             trailing?.let { Label(text = it, style = AppType.caption, color = if (focused) colors.onAccent else colors.textFaint) }
         }
     }
@@ -1083,7 +1095,7 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
                         scope.launch {
                             try {
                                 val file = subtitles.download(result)
-                                controller.addSubtitles(file, result.language.ifBlank { subtitles.language() })
+                                controller.addSubtitles(file, result.language.ifBlank { subtitles.language() }, result.release)
                                 onDone()
                             } catch (e: Exception) {
                                 message = e.message ?: "The download didn't work."

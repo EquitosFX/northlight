@@ -26,6 +26,10 @@ import app.tvplayer.core.seasonal.Christmas
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.BoxCopy
+import app.tvplayer.data.OpenSubtitlesAccount
+import org.robolectric.shadows.ShadowSystemClock
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import app.tvplayer.data.PhoneLinkServer
 import app.tvplayer.data.db.VodRow
 import app.tvplayer.core.vod.VodVersions
@@ -1924,6 +1928,130 @@ class ScreenshotTest {
         press("ok")
         expectShown("0:00 /", "The film is back at its beginning")
         shot("13e2-film-started-again")
+    }
+
+    /**
+     * A film that really plays (a silent recording, sent as the provider would): a subtitle file chosen from
+     * OpenSubtitles shows by itself, though subtitles were turned off, and heads the list under its own name;
+     * and the sound and subtitles are moved from a bar at the top while it plays.
+     */
+    @Test fun subtitlesAndSync() {
+        val film = runBlocking(Dispatchers.IO) {
+            val progress = app.container.database.progress()
+            val saved = progress.all().first { it.title == "Ember Valley" }
+            progress.save(saved.copy(positionMs = 40_000, durationMs = 600_000))
+            app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", ""))
+            saved.url
+        }
+        app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
+        val demo = app.container.testResponder!!
+        app.container.testResponder = okhttp3.Interceptor { chain ->
+            val url = chain.request().url
+            fun reply(body: ByteArray, type: String, code: Int = 200, range: String? = null) = okhttp3.Response.Builder()
+                .request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(code).message("OK")
+                .header("Accept-Ranges", "bytes").apply { range?.let { header("Content-Range", it) } }
+                .body(body.toResponseBody(type.toMediaType())).build()
+            when {
+                url.toString() == film -> {
+                    val from = chain.request().header("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+                    val all = silence
+                    if (from == 0) reply(all, "video/mp4") else reply(all.copyOfRange(from.coerceAtMost(all.size), all.size), "video/mp4", 206, "bytes $from-${all.size - 1}/${all.size}")
+                }
+                url.host == "api.opensubtitles.com" && url.encodedPath.endsWith("/subtitles") -> reply(
+                    """{"data":[{"attributes":{"language":"en","release":"Ember.Valley.2024.1080p.BluRay.x264-LANTERN","download_count":900,"files":[{"file_id":77,"file_name":"a.srt"}]}},
+                    {"attributes":{"language":"en","release":"Ember.Valley.2024.WEB-DL","download_count":400,"files":[{"file_id":78,"file_name":"b.srt"}]}}]}""".toByteArray(), "application/json",
+                )
+                url.host == "api.opensubtitles.com" -> reply("""{"link":"https://dl.opensubtitles.test/77.srt"}""".toByteArray(), "application/json")
+                url.host == "dl.opensubtitles.test" -> reply("1\n00:00:00,000 --> 00:09:50,000\nIt came down off the ridge.\n".toByteArray(), "text/plain")
+                else -> demo.intercept(chain)
+            }
+        }
+        // (The player's clock only moves here when it's told to.)
+        fun play() = repeat(20) {
+            ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(60))
+            Thread.sleep(40)
+            rule.waitForIdle()
+        }
+        open(Dest.HOME)
+        press("right")
+        expectFocus("Resume", "Home opens on carrying on with the film")
+        press("ok")
+        play()
+        press("ok", "down")
+        moveTo("Subtitles", "right", step = "Along to Subtitles")
+        press("ok")
+        moveTo("Find on OpenSubtitles", "down", step = "Down to finding subtitles")
+        press("ok")
+        settle(10)
+        expectShown("BluRay.x264-LANTERN", "The files found are listed by name")
+        shot("13f-opensubtitles-results")
+        press("ok")
+        settle(10)
+        play()
+        settle(5)
+        expectHidden("Downloading", "Once it's downloaded the film carries on")
+        expectShown("It came down off the ridge", "The downloaded subtitles show by themselves, though subtitles were off")
+        // In the list: straight under Off, ticked, by its own name.
+        press("ok", "down")
+        moveTo("Subtitles", "right", step = "Along to Subtitles again")
+        press("ok")
+        expectFocus("Off", "The list opens at its top")
+        press("down")
+        expectFocus("BluRay.x264-LANTERN", "The downloaded file is next, by its own name")
+        expectFocus("✓", "The downloaded file is the one chosen")
+        shot("13g-subtitles-downloaded")
+        // Moved while watching: the controls go, a bar at the top takes the keys.
+        press("down")
+        expectFocus("Adjust sync", "Then moving them")
+        press("ok")
+        expectShown("Subtitle sync", "The bar for moving subtitles opens")
+        expectHidden("30 s", "The controls are out of the way")
+        expectHidden("OK for controls", "So is the film's banner")
+        press("right", "right", "right")
+        expectShown("0.15 seconds later", "Each press moves the subtitles a twentieth of a second")
+        expectShown("It came down off the ridge", "The subtitles can be seen as they're moved")
+        shot("13h-subtitle-sync")
+        press("left")
+        expectShown("0.10 seconds later", "Left brings them back")
+        press("down", "right")
+        expectFocus("Back to normal", "Down to the buttons")
+        press("ok")
+        expectShown("As they come", "Back to normal puts them back")
+        press("back")
+        expectHidden("Subtitle sync", "Back closes the bar")
+        // The sound, the same way.
+        press("ok", "down")
+        moveTo("Audio", "right", step = "Along to Audio")
+        press("ok")
+        moveTo("Adjust sync", "down", step = "To moving the sound")
+        press("ok")
+        expectShown("Audio sync", "The bar for moving the sound opens")
+        press("right", "right", "right")
+        expectShown("30 ms later", "Each press moves the sound a hundredth of a second")
+        shot("13i-audio-sync")
+        press("ok")
+        expectHidden("Audio sync", "OK closes the bar")
+        press("ok", "down")
+        moveTo("Audio", "right", step = "Along to Audio again")
+        press("ok")
+        expectShown("30 ms later", "The Audio panel says how far it's moved")
+        shot("13j-audio-panel")
+        press("back", "back", "back")
+        // Watched again later: the file's still there.
+        press("ok")
+        settle(5)
+        play()
+        settle(5)
+        expectShown("It came down off the ridge", "Opened again, the film still has its downloaded subtitles")
+    }
+
+    /** Ten minutes of silence, as a WAV file. */
+    private val silence: ByteArray by lazy {
+        val length = 8_000 * 600
+        java.nio.ByteBuffer.allocate(44 + length).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(8_000).putInt(8_000).putShort(1).putShort(8)
+            .put("data".toByteArray()).putInt(length).array().also { java.util.Arrays.fill(it, 44, it.size, 128.toByte()) }
     }
 
     @Test fun liveFromTheStart() {

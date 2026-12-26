@@ -66,6 +66,7 @@ sealed interface PlaybackStatus {
 }
 
 /** The group name that stands for the viewer's favourite channels. */
+private const val MAX_SUBTITLE_DELAY_MS = 10_000
 const val FAVOURITES_GROUP = "\u0000favourites"
 
 /** A film or episode to play. */
@@ -295,8 +296,33 @@ class LivePlayerController(
         scope.launch(Dispatchers.IO) { TimeshiftSession.clearAll(root) }
     }
 
-    /** Subtitle files added to the film playing (from OpenSubtitles). */
-    private var addedSubtitles: List<MediaItem.SubtitleConfiguration> = emptyList()
+    /** A subtitle file downloaded for a film or episode. */
+    private data class AddedSubtitle(val file: File, val language: String, val name: String) {
+        /** Marks its track, so it can be told from the film's own. */
+        val id: String get() = "added-" + file.nameWithoutExtension
+    }
+
+    /** Subtitle files added to the film playing (from OpenSubtitles), the latest first. */
+    private var addedSubtitles: List<AddedSubtitle> = emptyList()
+
+    /** The one just downloaded: shown as soon as its track turns up, whatever was chosen before. */
+    private var justAdded: String? = null
+
+    /** The files downloaded for this film or episode before, if the box still has them. */
+    private fun subtitlesKept(item: VodItem): List<AddedSubtitle> =
+        titlePrefs.getString(ADDED + item.url, null)?.lines().orEmpty().mapNotNull { line ->
+            val (path, language, name) = line.split(SEP).takeIf { it.size == 3 } ?: return@mapNotNull null
+            AddedSubtitle(File(path), language, name).takeIf { it.file.length() > 0 }
+        }
+
+    private fun subtitleSources(): List<MediaItem.SubtitleConfiguration> = addedSubtitles.map { added ->
+        MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(added.file))
+            .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+            .setLanguage(added.language)
+            .setLabel(added.name)
+            .setId(added.id)
+            .build()
+    }
 
     // Lets players start on any frame in a TS stream, which makes channel changes noticeably quicker.
     private val extractors = DefaultExtractorsFactory().setTsExtractorFlags(TS_FLAGS)
@@ -323,7 +349,51 @@ class LivePlayerController(
     var cues by mutableStateOf<List<androidx.media3.common.text.Cue>>(emptyList())
         private set
 
+    // What the subtitles have been, for when they're moved later: back to what was there, until they catch up.
+    private val cuesShown = app.tvplayer.core.player.Moments<List<androidx.media3.common.text.Cue>>()
+    private var cuesLatest: List<androidx.media3.common.text.Cue> = emptyList()
+    private var cuesBack: Job? = null
+
+    /** The time in the film the subtitles are at, in microseconds. */
+    private fun subtitleClock(): Long = player.currentPosition * 1_000 - audioDelay.subtitleMicros
+
+    private fun forgetCues() {
+        cuesBack?.cancel()
+        cuesBack = null
+        cuesShown.clear()
+    }
+
+    private fun subtitlesMovedLater() {
+        if (cuesBack?.isActive == true) return
+        cuesBack = scope.launch {
+            while (true) {
+                val latest = cuesShown.latest ?: break
+                val clock = subtitleClock()
+                if (clock >= latest) break
+                cues = cuesShown.at(clock).orEmpty()
+                delay(40)
+            }
+            cues = cuesLatest
+        }
+    }
+
+    /** The sound or subtitles being moved while watching, at the top of the screen ([SyncBar]); null when not. */
+    var adjusting by mutableStateOf<Adjusting?>(null)
+        private set
+
+    fun startAdjusting(what: Adjusting) {
+        adjusting = what
+        // (It can only be judged with the film going.)
+        if (!player.playWhenReady) player.play()
+    }
+
+    fun stopAdjusting() {
+        adjusting = null
+    }
+
     private fun newStream() {
+        forgetCues()
+        cuesLatest = emptyList()
         cues = emptyList()
         frameRate = null
         framesDropped = 0
@@ -435,13 +505,19 @@ class LivePlayerController(
         audioDelay.micros = globalAudioDelay * 1_000L
     }
 
+    /** How far the sound and the subtitles can be moved. */
+    val mostSound: Int get() = SettingsRepository.MAX_AUDIO_DELAY_MS
+    val mostSubtitles: Int get() = MAX_SUBTITLE_DELAY_MS
+
     /** Subtitles moved against the picture, in milliseconds (positive: later); kept for this film, series or channel. */
     var subtitleDelayMs by mutableIntStateOf(0)
         private set
 
     fun changeSubtitleDelay(byMs: Int) {
+        val before = subtitleDelayMs
         subtitleDelayMs = (subtitleDelayMs + byMs).coerceIn(-MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_DELAY_MS)
         audioDelay.subtitleMicros = subtitleDelayMs * 1_000L
+        if (subtitleDelayMs > before) subtitlesMovedLater()
         titleKey()?.let { key ->
             if (subtitleDelayMs == 0) titlePrefs.edit().remove(SUBS_DELAY + key).apply() else titlePrefs.edit().putInt(SUBS_DELAY + key, subtitleDelayMs).apply()
         }
@@ -522,6 +598,9 @@ class LivePlayerController(
         return null
     }
 
+    /** (The player puts a number in front of the marks it's given.) */
+    private fun Format.isAdded(mark: String) = id == mark || id?.endsWith(":$mark") == true
+
     private fun applyRememberedTracks(tracks: Tracks) {
         val key = titleKey() ?: return
         val params = player.trackSelectionParameters.buildUpon()
@@ -531,6 +610,15 @@ class LivePlayerController(
             val groups = tracks.groups.filter { it.type == type }
             if (groups.isEmpty()) continue
             tracksApplied += type
+            val added = justAdded?.takeIf { type == C.TRACK_TYPE_TEXT }
+            if (added != null) {
+                val group = groups.firstOrNull { (0 until it.length).any { i -> it.getTrackFormat(i).isAdded(added) } }
+                if (group != null) {
+                    params.setTrackTypeDisabled(type, false).setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                    changed = true
+                    continue
+                }
+            }
             val saved = titlePrefs.getString(name + key, null)
             if (saved == null) {
                 // Chosen by the stream or the language setting: written subtitles (which take the style
@@ -828,7 +916,8 @@ class LivePlayerController(
         catchupOffset = 0
         catchupExact = null
         stopTimeshift()
-        addedSubtitles = emptyList()
+        addedSubtitles = subtitlesKept(item)
+        justAdded = null
         queue = episodes
         loadJob?.cancel()
         tuneJob?.cancel()
@@ -1233,7 +1322,7 @@ class LivePlayerController(
     private fun catchupSource(url: String, item: VodItem, plan: CatchupPlan, from: Long): MediaSource {
         // What there is of it so far, if it's still on.
         val length = minOf(plan.endMs, System.currentTimeMillis()) - plan.startMs - from
-        return sourceFor(url, item.userAgent, item.referrer, addedSubtitles, catchupLength = length)
+        return sourceFor(url, item.userAgent, item.referrer, subtitleSources(), catchupLength = length)
     }
 
     private fun ceilMinute(t: Long) = ((t + MINUTE - 1) / MINUTE) * MINUTE
@@ -1392,21 +1481,38 @@ class LivePlayerController(
     }
 
     /** A choice in the subtitle or audio menu. */
-    data class TrackOption(val label: String, val selected: Boolean, internal val group: Tracks.Group?, internal val index: Int)
+    data class TrackOption(
+        val label: String,
+        val selected: Boolean,
+        internal val group: Tracks.Group?,
+        internal val index: Int,
+        /** Downloaded from OpenSubtitles (what language, say), rather than part of the film. */
+        val downloaded: String? = null,
+    )
 
     fun trackOptions(type: Int): List<TrackOption> {
         val options = ArrayList<TrackOption>()
         player.currentTracks.groups.filter { it.type == type }.forEach { group ->
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
-                options += TrackOption(trackLabel(group.getTrackFormat(i), type, options.size + 1), group.isTrackSelected(i), group, i)
+                val format = group.getTrackFormat(i)
+                val added = if (type == C.TRACK_TYPE_TEXT) addedSubtitles.firstOrNull { format.isAdded(it.id) } else null
+                options += if (added != null) {
+                    TrackOption(added.name, group.isTrackSelected(i), group, i, downloaded = Locale.forLanguageTag(added.language).getDisplayLanguage(Locale.UK).ifBlank { added.language })
+                } else {
+                    TrackOption(trackLabel(format, type, options.size + 1), group.isTrackSelected(i), group, i)
+                }
             }
         }
-        return options
+        // Downloaded ones first, the latest at the top.
+        return options.sortedBy { option ->
+            option.group?.getTrackFormat(option.index)?.let { format -> addedSubtitles.indexOfFirst { format.isAdded(it.id) } }?.takeIf { it >= 0 } ?: Int.MAX_VALUE
+        }
     }
 
     /** Shows the chosen subtitle or audio track; for subtitles, null turns them off. */
     fun selectTrack(type: Int, option: TrackOption?) {
+        if (type == C.TRACK_TYPE_TEXT) justAdded = null
         val params = player.trackSelectionParameters.buildUpon()
         val group = option?.group
         if (group == null) {
@@ -1420,16 +1526,24 @@ class LivePlayerController(
         controlsToken++
     }
 
-    /** Adds a downloaded subtitle file to the film playing and shows it. */
-    fun addSubtitles(file: File, language: String) {
+    /**
+     * Adds a downloaded subtitle file to the film playing and shows it, whatever was showing before (or turned
+     * off). [name] is the file's, as it was in the list it was chosen from. Kept with the film from now on.
+     */
+    fun addSubtitles(file: File, language: String, name: String) {
         val item = vod ?: return
-        addedSubtitles = addedSubtitles + MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
-            .setMimeType(MimeTypes.APPLICATION_SUBRIP)
-            .setLanguage(language)
-            .setLabel("OpenSubtitles")
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
-        val position = player.currentPosition
+        val added = AddedSubtitle(file, language, name.replace(SEP, " ").replace('\n', ' ').trim().ifEmpty { "Downloaded subtitles" })
+        addedSubtitles = (listOf(added) + addedSubtitles.filter { it.file != file }).take(MAX_ADDED)
+        justAdded = added.id
+        titleKey()?.let { key ->
+            titlePrefs.edit()
+                .putString(ADDED + item.url, addedSubtitles.joinToString("\n") { listOf(it.file.path, it.language, it.name).joinToString(SEP) })
+                .putString(SUBS + key, added.language + SEP + added.name)
+                // Moved to suit the ones before; a new file starts as it comes.
+                .remove(SUBS_DELAY + key)
+                .apply()
+        }
+        val position = mediaPosition()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1500,7 +1614,7 @@ class LivePlayerController(
             return
         }
         // Straight to where it was left, starting on the whole picture just before it (see [KeepsRecent]).
-        player.setMediaSource(sourceFor(item.url, item.userAgent, item.referrer, addedSubtitles), from.coerceAtLeast(0))
+        player.setMediaSource(sourceFor(item.url, item.userAgent, item.referrer, subtitleSources()), from.coerceAtLeast(0))
         player.prepare()
         player.play()
         watchForStall()
@@ -2540,7 +2654,14 @@ class LivePlayerController(
         }
 
         override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
-            cues = cueGroup.cues
+            cuesLatest = cueGroup.cues
+            // (Only where the player's times and the film's own are the same, which they aren't for live TV.)
+            if (vod != null && subtitleClock() - cueGroup.presentationTimeUs in -1_000_000L..60_000_000L) cuesShown.add(cueGroup.presentationTimeUs, cueGroup.cues)
+            if (cuesBack?.isActive != true) cues = cueGroup.cues
+        }
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason != Player.DISCONTINUITY_REASON_INTERNAL) forgetCues()
         }
 
         override fun onRenderedFirstFrame() {
@@ -2574,9 +2695,12 @@ class LivePlayerController(
         const val FREEZE_SECONDS = 4
 
         const val DELAY = "delay|"
+        const val ADDED = "added|"
+
+        /** Subtitle files kept with each film or episode. */
+        const val MAX_ADDED = 5
         const val BOOST = "boost|"
         const val SUBS_DELAY = "subsdelay|"
-        const val MAX_SUBTITLE_DELAY_MS = 10_000
         const val FIT = "fit|"
 
         /** Longer than this between progress saves counts as a jump, not watching. */
