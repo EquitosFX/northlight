@@ -2057,10 +2057,10 @@ class ScreenshotTest {
 
     /** Ten minutes of silence, as a WAV file. */
     private val silence: ByteArray by lazy {
-        val length = 8_000 * 600
+        val length = 1_000 * 600
         java.nio.ByteBuffer.allocate(44 + length).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray()).putInt(16)
-            .putShort(1).putShort(1).putInt(8_000).putInt(8_000).putShort(1).putShort(8)
+            .putShort(1).putShort(1).putInt(1_000).putInt(1_000).putShort(1).putShort(8)
             .put("data".toByteArray()).putInt(length).array().also { java.util.Arrays.fill(it, 44, it.size, 128.toByte()) }
     }
 
