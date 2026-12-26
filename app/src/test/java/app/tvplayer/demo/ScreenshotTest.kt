@@ -407,6 +407,53 @@ class ScreenshotTest {
         shot("04-menu-previews-guide")
     }
 
+    /** Skyfall opens on Home as it was last time, before anything has been read; then the real thing takes over. */
+    @Test
+    fun homeOpensAsItWasLastTime() {
+        val file = File(app.noBackupFilesDir, "last-home.json")
+        val now = System.currentTimeMillis()
+        fun channel(name: String, on: String, until: Long) = app.tvplayer.ui.home.Tile(title = name, caption = on, color = 0xFF2F7D50, channelKey = "1|x", until = until)
+        file.writeText(
+            app.tvplayer.ui.home.LastHome(
+                day = java.time.LocalDate.now().toString(), hasTitles = true, progress = emptyList(),
+                history = listOf(app.tvplayer.data.db.HistoryEntity("1|kept", "Kept One", null, 7, 1, null, now)),
+                heroFor = null, hero = null, recent = emptyList(), favourites = true,
+                channels = listOf(channel("Kept Channel", "Still On", now + 600_000), channel("Other Kept", "Long Over", now - 600_000)),
+                usual = emptyList(), myList = emptyList(), airing = emptyList(), christmas = emptyList(), suggestions = emptyList(),
+            ).write(),
+        )
+        leaveTouchMode()
+        // As if Skyfall had just been started.
+        val started = app.tvplayer.AppContainer(app).also { it.testResponder = app.container.testResponder }
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            AppTheme(themeId = ThemeId.SKYFALL) { AppRoot(themeId = ThemeId.SKYFALL, onThemeChange = {}, container = started, startAt = Dest.HOME) }
+        }
+        rule.mainClock.advanceTimeByFrame()
+        expectShown("Kept One", "First moment")
+        expectShown("Kept Channel", "First moment")
+        expectShown("Still On", "First moment")
+        // A programme that's finished since isn't said to be on.
+        expectHidden("Long Over", "First moment")
+        expectHidden("Loading", "First moment")
+        shot("home-first-moment")
+        rule.mainClock.autoAdvance = true
+        settle(20)
+        expectHidden("Kept Channel", "Once it's been read")
+        expectHidden("Kept One", "Once it's been read")
+        // Leaving keeps it as it now is.
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        val until = System.currentTimeMillis() + 10_000
+        var kept: app.tvplayer.ui.home.LastHome? = null
+        while (System.currentTimeMillis() < until) {
+            kept = app.tvplayer.ui.home.LastHome.read(file)
+            if (kept != null && kept.channels.none { it.title == "Kept Channel" }) break
+            Thread.sleep(200)
+        }
+        if (kept == null || kept.channels.isEmpty() || kept.channels.any { it.title == "Kept Channel" }) problems += "Home wasn't kept on leaving"
+        println("  kept: ${kept?.channels?.size} channels, ${kept?.history?.size} recent, hero ${kept?.heroFor != null}")
+    }
+
     @Test fun welcome() {
         open(Dest.HOME)
         expectShown("Welcome to Skyfall", "Fresh install")

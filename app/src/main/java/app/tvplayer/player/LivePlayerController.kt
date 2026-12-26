@@ -1832,7 +1832,6 @@ class LivePlayerController(
         tuneJob?.cancel()
         pictureJob?.cancel()
         firstFrameSeen = false
-        newStream()
         stopTimeshift()
         status = showing
         val index = variantIndex
@@ -1902,6 +1901,8 @@ class LivePlayerController(
                 session?.stop()
             }
         }
+        // (After the provider has been asked: the first time, this makes the player.)
+        newStream()
     }
 
     /** Starts recording [row] so it can be paused and rewound (asking the provider for it straight away). */
