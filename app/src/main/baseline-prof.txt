@@ -12,19 +12,21 @@ HPLandroidx/media3/**;->**(**)**
 Landroidx/media3/**;
 
 # Fetching (streams, posters, details), the database and the settings, and what they run on.
-HSPLokhttp3/**;->**(**)**
-Lokhttp3/**;
-HSPLokio/**;->**(**)**
-Lokio/**;
-HSPLandroidx/room/**;->**(**)**
-Landroidx/room/**;
-HSPLandroidx/sqlite/**;->**(**)**
-Landroidx/sqlite/**;
-HSPLandroidx/datastore/**;->**(**)**
-Landroidx/datastore/**;
-HSPLkotlinx/coroutines/**;->**(**)**
-Lkotlinx/coroutines/**;
-HSPLkotlin/collections/**;->**(**)**
-HSPLkotlin/text/**;->**(**)**
-HSPLkotlin/sequences/**;->**(**)**
-Lkotlin/**;
+HPLokhttp3/**;->**(**)**
+HPLokio/**;->**(**)**
+HPLandroidx/room/**;->**(**)**
+HPLandroidx/sqlite/**;->**(**)**
+HPLandroidx/datastore/**;->**(**)**
+HPLkotlinx/coroutines/**;->**(**)**
+HPLkotlin/collections/**;->**(**)**
+HPLkotlin/text/**;->**(**)**
+HPLkotlin/sequences/**;->**(**)**
+HPLcoil/**;->**(**)**
+
+# What's used in opening Skyfall and moving about, as Android itself noted it on an emulator (the "library"
+# speed check can print it again), is in baselineProfiles/:
+#  - startup-prof.txt puts those classes and methods together at the front of the app's code, so opening
+#    Skyfall reads one stretch of it rather than bits from all over;
+#  - baseline-prof.txt has the libraries' share of them compiled, and their classes ready, on installing.
+# (Only classes used in opening are listed as classes: Android reads every listed class in each time Skyfall
+# starts, so naming whole libraries, as this did for a while, costs a little every time.)
