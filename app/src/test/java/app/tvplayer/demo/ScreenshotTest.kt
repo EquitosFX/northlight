@@ -1945,10 +1945,11 @@ class ScreenshotTest {
         runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")); app.container.settings.setBackupPlayer(false) }
         app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
         val demo = app.container.testResponder!!
-        // The same words every ten seconds, the last staying on past the end.
-        val lines = (0 until 60).joinToString("\n") { i ->
+        // The same words every minute, the last staying on past the end. (Few of them: the sound plays in leaps here,
+        // and the player reads one line at a time.)
+        val lines = (0 until 10).joinToString("\n") { i ->
             fun at(seconds: Int) = "00:%02d:%02d,000".format(seconds / 60, seconds % 60)
-            "${i + 1}\n${at(i * 10)} --> ${if (i == 59) at(1_800) else at(i * 10 + 10)}\nIt came down off the ridge.\n"
+            "${i + 1}\n${at(i * 60)} --> ${if (i == 9) at(1_800) else at(i * 60 + 60)}\nIt came down off the ridge.\n"
         }
         app.container.testResponder = okhttp3.Interceptor { chain ->
             val url = chain.request().url
@@ -1972,7 +1973,7 @@ class ScreenshotTest {
             }
         }
         // (The player's clock only moves here when it's told to: on until the subtitles show, and no further.)
-        fun play() = repeat(20) {
+        fun play() = repeat(60) {
             if (isShown("It came down off the ridge")) return@repeat
             ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(60))
             Thread.sleep(40)
