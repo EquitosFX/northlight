@@ -405,7 +405,7 @@ fun PlayerControls(
                     Panel.PICTURE -> PicturePanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.EPISODES -> EpisodesPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
                     Panel.STREAMS -> StreamPanel(controller = controller, focus = panelFocus, onDone = { panel = Panel.NONE })
-                    Panel.FIND -> FindSubtitles(controller = controller, subtitles = subtitles, focus = panelFocus, onDone = { panel = Panel.NONE })
+                    Panel.FIND -> FindSubtitles(controller = controller, subtitles = subtitles, focus = panelFocus, onDone = onHide)
                     Panel.NONE -> Unit
                 }
             }
@@ -1104,14 +1104,15 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
                             }
                         }
                     },
-                    modifier = (if (index == 0) Modifier.focusRequester(focus) else Modifier).fillMaxWidth().height(52.dp),
+                    modifier = (if (index == 0) Modifier.focusRequester(focus) else Modifier).fillMaxWidth().heightIn(min = 52.dp),
                     shape = RoundedCornerShape(6.dp),
                     container = Color.Transparent,
                     outlined = false,
                     focusScale = 1.01f,
                 ) {
-                    Column(modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp)) {
-                        Label(text = result.release.ifBlank { "Subtitles" }, style = AppType.title, maxLines = 1)
+                    // (Two lines: the names are long, and it's the end that tells them apart.)
+                    Column(modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp, vertical = 7.dp)) {
+                        Label(text = result.release.ifBlank { "Subtitles" }, style = AppType.title, maxLines = 2)
                         Label(
                             text = listOfNotNull(
                                 Locale.forLanguageTag(result.language).getDisplayLanguage(Locale.UK).ifBlank { result.language },

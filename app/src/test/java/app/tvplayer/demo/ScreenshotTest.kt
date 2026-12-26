@@ -1936,13 +1936,13 @@ class ScreenshotTest {
      * and the sound and subtitles are moved from a bar at the top while it plays.
      */
     @Test fun subtitlesAndSync() {
-        val film = runBlocking(Dispatchers.IO) {
-            val progress = app.container.database.progress()
-            val saved = progress.all().first { it.title == "Ember Valley" }
-            progress.save(saved.copy(positionMs = 40_000, durationMs = 600_000))
-            app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", ""))
-            saved.url
+        val progress = app.container.database.progress()
+        val partWay = runBlocking(Dispatchers.IO) {
+            progress.all().first { it.title == "Ember Valley" }.copy(positionMs = 40_000, durationMs = 600_000).also { progress.save(it) }
         }
+        val film = partWay.url
+        // (Put back at the end: settings outlast a test.)
+        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")) }
         app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
         val demo = app.container.testResponder!!
         app.container.testResponder = okhttp3.Interceptor { chain ->
@@ -1962,7 +1962,7 @@ class ScreenshotTest {
                     {"attributes":{"language":"en","release":"Ember.Valley.2024.WEB-DL","download_count":400,"files":[{"file_id":78,"file_name":"b.srt"}]}}]}""".toByteArray(), "application/json",
                 )
                 url.host == "api.opensubtitles.com" -> reply("""{"link":"https://dl.opensubtitles.test/77.srt"}""".toByteArray(), "application/json")
-                url.host == "dl.opensubtitles.test" -> reply("1\n00:00:00,000 --> 00:09:50,000\nIt came down off the ridge.\n".toByteArray(), "text/plain")
+                url.host == "dl.opensubtitles.test" -> reply("1\n00:00:00,000 --> 00:30:00,000\nIt came down off the ridge.\n".toByteArray(), "text/plain")
                 else -> demo.intercept(chain)
             }
         }
@@ -1990,6 +1990,7 @@ class ScreenshotTest {
         play()
         settle(5)
         expectHidden("Downloading", "Once it's downloaded the film carries on")
+        expectHidden("5 min", "The controls close, so the subtitles can be seen")
         expectShown("It came down off the ridge", "The downloaded subtitles show by themselves, though subtitles were off")
         // In the list: straight under Off, ticked, by its own name.
         press("ok", "down")
@@ -2038,11 +2039,14 @@ class ScreenshotTest {
         shot("13j-audio-panel")
         press("back", "back", "back")
         // Watched again later: the file's still there.
+        runBlocking(Dispatchers.IO) { progress.save(partWay.copy(updatedAt = System.currentTimeMillis())) }
+        settle(10)
+        expectFocus("Resume", "Back on Home")
         press("ok")
-        settle(5)
         play()
         settle(5)
         expectShown("It came down off the ridge", "Opened again, the film still has its downloaded subtitles")
+        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("", "", "")) }
     }
 
     /** Ten minutes of silence, as a WAV file. */
