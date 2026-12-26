@@ -2646,6 +2646,11 @@ class LivePlayerController(
             if (!tracks.isEmpty) markStart("stream read")
             updateStreamInfo()
             applyRememberedTracks(tracks)
+            tracks.groups.forEach { g -> println("TRACK ${g.type} ${g.getTrackFormat(0)} sup=${g.isTrackSupported(0)} sel=${g.isSelected}") }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            println("PLAYING $isPlaying at ${player.currentPosition} state ${player.playbackState}")
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -2655,6 +2660,7 @@ class LivePlayerController(
 
         override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
             cuesLatest = cueGroup.cues
+            println("CUES at ${player.currentPosition} group ${cueGroup.presentationTimeUs}: ${cueGroup.cues.map { it.text }}")
             // (Only where the player's times and the film's own are the same, which they aren't for live TV.)
             if (vod != null && subtitleClock() - cueGroup.presentationTimeUs in -1_000_000L..60_000_000L) cuesShown.add(cueGroup.presentationTimeUs, cueGroup.cues)
             if (cuesBack?.isActive != true) cues = cueGroup.cues
