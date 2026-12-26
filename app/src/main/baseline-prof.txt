@@ -28,5 +28,5 @@ HPLcoil/**;->**(**)**
 #  - startup-prof.txt puts those classes and methods together at the front of the app's code, so opening
 #    Skyfall reads one stretch of it rather than bits from all over;
 #  - baseline-prof.txt has the libraries' share of them compiled, and their classes ready, on installing.
-# (Only classes used in opening are listed as classes: Android reads every listed class in each time Skyfall
-# starts, so naming whole libraries, as this did for a while, costs a little every time.)
+# (Of the libraries, only the player's classes are all named as classes, for the first channel. Android takes
+# note of every named class each time Skyfall starts, so naming all of them, as this once did, costs a little.)
