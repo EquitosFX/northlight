@@ -10,6 +10,9 @@ import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.data.db.ProgrammeEntity
+import app.tvplayer.data.db.FavouriteEntity
+import app.tvplayer.data.db.HistoryEntity
+import app.tvplayer.data.db.ProgressEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -105,6 +108,30 @@ class LoadTimes {
         val againMs = (System.nanoTime() - again) / 1_000_000
         results += "%-44s %7d ms %7d ms".format(name, firstMs, againMs)
         return value
+    }
+
+    /**
+     * The same library with a few favourites and things part watched, saved as a database file for the speed
+     * check to put on its emulator (both versions of Skyfall are then timed with it). Only when asked for.
+     */
+    @Test fun seed() {
+        val to = System.getenv("SEED_TO")?.takeIf { it.isNotEmpty() } ?: return
+        runBlocking(Dispatchers.IO) {
+            fill()
+            val db = app.container.database
+            val now = System.currentTimeMillis()
+            val lineup = app.container.channels.lineup().channels
+            lineup.filterIndexed { i, _ -> i % 400 == 1 }.take(20).forEachIndexed { i, it -> db.favourites().add(FavouriteEntity(it.key, now - 1_000L * i)) }
+            lineup.drop(1).take(6).forEachIndexed { i, it ->
+                db.history().save(HistoryEntity(it.key, it.name, it.logo, it.number, it.playlistId, it.guideId, now - 60_000L * i))
+            }
+            app.container.channels.inGroup(ChannelEntity.KIND_MOVIE, "Films 9").take(6).forEachIndexed { i, it ->
+                db.progress().save(ProgressEntity(url = it.url, title = it.name, poster = it.logo, positionMs = 1_800_000, durationMs = 6_000_000, updatedAt = now - 60_000L * i))
+            }
+            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            app.getDatabasePath("northlight.db").copyTo(java.io.File(to), overwrite = true)
+            println("Seeded: ${java.io.File(to).length() / 1_000_000} MB")
+        }
     }
 
     @Test fun loads() {
