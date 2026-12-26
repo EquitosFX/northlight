@@ -13,7 +13,18 @@ object EpisodeNames {
     // "1x03"
     private val crossed = Regex("""(?i)(?:^|[\s._\-\[(|])(\d{1,2})x(\d{2,3})(?=$|[^0-9])""")
 
+    /** False when nothing in [name] could be "S01" or "1x03": most names, found without a pattern match. */
+    private fun mayBeEpisode(name: String): Boolean {
+        for (i in 0 until name.length - 1) {
+            val c = name[i]
+            if ((c == 's' || c == 'S') && name[i + 1].isDigit()) return true
+            if ((c == 'x' || c == 'X') && i > 0 && name[i - 1].isDigit() && name[i + 1].isDigit()) return true
+        }
+        return false
+    }
+
     fun parse(name: String): EpisodeName? {
+        if (!mayBeEpisode(name)) return null
         val match = seasonEpisode.find(name) ?: crossed.find(name) ?: return null
         val show = clean(name.substring(0, match.range.first))
         if (show.isEmpty()) return null

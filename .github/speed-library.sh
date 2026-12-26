@@ -15,6 +15,15 @@ adb root; sleep 3; adb wait-for-device
 adb shell setprop dalvik.vm.dex2oat-minidebuginfo true
 adb push seed.db /data/local/tmp/seed.db >/dev/null
 rm -f lib.*
+# Compiled from its startup profile, as the in-app updater has Android do on the TV boxes. (The profile has to
+# be put in place first: asking for the compiling alone finds none, and Skyfall then runs interpreted.)
+compiled() {
+  adb shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE $PKG/androidx.profileinstaller.ProfileInstallReceiver >/dev/null
+  sleep 2
+  adb shell am force-stop $PKG
+  adb shell cmd package compile -f -m speed-profile $PKG >/dev/null 2>&1
+  echo "$variant: $(adb shell dumpsys package dexopt | tr -d '\r' | grep -A3 "\[$PKG\]" | grep status | tr -s ' '), compiled code $(adb shell "du -k \$(dirname \$(pm path $PKG | head -1 | cut -d: -f2))/oat/*/base.odex" | cut -f1) KB"
+}
 put_library() {
   adb shell am start -W -n $ACT >/dev/null; sleep 4
   adb shell am force-stop $PKG; sleep 1
@@ -28,7 +37,7 @@ measure() {
   variant=$1
   adb uninstall $PKG >/dev/null 2>&1
   adb install -r "$variant.apk" >/dev/null || { echo "$variant: install failed"; return; }
-  adb shell cmd package compile -f -m speed-profile $PKG >/dev/null 2>&1
+  compiled
   put_library
   adb logcat -c
   for i in $(seq 1 5); do
@@ -81,8 +90,16 @@ where() {
   adb shell "simpleperf report -i /data/local/tmp/p.data --sort comm,tid" 2>/dev/null | head -45
   main=$(adb shell pidof $PKG | tr -d '\r')
   echo "=== $variant: the main thread ($main), with what it called"
-  adb shell "simpleperf report -i /data/local/tmp/p.data --tids $main --children --sort symbol" 2>/dev/null | head -230 | cut -c1-230
+  adb shell "simpleperf report -i /data/local/tmp/p.data --tids $main --children --sort symbol" 2>/dev/null | head -150 | cut -c1-230
   adb shell input keyevent 3; sleep 3
+}
+# What Android saw used: starting up, and moving about (for the startup profile kept with the app).
+used() {
+  adb shell "am broadcast -a androidx.profileinstaller.action.SAVE_PROFILE $PKG/androidx.profileinstaller.ProfileInstallReceiver; kill -s USR1 \$(pidof $PKG)" >/dev/null; sleep 3
+  local apk=$(adb shell pm path $PKG | head -1 | cut -d: -f2 | tr -d '\r')
+  echo "=== used"
+  adb shell "profman --dump-classes-and-methods --profile-file=/data/misc/profiles/cur/0/$PKG/primary.prof --apk=$apk --dex-location=$apk" > used.txt 2>&1
+  wc -l used.txt
 }
 measure before >/dev/null; rm -f lib.*
 for round in $(seq 1 $ROUNDS); do

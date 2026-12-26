@@ -84,6 +84,9 @@ data class PlaylistGroup(val playlistId: Long, val groupName: String?, val count
 /** A channel, film or series name, for searching. */
 data class SearchName(val id: Long, val kind: String, val name: String)
 
+/** A film's or series' name, for the library's index of them. */
+data class TitleName(val id: Long, val kind: String, val name: String, val remoteId: Long?)
+
 /** A film or series' id and what its added date is kept under. */
 data class AddedKeyRow(val id: Long, val playlistId: Long, val kind: String, val remoteId: Long?, val url: String)
 
@@ -207,11 +210,8 @@ interface ChannelDao {
     @Query("SELECT id, kind, name FROM channels ORDER BY id")
     fun searchNamesBlocking(): List<SearchName>
 
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE kind IN ('movie', 'series')",
-    )
-    suspend fun allVod(): List<VodRow>
+    @Query("SELECT id, kind, name, remoteId FROM channels WHERE id > :after AND kind IN ('movie', 'series') ORDER BY id LIMIT :limit")
+    suspend fun titleNames(after: Long, limit: Int): List<TitleName>
 
     /** A film or series by its stream address (to find a saved title again). */
     @Query(

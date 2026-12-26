@@ -39,8 +39,12 @@ class MetadataRepository(
     private val extrasFile: java.io.File? = null,
 ) {
     /** "imdb.movie.123" → "tt…"; "ratings.tt…" → "time|imdb|rt|mc". */
-    private val extras = java.util.Properties().also { props ->
-        runCatching { extrasFile?.takeIf { it.exists() }?.inputStream()?.use(props::load) }
+    // (Read when it's first wanted, always away from the screen's own thread: it grows to thousands of lines,
+    // and used to be read while Skyfall's first screen was being built.)
+    private val extras by lazy {
+        java.util.Properties().also { props ->
+            runCatching { extrasFile?.takeIf { it.exists() }?.inputStream()?.buffered()?.use(props::load) }
+        }
     }
 
     /** Many small additions close together are written to the file once. */
@@ -113,8 +117,8 @@ class MetadataRepository(
 
     private class KeyRejected : IOException("TMDB didn't accept that key.")
 
-    /** The playlist's films and series, indexed by cleaned title; rebuilt when the number of titles changes. */
-    @Volatile private var index: LibraryIndex<VodRow>? = null
+    /** The playlist's films and series, indexed by cleaned title, and which playlists it's of; made again when they change. */
+    @Volatile private var index: Pair<String, LibraryIndex>? = null
 
     // Details looked up this session, for showing straight away when a screen opens again.
     private val recent = android.util.LruCache<String, MetadataEntity>(600)
@@ -227,7 +231,7 @@ class MetadataRepository(
         if (key.isEmpty()) return@withContext null
         try {
             val credits = TmdbParser.parseCredits(get(TmdbUrls.personCredits(personId), key))
-            libraryIndex().find(credits)
+            libraryIndex().rows(credits)
         } catch (e: Exception) {
             null
         }
@@ -350,7 +354,7 @@ class MetadataRepository(
         val type = if (series) "tv" else "movie"
         val index = libraryIndex()
         val found = (1..4).flatMap { page ->
-            runCatching { index.find(TmdbParser.parseRecommendations(get(TmdbUrls.trending(type, page), key), type)) }.getOrDefault(emptyList())
+            runCatching { index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.trending(type, page), key), type)) }.getOrDefault(emptyList())
         }
             .map { ChannelsRepository.asShow(it) }
             .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
@@ -372,7 +376,7 @@ class MetadataRepository(
         val type = if (series) "tv" else "movie"
         val own = TitleCleaner.clean(row.name).first.lowercase().filter(Char::isLetterOrDigit)
         val found = runCatching {
-            libraryIndex().find(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
+            libraryIndex().rows(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
         }.getOrDefault(emptyList())
             .map { ChannelsRepository.asShow(it) }
             .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
@@ -406,7 +410,7 @@ class MetadataRepository(
         val seen = watched.map { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) }.toSet()
         val index = libraryIndex()
         val found = (1..2).flatMap { page ->
-            runCatching { index.find(TmdbParser.parseRecommendations(get(TmdbUrls.discover(type, genreId, page), key), type)) }.getOrDefault(emptyList())
+            runCatching { index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.discover(type, genreId, page), key), type)) }.getOrDefault(emptyList())
         }
             .map { ChannelsRepository.asShow(it) }
             .filterNot { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) in seen }
@@ -436,7 +440,7 @@ class MetadataRepository(
                             val id = info?.tmdbId ?: return@async null
                             val type = if (title.isSeries) "tv" else "movie"
                             try {
-                                index.find(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
+                                index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
                             } catch (e: Exception) {
                                 return@async null
                             }.also { suggested[title] = it }
@@ -492,8 +496,10 @@ class MetadataRepository(
                             emptyList()
                         }
                         if (results.isEmpty()) break
+                        val matches = results.map { index.match(TmdbCredit(it.title, it.year, type, null)) }
+                        val rows = titles(matches.filterNotNull().distinct()).associateBy { it.id }
                         results.forEachIndexed { order, item ->
-                            val row = index.find(listOf(TmdbCredit(item.title, item.year, type, null))).firstOrNull() ?: return@forEachIndexed
+                            val row = matches[order]?.let(rows::get) ?: return@forEachIndexed
                             val show = ChannelsRepository.asShow(row)
                             if (show.id in exclude) return@forEachIndexed
                             val watchedKey = type + "|" + TitleCleaner.clean(show.name).first.lowercase().filter(Char::isLetterOrDigit)
@@ -570,23 +576,20 @@ class MetadataRepository(
                         emptyList()
                     }
                     any = any || results.isNotEmpty()
-                    index.find(results.map { TmdbCredit(it.title, it.year, type, null) }).forEach(::add)
+                    index.rows(results.map { TmdbCredit(it.title, it.year, type, null) }).forEach(::add)
                 }
                 if (!any || found.size >= count) break
             }
         }
         if (found.size < count) {
-            db.channels().allVod().asSequence()
-                .filter { Christmas.looksFestive(ChannelsRepository.asShow(it).name) }
-                .forEach(::add)
+            titles(index.festive.take(FESTIVE_LOOKED_AT)).forEach(::add)
         }
         found.values.toList().also { christmasFound = stamp to it }
     }
 
     /** The playlists' own titles whose names say Christmas ("Elf", "A Christmas Carol"), for the Holiday Collection. */
     suspend fun christmasInPlaylists(count: Int = 30): List<VodRow> = withContext(Dispatchers.IO) {
-        db.channels().allVod().asSequence()
-            .filter { Christmas.looksFestive(ChannelsRepository.asShow(it).name) }
+        titles(libraryIndex().festive.take(FESTIVE_LOOKED_AT)).asSequence()
             .map { ChannelsRepository.asShow(it) }
             .distinctBy { it.kind + "|" + app.tvplayer.core.vod.VodVersions.key(it.name) }
             .take(count)
@@ -675,7 +678,7 @@ class MetadataRepository(
                             async {
                                 gate.withPermit {
                                     val asks = if (url.contains("/tv")) "tv" else if (documentaries) "movie" else type
-                                    runCatching { index.find(TmdbParser.parseRecommendations(get(url, key), asks)) }
+                                    runCatching { index.rows(TmdbParser.parseRecommendations(get(url, key), asks)) }
                                         .onFailure { failures.incrementAndGet() }.getOrDefault(emptyList())
                                 }
                             }
@@ -710,16 +713,53 @@ class MetadataRepository(
     /** One build of the library index at a time: Home's rows, Trending and "Films like" all ask for it at once. */
     private val indexLock = kotlinx.coroutines.sync.Mutex()
 
-    private suspend fun libraryIndex(): LibraryIndex<VodRow> = indexLock.withLock {
-        val count = db.channels().vodCount()
-        index?.let { if (it.size == count) return@withLock it }
+    private suspend fun libraryIndex(): LibraryIndex = indexLock.withLock {
+        val stamp = "${db.channels().vodCount()}|${db.channels().newestId()}"
+        index?.let { (of, it) -> if (of == stamp) return@withLock it }
         val started = android.os.SystemClock.uptimeMillis()
-        val rows = db.channels().allVod()
-        // M3U episodes ("Harbour Lights S01E03") are indexed under their show's name.
-        LibraryIndex(rows, { ChannelsRepository.asShow(it).name }, { it.kind == ChannelEntity.KIND_SERIES }).also {
-            index = it
-            app.tvplayer.ui.components.Timing.note("Library index", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        withContext(Dispatchers.IO) {
+            val file = extrasFile?.parentFile?.resolve("library-index.bin")
+            val kept = file?.takeIf { it.exists() }?.let { runCatching { LibraryIndex.read(it.readBytes(), stamp) }.getOrNull() }
+            (kept ?: indexed().also { made ->
+                runCatching {
+                    val part = java.io.File(file!!.path + ".part")
+                    part.writeBytes(made.write(stamp))
+                    part.renameTo(file)
+                }
+            }).also {
+                index = stamp to it
+                app.tvplayer.ui.components.Timing.note(
+                    "Library index",
+                    "${it.size} titles ${if (kept != null) "read back" else "looked through"} in ${android.os.SystemClock.uptimeMillis() - started} ms",
+                )
+            }
         }
+    }
+
+    /** Every film and series in the playlists looked through, a few thousand at a time (never all in memory at once). */
+    private suspend fun indexed(): LibraryIndex {
+        val builder = LibraryIndex.Builder()
+        var after = 0L
+        while (true) {
+            val page = db.channels().titleNames(after, TITLES_AT_A_TIME)
+            for (title in page) {
+                val series = title.kind == ChannelEntity.KIND_SERIES
+                // M3U episodes ("Harbour Lights S01E03") are indexed under their show's name.
+                val show = if (series && title.remoteId == null) app.tvplayer.core.vod.EpisodeNames.parse(title.name)?.show else null
+                builder.add(title.id, show ?: title.name, series)
+            }
+            if (page.size < TITLES_AT_A_TIME) return builder.build()
+            after = page.last().id
+        }
+    }
+
+    /** The playlists' own films and series matching [credits], in their order. */
+    private suspend fun LibraryIndex.rows(credits: List<TmdbCredit>): List<VodRow> = titles(find(credits))
+
+    /** Titles by number, in the order asked for. */
+    private suspend fun titles(ids: List<Long>): List<VodRow> {
+        val rows = ids.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.id }
+        return ids.mapNotNull(rows::get)
     }
 
     /** Returns null when [key] works, otherwise a reason it doesn't. */
@@ -757,6 +797,11 @@ class MetadataRepository(
 
         /** A title TMDB didn't know is tried again after a week. */
         const val RETRY_MISS_MILLIS = 7 * 86_400_000L
+
+        const val TITLES_AT_A_TIME = 4_000
+
+        /** Of the titles whose names say Christmas, how many are looked at to fill a row. */
+        const val FESTIVE_LOOKED_AT = 2_000
 
         /** Pages of TMDB results (20 a page) checked against the playlists per search. */
         const val MOVIE_NIGHT_PAGES = 6

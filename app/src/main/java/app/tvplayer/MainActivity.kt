@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as NorthlightApp).container
         val settings = container.settings
         intent?.data?.let { container.openLink.value = it }
+        container.paintAhead(resources.displayMetrics)
 
         setContent {
             val themeId by settings.theme.collectAsStateWithLifecycle(initialValue = remember { settings.lastTheme })

@@ -26,6 +26,7 @@ import app.tvplayer.ui.sport.SportScreen
 import app.tvplayer.ui.mylist.MyListScreen
 import app.tvplayer.core.mylist.Reminders
 import app.tvplayer.core.mylist.Reminder
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import app.tvplayer.ui.movienight.MovieNightState
 import app.tvplayer.ui.movienight.MovieNightScreen
@@ -160,6 +161,19 @@ fun AppRoot(
     DisposableEffect(controller) { onDispose { controller.release() } }
     // Home as it was last time, to show at once while the real thing is read.
     val last = remember { container.lastHome() }
+    // The first screen drawn. With Home remembered, reading the playlists and channels waits until then:
+    // starting them any sooner only made the box slower to draw it.
+    val opened = remember { kotlinx.coroutines.CompletableDeferred<Unit>().also { if (last == null) it.complete(Unit) } }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        opened.complete(Unit)
+    }
+    val firstView = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(Unit) {
+        app.tvplayer.ui.components.Timing.firstScreen(firstView)
+        onDispose { }
+    }
     // The player and the box's decoders are made ready once the first screens are up, so the first channel
     // doesn't wait for them (and nor did the first screen).
     LaunchedEffect(controller) {
@@ -595,7 +609,12 @@ fun AppRoot(
     }
 
     // Home and Recents are built from the viewer's own playlists, history and favourites.
-    val playlistList by container.playlists.playlists.collectAsStateWithLifecycle(initialValue = null)
+    val playlistList by remember {
+        kotlinx.coroutines.flow.flow<List<app.tvplayer.data.db.PlaylistEntity>?> {
+            opened.await()
+            emitAll(container.playlists.playlists)
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
     // Playlist names, for telling apart copies of a title from different providers.
     LaunchedEffect(playlistList) { playlistList?.let { list -> app.tvplayer.ui.components.Names.providers = list.associate { it.id to it.name } } }
     // The same channel from different providers: joined (the usual) or kept separate (Settings › Playlists).
@@ -765,6 +784,7 @@ fun AppRoot(
             val ms: (Long?) -> String = { t -> t?.let { "$it ms" } ?: "didn't finish within 20 seconds" }
             try {
                 speedTest.found(SpeedTest.box(rootView))
+                app.tvplayer.ui.components.Timing.startSteps?.let { speedTest.found("Starting up took $it") }
                 speedTest.doing("Getting ready")
                 controller.close()
                 mode = PlayerMode.NONE
@@ -1048,7 +1068,10 @@ fun AppRoot(
         // Fresh rows are worked out in a quiet moment: reading the whole library is heavy work that
         // mustn't compete with the remote (or a channel starting) on a TV box.
         // (With nothing to show yet, they're worked out straight away.)
-        if (value.isNotEmpty()) app.tvplayer.ui.components.Quiet.await()
+        if (value.isNotEmpty()) {
+            delay(5_000)
+            app.tvplayer.ui.components.Quiet.await()
+        }
         // The titles watched most lately lead (time spent watching, fading over a fortnight), not just the last opened.
         val ranked = container.watched.ranked()
         val fresh = rails(container.metadata.recommendations(ranked))
@@ -1086,7 +1109,13 @@ fun AppRoot(
         if (playlistList == null || !Christmas.inSeason(java.time.LocalDate.now())) return@produceState
         // In a quiet moment: it reads the whole library, which mustn't slow the first button presses.
         // (But not for long: a row that turns up late moves the ones below it.)
-        kotlinx.coroutines.withTimeoutOrNull(2_000) { app.tvplayer.ui.components.Quiet.await() }
+        // (Last time's row is there already: looked at again well after opening.)
+        if (value.isNotEmpty()) {
+            delay(8_000)
+            app.tvplayer.ui.components.Quiet.await()
+        } else {
+            kotlinx.coroutines.withTimeoutOrNull(2_000) { app.tvplayer.ui.components.Quiet.await() }
+        }
         value = runCatching { container.metadata.christmas() }.getOrDefault(emptyList()).map { row ->
             Tile(
                 title = app.tvplayer.ui.components.Names.title(row.name),
@@ -1281,11 +1310,7 @@ fun AppRoot(
                     // (With the Christmas theme's glows in it, and its snow too where that keeps still.)
                     Modifier.paintedFade(
                         listOf(AppTheme.colors.groundTop, AppTheme.colors.groundMid, AppTheme.colors.groundBottom),
-                        extras = when {
-                            !themeId.snows -> app.tvplayer.ui.components.FadeExtras.NONE
-                            snowFalls -> app.tvplayer.ui.components.FadeExtras.GLOWS
-                            else -> app.tvplayer.ui.components.FadeExtras.STILL_SNOW
-                        },
+                        extras = app.tvplayer.ui.components.fadeExtras(themeId, snowFalls),
                     )
                 },
             )
@@ -1396,9 +1421,11 @@ fun AppRoot(
                 ) {
                 // Each screen fades in as it opens, so it never flashes up half-drawn while its contents load.
                 val shownPerson = person
+                val firstShown = remember { booleanArrayOf(false) }
                 key(dest, shownPerson) {
-                val appear = remember { Animatable(0f) }
-                LaunchedEffect(Unit) { appear.animateTo(1f, tween(durationMillis = 110, easing = LinearOutSlowInEasing)) }
+                // (Not the first of all: it's there the moment Skyfall opens.)
+                val appear = remember { Animatable(if (firstShown[0]) 0f else 1f) }
+                LaunchedEffect(Unit) { firstShown[0] = true; appear.animateTo(1f, tween(durationMillis = 110, easing = LinearOutSlowInEasing)) }
                 Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
                 if (shownPerson != null) {
                     TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openTitle(row) }) }

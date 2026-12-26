@@ -423,7 +423,8 @@ class ScreenshotTest {
                 history = listOf(HistoryEntity("1|kept", "Kept One", null, 7, 1, null, now)),
                 heroFor = null, hero = null, recent = emptyList(), favourites = true,
                 channels = listOf(channel("Kept Channel", "Still On", now + 600_000), channel("Other Kept", "Long Over", now - 600_000)),
-                usual = emptyList(), myList = emptyList(), airing = emptyList(), christmas = emptyList(), suggestions = emptyList(),
+                // (The same two again in the row that's on screen without moving down.)
+                usual = listOf(channel("Kept Channel", "Still On", now + 600_000), channel("Other Kept", "Long Over", now - 600_000)), myList = emptyList(), airing = emptyList(), christmas = emptyList(), suggestions = emptyList(),
             ).write(),
         )
         leaveTouchMode()

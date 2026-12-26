@@ -119,6 +119,13 @@ private val Figtree = FontFamily(
 /** Type scale, sized for a TV viewed from the sofa (a 1080p TV is 960 x 540 dp). */
 object AppType {
     private val family = Figtree
+
+    /** Reads the lettering in (away from the screen's own thread), where the first words to be shown will find it. */
+    fun ready(context: android.content.Context) {
+        val fonts = androidx.compose.ui.text.font.createFontFamilyResolver(context)
+        for (weight in listOf(FontWeight.Bold, FontWeight.SemiBold, FontWeight.Normal, FontWeight.Medium)) fonts.resolve(family, weight)
+    }
+
     val display = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 44.sp, lineHeight = 46.sp)
     val headline = TextStyle(fontFamily = family, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 26.sp)
     val title = TextStyle(fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 19.sp)

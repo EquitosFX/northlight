@@ -165,7 +165,7 @@ class TmdbTest {
             Item("Storm Glass"),
             Item("Unrelated Film (2010)"),
         )
-        val index = LibraryIndex(library, { it.name }, { it.series })
+        val index = index(library.map { it.name to it.series })
         val found = index.find(
             listOf(
                 TmdbCredit("Storm Glass", 2024, "movie", "Director"),
@@ -176,16 +176,43 @@ class TmdbTest {
         )
         assertEquals(
             listOf(Item("Storm Glass"), Item("|NF| The Paper Round", series = true), Item("EN - Low Tide (2019) [4K]")),
-            found,
+            found.map { library[it.toInt()] },
         )
         assertEquals(6, index.size)
     }
 
+    private fun index(titles: List<Pair<String, Boolean>>) =
+        LibraryIndex.Builder().also { b -> titles.forEachIndexed { i, (name, series) -> b.add(i.toLong(), name, series) } }.build()
+
+    @Test
+    fun theFirstOfSeveralCopiesIsFound() {
+        // (More than the builder starts with room for, and copies in the order they were added.)
+        val names = List(3_000) { "Title ${it % 1_000} (${2000 + it / 1_000 * 5})" }
+        val index = index(names.map { it to false })
+        assertEquals(listOf(7L), index.find(listOf(TmdbCredit("title 7", null, "movie", null))).map { it }.let { found -> if (found.isEmpty()) index.find(listOf(TmdbCredit("Title 7", 2000, "movie", null))) else found })
+        assertEquals(listOf(1_007L), index.find(listOf(TmdbCredit("Title 7", 2005, "movie", null))))
+        assertEquals(listOf(2_999L, 0L), index.find(listOf(TmdbCredit("Title 999", 2011, "movie", null), TmdbCredit("TITLE 0", 1999, "movie", null), TmdbCredit("Title 999", 2009, "movie", null))))
+        assertTrue(index.find(listOf(TmdbCredit("Title 7", 2005, "tv", null))).isEmpty())
+    }
+
+    @Test
+    fun theIndexIsReadBackAsItWasWritten() {
+        val index = index(listOf("Low Tide (1975)" to false, "A Christmas Carol (1984)" to false, "Low Tide" to true, "Selfish" to false, "Elf (2003)" to false))
+        assertEquals(listOf(1L, 4L), index.festive.toList())
+        val bytes = index.write("5|99")
+        assertNull(LibraryIndex.read(bytes, "5|98"))
+        assertNull(LibraryIndex.read(bytes.copyOf(bytes.size - 1), "5|99"))
+        val again = LibraryIndex.read(bytes, "5|99")!!
+        assertEquals(5, again.size)
+        assertEquals(listOf(1L, 4L), again.festive.toList())
+        assertEquals(listOf(2L, 0L), again.find(listOf(TmdbCredit("Low Tide", 1990, "tv", null), TmdbCredit("Low Tide", 1975, "movie", null))))
+    }
+
     @Test
     fun keepsRemakesApartByYear() {
-        val index = LibraryIndex(listOf("Low Tide (1975)"), { it }, { false })
+        val index = index(listOf("Low Tide (1975)" to false))
         assertTrue(index.find(listOf(TmdbCredit("Low Tide", 2019, "movie", null))).isEmpty())
-        assertEquals(listOf("Low Tide (1975)"), index.find(listOf(TmdbCredit("Low Tide", 1976, "movie", null))))
+        assertEquals(listOf(0L), index.find(listOf(TmdbCredit("Low Tide", 1976, "movie", null))))
     }
 
     @Test

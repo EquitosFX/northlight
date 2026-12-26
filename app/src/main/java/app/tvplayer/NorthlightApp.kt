@@ -75,7 +75,10 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             .build()
 
     override fun onCreate() {
+        app.tvplayer.ui.components.Timing.codeAt = android.os.SystemClock.uptimeMillis()
         super.onCreate()
+        // Small saved settings the first screen reads, all started on at once rather than each waited for in turn.
+        for (name in FIRST_READ) getSharedPreferences(name, MODE_PRIVATE)
         CrashLog.install(this)
         app.tvplayer.data.SeenQuality.app = this
         app.tvplayer.data.FavouriteOrder.init(this)
@@ -91,8 +94,16 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             runCatching { container.database.openHelper.readableDatabase }
             runCatching { coil.Coil.imageLoader(this@NorthlightApp) }
         }
+        // The lettering in its four weights: the first screen's words are measured with it all at once.
+        container.scope.launch { runCatching { app.tvplayer.ui.theme.AppType.ready(this@NorthlightApp) } }
+        app.tvplayer.ui.components.Timing.codeDoneAt = android.os.SystemClock.uptimeMillis()
     }
 }
+
+private val FIRST_READ = listOf(
+    "at_a_glance", "crash_log", "connect_ahead", "watched_titles", "my_list", "new_episodes", "updates", "per_title", "direct_only", "stream_choices", "backup_first", "box_picture",
+    "favourite_order", "viewing_habits",
+)
 
 /** The app's long-lived objects, created once and shared. */
 class AppContainer(context: Context) {
@@ -107,6 +118,27 @@ class AppContainer(context: Context) {
     /** Home as it was last time ([app.tvplayer.ui.home.LastHome]), being read from the moment Skyfall starts. */
     private val lastHomeFile = java.io.File(appContext.noBackupFilesDir, "last-home.json")
     private val lastHomeRead = scope.async(Dispatchers.IO) { app.tvplayer.ui.home.LastHome.read(lastHomeFile) }
+
+    /**
+     * The background fades of the theme last used, painted while the first screen is being built (see
+     * [app.tvplayer.ui.components.paintedFade]), so it's drawn with them from its first frame.
+     */
+    fun paintAhead(screen: android.util.DisplayMetrics) {
+        val theme = settings.lastTheme
+        val colors = app.tvplayer.ui.theme.paletteFor(theme)
+        val density = androidx.compose.ui.unit.Density(appContext)
+        val height = screen.heightPixels
+        app.tvplayer.ui.components.paintAhead(
+            listOf(colors.groundTop, colors.groundMid, colors.groundBottom), vertical = false, extras = fadeExtras(theme, snowFalls = !lowPower),
+            size = androidx.compose.ui.unit.IntSize(screen.widthPixels, height), density = density,
+        )
+        val menu = listOf(colors.groundTop, colors.groundMid)
+        val none = app.tvplayer.ui.components.FadeExtras.NONE
+        val width = with(density) { app.tvplayer.ui.components.SidebarWidth.roundToPx() }
+        app.tvplayer.ui.components.paintAhead(menu, vertical = true, extras = none, size = androidx.compose.ui.unit.IntSize(width, height), density = density)
+        val strip = with(density) { app.tvplayer.ui.components.SidebarStripWidth.roundToPx() }
+        app.tvplayer.ui.components.paintAhead(menu, vertical = true, extras = none, size = androidx.compose.ui.unit.IntSize(strip, height), density = density)
+    }
 
     /** Null if there isn't one, or it isn't ready within a moment (Home then fills in as it's read). */
     fun lastHome(): app.tvplayer.ui.home.LastHome? = runCatching {

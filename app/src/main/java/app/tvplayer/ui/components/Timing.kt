@@ -23,6 +23,34 @@ object Timing {
     @Volatile var activityCreatedAt = 0L
     val first = mutableStateMapOf<String, Long>()
 
+    // The steps of starting up (uptime): Skyfall's own code first running, that done, and its first screen built.
+    @Volatile var codeAt = 0L
+    @Volatile var codeDoneAt = 0L
+    @Volatile var builtAt = 0L
+
+    /** "1240 ms: 180 ms to Skyfall's first code, 60 ms getting ready, …", once it has opened. */
+    @Volatile var startSteps: String? = null
+
+    /** The first screen has just been built, in [view]: noted once it's on the TV. */
+    fun firstScreen(view: android.view.View) {
+        if (builtAt != 0L) return
+        builtAt = SystemClock.uptimeMillis()
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val process = android.os.Process.getStartUptimeMillis()
+        runCatching {
+            view.viewTreeObserver.registerFrameCommitCallback {
+                val shown = SystemClock.uptimeMillis()
+                // (Started earlier for something else, a reminder say: counted from the screen being opened.)
+                val early = activityCreatedAt - process > 3_000
+                val from = if (early) activityCreatedAt else process
+                val steps = "${shown - from} ms: " + (if (early) "" else "${codeAt - process} before Skyfall's own code, ${codeDoneAt - codeAt} getting ready, ${activityCreatedAt - codeDoneAt} to its screen, ") +
+                    "${builtAt - activityCreatedAt} building it, ${shown - builtAt} drawing it"
+                startSteps = steps
+                note("Starting up", steps)
+            }
+        }
+    }
+
     /** When each was last timed (uptime), so the speed test can wait for a fresh time. */
     val stamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
 

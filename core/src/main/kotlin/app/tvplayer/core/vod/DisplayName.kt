@@ -1,5 +1,6 @@
 package app.tvplayer.core.vod
 
+import app.tvplayer.core.tmdb.NameScan
 import app.tvplayer.core.tmdb.TitleCleaner
 
 /**
@@ -12,13 +13,16 @@ data class ShownName(val title: String, val year: Int?, val tags: List<String>) 
 }
 
 object DisplayName {
-    private const val CODE = "[A-Za-z0-9+]{2,5}(?:-[A-Za-z0-9+]{2,5})?"
-    private val prefix = Regex("""^\s*(?:\[([^\]]{1,15})]|\|([^|]{1,15})\||($CODE)\s*[:|]|($CODE)\s+-\s)\s*""")
     private val quality = Regex(
         """(?i)\b(4k|uhd|fhd|hd|sd|2160p|1080p|720p|hevc|x265|h\.?265|hdr10\+?|hdr|dolby vision|dv|multi(?:-?sub)?|vostfr|dubbed|subbed|3d)\b""",
     )
-    private val bracketed = Regex("""[(\[]([^)\]]{1,24})[)\]]""")
-    private val year = Regex("""^(?:19|20)\d{2}$""")
+    /** The marks above, for when one is all there is in the brackets. */
+    private val qualityWords = setOf(
+        "4k", "uhd", "fhd", "hd", "sd", "2160p", "1080p", "720p", "hevc", "x265", "h265", "h.265", "hdr10", "hdr", "dolby vision", "dv",
+        "multi", "multisub", "multi-sub", "vostfr", "dubbed", "subbed", "3d",
+    )
+
+    private fun isQuality(text: String) = text.length <= 12 && text.lowercase() in qualityWords
 
     private val tidyTag = mapOf(
         "uhd" to "4K", "2160p" to "4K", "4k" to "4K", "fhd" to "FHD", "1080p" to "FHD", "720p" to "HD", "hd" to "HD",
@@ -34,22 +38,34 @@ object DisplayName {
         // Language or country codes in front: "EN - ", "|UK|", "[NF]", "4K-EN:".
         var rest = raw.trim()
         repeat(2) {
-            val m = prefix.find(rest) ?: return@repeat
-            val code = m.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim()
-            if (code != null) {
+            val m = NameScan.mark(rest, anyCase = true) ?: return@repeat
+            val code = rest.substring(m.from, m.to).trim()
+            if (code.isNotEmpty()) {
                 code.split('-', ' ').filter { it.isNotBlank() }.forEach { part ->
                     tags += tidyTag[part.lowercase()] ?: part.uppercase()
                 }
             }
-            rest = rest.substring(m.range.last + 1)
+            rest = rest.substring(m.end)
         }
         // Quality words and anything else in brackets after the name ("Extended", "Director's Cut").
-        quality.findAll(rest).forEach { tags += tidyTag[it.value.lowercase()] ?: it.value.uppercase() }
-        bracketed.findAll(rest).forEach { m ->
-            val inside = m.groupValues[1].trim()
-            if (year.matches(inside) || quality.matches(inside)) return@forEach
-            if (inside.split(' ').all { quality.matches(it) }) return@forEach
-            tags += inside
+        if (NameScan.mayHaveQuality(rest)) quality.findAll(rest).forEach { tags += tidyTag[it.value.lowercase()] ?: it.value.uppercase() }
+        var i = 0
+        while (i < rest.length) {
+            if (!NameScan.opens(rest[i])) {
+                i++
+                continue
+            }
+            var close = i + 1
+            while (close < rest.length && !NameScan.closes(rest[close])) close++
+            if (close >= rest.length) break
+            if (close - i - 1 !in 1..24) {
+                i++
+                continue
+            }
+            val inside = rest.substring(i + 1, close).trim()
+            val said = (inside.length == 4 && NameScan.year(inside, 0) != null) || isQuality(inside) || inside.split(' ').all(::isQuality)
+            if (!said) tags += inside
+            i = close + 1
         }
         return ShownName(title, cleanedYear, tags.toList())
     }

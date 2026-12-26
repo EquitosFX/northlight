@@ -19,7 +19,10 @@ object Christmas {
     )
 
     /** Whether a title's name alone says it's a Christmas one ("Elf", "A Christmas Carol", "Santa Clause 2"). */
-    fun looksFestive(name: String): Boolean = WORDS.containsMatchIn(name)
+    fun looksFestive(name: String): Boolean = PARTS.any { name.contains(it, ignoreCase = true) } && WORDS.containsMatchIn(name)
+
+    /** One of these is in every one of [WORDS]: the quick question first (it's asked of every title in the playlists). */
+    private val PARTS = listOf("mas", "santa", "grinch", "noel", "nativity", "mistletoe", "yuletide", "scrooge", "jingle", "nutcracker", "reindeer", "rudolph", "sleigh", "snowman", "elf")
 
     /** TMDB's most popular Christmas films ("movie") or series ("tv"). */
     fun discoverUrl(type: String, page: Int): String =

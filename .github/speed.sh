@@ -22,6 +22,10 @@ measure() {
   adb uninstall $PKG >/dev/null 2>&1
   adb install -r "$variant.apk" >/dev/null || { echo "$variant: install failed"; return; }
   # Let Android compile the startup profile, as it does on a real box.
+  # (The profile is put in place first: asking for the compiling alone finds none.)
+  adb shell am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE $PKG/androidx.profileinstaller.ProfileInstallReceiver >/dev/null
+  sleep 2
+  adb shell am force-stop $PKG
   adb shell cmd package compile -f -m speed-profile $PKG >/dev/null 2>&1
   sleep 5
   adb logcat -c

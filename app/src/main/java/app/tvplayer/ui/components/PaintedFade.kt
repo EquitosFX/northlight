@@ -20,14 +20,20 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import app.tvplayer.ui.theme.ThemeId
 import app.tvplayer.ui.theme.drawGlows
 import app.tvplayer.ui.theme.drawStillSnow
+import app.tvplayer.ui.theme.snows
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** What the Christmas theme adds to the painted background. */
 enum class FadeExtras {
@@ -66,8 +72,8 @@ private data class PaintedFadeElement(val colors: List<Color>, val vertical: Boo
 
 private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.Node(), DrawModifierNode {
     private var picture: ImageBitmap? = null
-    private var painting: Job? = null
-    private var paintingFor = IntSize.Zero
+    private var waiting: Job? = null
+    private var waitingFor = IntSize.Zero
 
     fun show(new: PaintedFadeElement) {
         if (new == what) return
@@ -77,16 +83,22 @@ private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.N
     }
 
     private fun forget() {
-        painting?.cancel()
-        painting = null
+        waiting?.cancel()
+        waiting = null
         picture = null
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun ContentDrawScope.draw() {
         val width = size.width.roundToInt()
         val height = size.height.roundToInt()
         if (width > 0 && height > 0) {
-            val ready = picture?.takeIf { it.width == width && it.height == height }
+            var ready = picture?.takeIf { it.width == width && it.height == height }
+            if (ready == null) {
+                val painting = Painted.get(what, IntSize(width, height), Density(density, fontScale))
+                ready = if (painting.isCompleted) painting.getCompleted() else null
+                if (ready == null) soon(painting, IntSize(width, height)) else picture = ready
+            }
             if (ready != null) {
                 drawImage(ready)
             } else {
@@ -94,7 +106,6 @@ private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.N
                 val end = if (show.vertical) Offset(0f, size.height) else Offset(size.width, size.height)
                 drawRect(Brush.linearGradient(show.colors, start = Offset.Zero, end = end))
                 extras(show.extras)
-                paintSoon(IntSize(width, height), this)
             }
         }
         drawContent()
@@ -102,19 +113,43 @@ private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.N
 
     override fun onDetach() = forget()
 
-    private fun paintSoon(size: IntSize, density: Density) {
-        if (painting?.isActive == true && paintingFor == size) return
-        painting?.cancel()
-        paintingFor = size
+    private fun soon(painting: Deferred<ImageBitmap?>, size: IntSize) {
+        if (waiting?.isActive == true && waitingFor == size) return
+        waiting?.cancel()
+        waitingFor = size
         val show = what
-        val scale = Density(density.density, density.fontScale)
-        painting = coroutineScope.launch {
-            val made = runCatching { withContext(Dispatchers.Default) { paint(show, size, scale) } }.getOrNull() ?: return@launch
+        waiting = coroutineScope.launch {
+            val made = painting.await() ?: return@launch
             if (show == what) {
                 picture = made
                 invalidateDraw()
             }
         }
+    }
+}
+
+/**
+ * The pictures [paintedFade] uses, painted away from the screen's own thread and kept: the menu's come back
+ * at once after a film, and the ones Skyfall opens with are painted while the rest of it starts ([paintAhead]).
+ */
+private object Painted {
+    /** The background, the menu and its strip of icons; and one more, for boxes whose snow keeps still only in the guide. */
+    private const val KEPT = 4
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val kept = LinkedHashMap<Pair<PaintedFadeElement, IntSize>, Deferred<ImageBitmap?>>(8, 0.75f, true)
+
+    fun get(what: PaintedFadeElement, size: IntSize, density: Density): Deferred<ImageBitmap?> = synchronized(kept) {
+        val key = what to size
+        kept[key]?.let { return it }
+        val painting = scope.async { runCatching { paint(what, size, density) }.getOrNull() }
+        kept[key] = painting
+        // (Not kept if it couldn't be painted, so it's tried again another time.)
+        painting.invokeOnCompletion {
+            @OptIn(ExperimentalCoroutinesApi::class)
+            if (it != null || painting.getCompleted() == null) synchronized(kept) { if (kept[key] === painting) kept.remove(key) }
+        }
+        while (kept.size > KEPT) kept.remove(kept.keys.first())
+        painting
     }
 
     private fun paint(show: PaintedFadeElement, size: IntSize, density: Density): ImageBitmap {
@@ -146,6 +181,18 @@ private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.N
         bitmap.recycle()
         return there
     }
+}
+
+/** What's painted into the background in [theme]: the snow only where it doesn't fall. */
+fun fadeExtras(theme: ThemeId, snowFalls: Boolean): FadeExtras = when {
+    !theme.snows -> FadeExtras.NONE
+    snowFalls -> FadeExtras.GLOWS
+    else -> FadeExtras.STILL_SNOW
+}
+
+/** Starts painting a fade [size] big, for a screen about to be shown for the first time. */
+fun paintAhead(colors: List<Color>, vertical: Boolean, extras: FadeExtras, size: IntSize, density: Density) {
+    Painted.get(PaintedFadeElement(colors, vertical, extras), size, density)
 }
 
 private fun DrawScope.extras(extras: FadeExtras) = when (extras) {

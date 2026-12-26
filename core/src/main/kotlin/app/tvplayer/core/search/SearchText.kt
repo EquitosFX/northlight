@@ -12,15 +12,51 @@ object SearchText {
 
     /** Lower case, without accents, "&" as "and", and only letters and digits. */
     fun condense(text: String): String {
+        condenseSimple(text)?.let { return it }
         val plain = Normalizer.normalize(text.lowercase().replace("&", "and"), Normalizer.Form.NFD).replace(marks, "")
         val out = StringBuilder(plain.length)
         for (ch in plain) if (ch.isLetterOrDigit()) out.append(ch)
         return out.toString()
     }
 
+    /** [condense] for names in plain letters, which most are, in one pass (a playlist holds a hundred thousand). */
+    private fun condenseSimple(text: String): String? {
+        val out = StringBuilder(text.length + 4)
+        for (c in text) when {
+            c in 'a'..'z' || c in '0'..'9' -> out.append(c)
+            c in 'A'..'Z' -> out.append(c + 32)
+            c == '&' -> out.append("and")
+            c.code >= 128 -> return null
+        }
+        return out.toString()
+    }
+
+    private val between = Regex("[^\\p{L}\\p{N}'’.]+")
+
     /** The separate words of [text], each condensed. */
-    fun words(text: String): List<String> =
-        text.lowercase().replace("&", " and ").split(Regex("[^\\p{L}\\p{N}'’.]+")).map(::condense).filter { it.isNotEmpty() }
+    fun words(text: String): List<String> {
+        if (text.any { it.code >= 128 }) {
+            return text.lowercase().replace("&", " and ").split(between).map(::condense).filter { it.isNotEmpty() }
+        }
+        val found = ArrayList<String>()
+        val word = StringBuilder()
+        fun end() {
+            if (word.isNotEmpty()) found += word.toString()
+            word.setLength(0)
+        }
+        for (c in text) when {
+            c in 'a'..'z' || c in '0'..'9' -> word.append(c)
+            c in 'A'..'Z' -> word.append(c + 32)
+            c == '\'' || c == '.' -> Unit
+            c == '&' -> {
+                end()
+                found += "and"
+            }
+            else -> end()
+        }
+        end()
+        return found
+    }
 
     /** What's being searched for, worked out once. */
     class Query(text: String) {

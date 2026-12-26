@@ -15,32 +15,28 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 object TitleCleaner {
 
-    private const val CODE = "[A-Z0-9+]{2,5}(?:-[A-Z0-9+]{2,5})?"
-    private val prefix = Regex("""^\s*(?:\[[^\]]{1,15}]|\|[^|]{1,15}\||$CODE\s*[:|]|$CODE\s+-\s)\s*""")
-    private val bracketYear = Regex("""[(\[]((?:19|20)\d{2})[)\]]""")
-    private val dashYear = Regex("""\s+-\s+((?:19|20)\d{2})\s*$""")
-    private val bracketed = Regex("""[(\[][^)\]]*[)\]]""")
     private val tags = Regex(
         """(?i)\b(4k|uhd|fhd|hd|sd|2160p|1080p|720p|hevc|x265|x264|h\.?265|h\.?264|hdr|multi(?:-?sub)?|vostfr|dubbed)\b""",
     )
 
+    // (See NameScan for why this isn't a handful of patterns.)
     fun clean(name: String): Pair<String, Int?> {
         var text = name.trim()
-        repeat(2) { text = text.replaceFirst(prefix, "") }
+        repeat(2) { NameScan.mark(text, anyCase = false)?.let { text = text.substring(it.end) } }
 
-        var year: Int? = null
-        bracketYear.findAll(text).lastOrNull()?.let { year = it.groupValues[1].toInt() }
+        var year = NameScan.bracketYear(text)
         if (year == null) {
-            dashYear.find(text)?.let {
-                year = it.groupValues[1].toInt()
-                text = text.substring(0, it.range.first)
+            val dash = NameScan.dashYear(text)
+            if (dash >= 0) {
+                year = NameScan.yearAtEnd(text)
+                text = text.substring(0, dash)
             }
         }
         // Everything from the first bracket on is tags or the year.
-        val firstBracket = bracketed.find(text)
-        if (firstBracket != null && firstBracket.range.first > 0) text = text.substring(0, firstBracket.range.first)
-        text = text.replace(tags, " ")
-        text = text.replace(Regex("""\s+"""), " ").trim().trim('-', '|', ':', '.', ' ')
+        val firstBracket = NameScan.firstBracket(text)
+        if (firstBracket > 0) text = text.substring(0, firstBracket)
+        if (NameScan.mayHaveQuality(text)) text = text.replace(tags, " ")
+        text = NameScan.tidySpaces(text).trim('-', '|', ':', '.', ' ')
         return (text.ifEmpty { name.trim() }) to year
     }
 }
@@ -356,34 +352,110 @@ object TmdbParser {
  * Finds a person's films and shows among the playlist's own, whose names are untidy
  * ("EN - Low Tide (2019) [4K]"). Names are cleaned and compared letter-for-letter; when both sides
  * have a year they must be within a year of each other, which keeps remakes apart.
+ *
+ * It holds a number for each title (its place in the database) and a fingerprint of its name, not the title
+ * itself: with a big playlist, holding every title took 50 MB, a quarter of all a small TV box lets an app have.
  */
-class LibraryIndex<T>(items: List<T>, name: (T) -> String, isSeries: (T) -> Boolean) {
+class LibraryIndex private constructor(
+    private val keys: LongArray,
+    private val ids: LongArray,
+    private val years: ShortArray,
+    /** Numbers of the titles whose names say Christmas, in the playlists' order. */
+    val festive: LongArray,
+) {
 
-    private class Entry<T>(val item: T, val year: Int?)
+    val size: Int get() = ids.size
 
-    private val byKey: Map<String, List<Entry<T>>> = HashMap<String, MutableList<Entry<T>>>().also { map ->
-        for (item in items) {
-            val (title, year) = TitleCleaner.clean(name(item))
-            val key = key(if (isSeries(item)) "tv" else "movie", title)
-            map.getOrPut(key) { ArrayList(1) }.add(Entry(item, year))
+    /** Numbers of the titles matching [credits], in the credits' order, each once. */
+    fun find(credits: List<TmdbCredit>): List<Long> = credits.mapNotNullTo(LinkedHashSet(), ::match).toList()
+
+    /** The number of the title matching [credit], or null. */
+    fun match(credit: TmdbCredit): Long? {
+        val key = key(credit.mediaType, credit.title)
+        var i = keys.binarySearch(key)
+        if (i < 0) return null
+        while (i > 0 && keys[i - 1] == key) i--
+        var noYear: Long? = null
+        while (i < keys.size && keys[i] == key) {
+            val year = years[i].toInt()
+            if (year != 0 && credit.year != null) {
+                if (kotlin.math.abs(year - credit.year) <= 1) return ids[i]
+            } else if (noYear == null) {
+                noYear = ids[i]
+            }
+            i++
+        }
+        return noYear
+    }
+
+    /** Written down for the next time Skyfall opens ([stamp] says which playlists it's of), rather than every name read again. */
+    fun write(stamp: String): ByteArray {
+        val name = stamp.toByteArray()
+        val buffer = java.nio.ByteBuffer.allocate(16 + name.size + size * 18 + festive.size * 8)
+        buffer.putInt(FORMAT).putInt(name.size).put(name).putInt(size).putInt(festive.size)
+        keys.forEach(buffer::putLong)
+        ids.forEach(buffer::putLong)
+        years.forEach(buffer::putShort)
+        festive.forEach(buffer::putLong)
+        return buffer.array()
+    }
+
+    /** Takes the titles one at a time, so they needn't all be in memory at once. */
+    class Builder {
+        private var keys = LongArray(1024)
+        private var ids = LongArray(1024)
+        private var years = ShortArray(1024)
+        private var count = 0
+        private val festive = ArrayList<Long>()
+
+        fun add(id: Long, name: String, series: Boolean) {
+            if (app.tvplayer.core.seasonal.Christmas.looksFestive(name)) festive += id
+            if (count == ids.size) {
+                keys = keys.copyOf(count * 2)
+                ids = ids.copyOf(count * 2)
+                years = years.copyOf(count * 2)
+            }
+            val (title, year) = TitleCleaner.clean(name)
+            keys[count] = key(if (series) "tv" else "movie", title)
+            ids[count] = id
+            years[count] = (year ?: 0).toShort()
+            count++
+        }
+
+        /** (Titles with the same name stay in the order they were added.) */
+        fun build(): LibraryIndex {
+            val order = (0 until count).sortedWith { a, b -> keys[a].compareTo(keys[b]) }
+            return LibraryIndex(LongArray(count) { keys[order[it]] }, LongArray(count) { ids[order[it]] }, ShortArray(count) { years[order[it]] }, festive.toLongArray())
         }
     }
 
-    val size: Int = items.size
+    companion object {
+        private const val FORMAT = 1
 
-    /** Library items matching [credits], in the credits' order, each once. */
-    fun find(credits: List<TmdbCredit>): List<T> {
-        val found = LinkedHashSet<T>()
-        for (credit in credits) {
-            val candidates = byKey[key(credit.mediaType, credit.title)] ?: continue
-            val match = candidates.firstOrNull { it.year != null && credit.year != null && kotlin.math.abs(it.year - credit.year) <= 1 }
-                ?: candidates.firstOrNull { it.year == null || credit.year == null }
-            if (match != null) found.add(match.item)
+        /** What [write] wrote, or null if it's of other playlists or can't be read. */
+        fun read(bytes: ByteArray, stamp: String): LibraryIndex? = runCatching {
+            val buffer = java.nio.ByteBuffer.wrap(bytes)
+            if (buffer.getInt() != FORMAT) return null
+            val name = ByteArray(buffer.getInt()).also(buffer::get)
+            if (String(name) != stamp) return null
+            val size = buffer.getInt()
+            val festive = buffer.getInt()
+            if (buffer.remaining() != size * 18 + festive * 8) return null
+            LibraryIndex(LongArray(size) { buffer.getLong() }, LongArray(size) { buffer.getLong() }, ShortArray(size) { buffer.getShort() }, LongArray(festive) { buffer.getLong() })
+        }.getOrNull()
+
+        /** A 64-bit fingerprint (FNV-1a) of the kind and the name's letters and digits, whatever their case. */
+        private fun key(type: String, title: String): Long {
+            var hash = -0x340d631b7bdddcdbL
+            fun take(c: Char) {
+                hash = (hash xor c.code.toLong()) * 0x100000001b3L
+            }
+            type.forEach(::take)
+            take('|')
+            for (c in title.lowercase()) if (c.isLetterOrDigit()) take(c)
+            return hash
         }
-        return found.toList()
     }
-
-    private fun key(type: String, title: String) = type + "|" + title.lowercase().filter { it.isLetterOrDigit() }
 }
 
 /** One episode as TMDB describes it. */
