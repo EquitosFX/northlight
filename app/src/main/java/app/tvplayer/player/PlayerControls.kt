@@ -134,6 +134,11 @@ fun PlayerControls(
             delay(250)
         }
     }
+    // A skip shows as it's pressed, not when the bar next looks.
+    LaunchedEffect(controller.controlsToken) {
+        position = controller.mediaPosition()
+        behind = controller.behindLiveMillis()
+    }
     // Hide after a while without a key press, but not while paused or choosing from a menu.
     LaunchedEffect(touched, panel, playing) {
         if (panel != Panel.NONE || !playing) return@LaunchedEffect
@@ -183,7 +188,7 @@ fun PlayerControls(
                 startClock = controller.vod?.catchupPlan?.startMs,
                 focusRequester = timelineFocus,
                 speed = controller.speed,
-                onSeek = { controller.seekToMedia(it) },
+                onSeek = { controller.seekToMedia(it, settled = true) },
             )
             // Two rows: playing (rewind, pause, forward) and, one press down, everything else. Each scrolls
             // sideways if it doesn't fit, so nothing is ever off the edge.
@@ -1125,7 +1130,7 @@ private const val PART_WAY_MILLIS = 10_000L
 
 private const val STEP_MILLIS = 30_000L
 private const val BIG_STEP_MILLIS = 300_000L
-private const val SCRUB_SETTLE_MILLIS = 800L
+private const val SCRUB_SETTLE_MILLIS = 500L
 private const val HIDE_MILLIS = 8_000L
 
 /** Live TV details for the controls: logo, number and name, the programme on, its times, what's next. */

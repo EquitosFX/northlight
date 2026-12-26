@@ -2,6 +2,7 @@ package app.tvplayer.data
 
 import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.core.search.SearchText
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.distinctUntilChanged
 import app.tvplayer.core.sport.SportKind
 import app.tvplayer.core.sport.SportFinder
@@ -120,8 +121,13 @@ class ChannelsRepository(
     }
 
     suspend fun findTitle(kind: String, name: String, url: String): VodRow? = withContext(Dispatchers.IO) {
-        val row = (if (url.isNotEmpty()) db.channels().vodByUrl(url) else null)
-            ?: db.channels().vodByName(if (kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE, name)
+        val stored = if (kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
+        // By its name first, which is found at once. Only a title that's been renamed (or an episode, which
+        // goes by its show's name here) is looked for by its address, through the whole library.
+        val named = db.channels().vodByKey(stored, app.tvplayer.core.channels.ChannelVariants.keyOf(name), name)
+        val row = named.firstOrNull { it.url == url } ?: named.firstOrNull()
+            ?: (if (url.isNotEmpty()) db.channels().vodByUrl(url) else null)
+            ?: db.channels().vodByName(stored, name)
         row?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
     }
 
@@ -218,6 +224,15 @@ class ChannelsRepository(
 
     suspend fun row(id: Long): ChannelEntity? = withContext(Dispatchers.IO) { db.channels().getBlocking(id) }
 
+    /** Several of them in one read, in the order of [ids] (one that's gone is null). */
+    suspend fun rows(ids: List<Long>): List<ChannelEntity?> = withContext(Dispatchers.IO) {
+        val found = db.channels().getAllBlocking(ids).associateBy { it.id }
+        ids.map { found[it] }
+    }
+
+    /** The channel list as last read, at once and without checking it's still up to date; null before the first reading. */
+    fun knownLineup(): Lineup? = cached?.second
+
     /** Changes whenever a TV guide is downloaded again. */
     suspend fun programmeStamp(): Long = withContext(Dispatchers.IO) { runCatching { db.programmes().stampBlocking() }.getOrDefault(0L) }
 
@@ -269,7 +284,7 @@ class ChannelsRepository(
     suspend fun groups(kind: String): List<GroupCount> = withContext(Dispatchers.IO) {
         checkStamp()
         (listCache["g|$kind"] as? List<GroupCount>)?.let { return@withContext it }
-        val groups = db.channels().groups(kind)
+        val groups = joined(db.channels().groupsByPlaylist(kind))
         val result = if (kind != ChannelEntity.KIND_SERIES) {
             groups
         } else {
@@ -294,6 +309,13 @@ class ChannelsRepository(
         }
         listCache["g|$kind"] = withRecent
         withRecent
+    }
+
+    /** The categories across every playlist, in the playlists' order; one several playlists have is counted once. */
+    private fun joined(parts: List<app.tvplayer.data.db.PlaylistGroup>): List<GroupCount> {
+        val all = LinkedHashMap<String?, Int>()
+        for (part in parts.sortedWith(compareBy({ it.playlistId }, { it.firstId }))) all[part.groupName] = (all[part.groupName] ?: 0) + part.count
+        return all.map { (name, count) -> GroupCount(name, count) }
     }
 
     private suspend fun hasDates(): Boolean {
@@ -454,11 +476,17 @@ class ChannelsRepository(
      * plays; Home only needs to hear about it when the minutes left change, not every save.
      */
     val continueWatching: Flow<List<ProgressEntity>> = db.progress().observeRecent()
+        .onEach { list -> recentPlaces = list.associateBy { it.url } }
         .distinctUntilChanged { old, new ->
             old.size == new.size && old.zip(new).all { (a, b) ->
                 a.url == b.url && a.positionMs / 60_000 == b.positionMs / 60_000 && a.durationMs == b.durationMs
             }
         }
+
+    @Volatile private var recentPlaces: Map<String, ProgressEntity> = emptyMap()
+
+    /** Where a film or episode watched lately was left, without waiting (null: not lately, or not at all). */
+    fun knownPlace(url: String): ProgressEntity? = recentPlaces[url]
 
     suspend fun progressFor(url: String): ProgressEntity? = db.progress().get(url)
 

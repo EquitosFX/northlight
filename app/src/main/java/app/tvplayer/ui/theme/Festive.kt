@@ -1,5 +1,6 @@
 package app.tvplayer.ui.theme
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,7 +14,9 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -108,12 +111,12 @@ internal fun rememberFestiveClock(animate: Boolean, label: String): State<Float>
 fun FairyLights(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.current.animate) {
     val clock = rememberFestiveClock(animate, "lights")
     val colours = remember { listOf(FestiveGold, FestiveRed, FestiveGreen, FestiveBlue) }
-    Canvas(modifier.graphicsLayer()) {
+    androidx.compose.foundation.layout.Spacer(modifier.graphicsLayer().drawWithCache {
         val w = size.width
         val dip = 22.dp.toPx()
         val top = 4.dp.toPx()
-        val t = clock?.value ?: 0f
         val spans = 3
+        // The wire and where its bulbs hang never move: worked out once, not for every frame.
         val wire = Path()
         val bulbs = ArrayList<Offset>()
         for (s in 0 until spans) {
@@ -131,16 +134,20 @@ fun FairyLights(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.c
                 bulbs += Offset(x, y)
             }
         }
-        drawPath(wire, Color(0xFF0B1A10).copy(alpha = 0.85f), style = Stroke(width = 1.6.dp.toPx()))
+        val line = Stroke(width = 1.6.dp.toPx())
         val bulb = 3.2.dp.toPx()
-        bulbs.forEachIndexed { i, at ->
-            val colour = colours[i % colours.size]
-            // Each bulb brightens and dims on its own beat; still, they all glow evenly.
-            val twinkle = if (clock == null) 0.85f else 0.55f + 0.45f * sin(t * (1.1f + (i % 5) * 0.23f) + i * 1.7f)
-            softDot(at.copy(y = at.y + bulb), bulb * 5.5f, colour, 0.45f * twinkle)
-            drawRoundRect(colour.copy(alpha = 0.6f + 0.4f * twinkle), topLeft = Offset(at.x - bulb * 0.6f, at.y), size = Size(bulb * 1.2f, bulb * 2f), cornerRadius = CornerRadius(bulb, bulb))
+        onDrawBehind {
+            val t = clock?.value ?: 0f
+            drawPath(wire, Color(0xFF0B1A10).copy(alpha = 0.85f), style = line)
+            bulbs.forEachIndexed { i, at ->
+                val colour = colours[i % colours.size]
+                // Each bulb brightens and dims on its own beat; still, they all glow evenly.
+                val twinkle = if (clock == null) 0.85f else 0.55f + 0.45f * sin(t * (1.1f + (i % 5) * 0.23f) + i * 1.7f)
+                softDot(at.copy(y = at.y + bulb), bulb * 5.5f, colour, 0.45f * twinkle)
+                drawRoundRect(colour.copy(alpha = 0.6f + 0.4f * twinkle), topLeft = Offset(at.x - bulb * 0.6f, at.y), size = Size(bulb * 1.2f, bulb * 2f), cornerRadius = CornerRadius(bulb, bulb))
+            }
         }
-    }
+    })
 }
 
 /** One big soft flake drifting past close to the camera. */
@@ -184,33 +191,54 @@ fun HeroSnow(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.curr
  * A highlighted tile in the Christmas theme: a warm glow around it (gold, breathing slowly) and a
  * dusting of snow along its top edge. Drawn only for tiles (not small buttons), only while highlighted.
  */
-internal fun Modifier.festiveGlow(focused: Boolean, glow: State<Float>?, corner: Float): Modifier = drawWithCache {
-    val big = size.height >= 72.dp.toPx()
+internal fun Modifier.festiveGlow(focused: Boolean, glow: State<Float>?, corner: Float): Modifier = drawBehind {
+    if (!focused || size.height < 72.dp.toPx()) return@drawBehind
     val step = 2.5.dp.toPx()
-    onDrawBehind {
-        if (!focused || !big) return@onDrawBehind
-        val breathe = glow?.value?.let { 0.75f + 0.25f * sin(it * 1.6f) } ?: 0.9f
-        // Rings spreading outwards, fainter each time: a glow without a blur.
-        for (i in 1..4) {
-            val spread = step * i
-            drawRoundRect(
-                color = (if (i % 2 == 0) FestiveRed else FestiveGold).copy(alpha = (0.32f - i * 0.065f) * breathe),
-                topLeft = Offset(-spread, -spread),
-                size = Size(size.width + spread * 2, size.height + spread * 2),
-                cornerRadius = CornerRadius(corner + spread, corner + spread),
-                style = Stroke(width = step * 1.2f),
-            )
-        }
+    val breathe = glow?.value?.let { 0.75f + 0.25f * sin(it * 1.6f) } ?: 0.9f
+    // Rings spreading outwards, fainter each time: a glow without a blur.
+    for (i in 1..4) {
+        val spread = step * i
+        drawRoundRect(
+            color = (if (i % 2 == 0) FestiveRed else FestiveGold).copy(alpha = (0.32f - i * 0.065f) * breathe),
+            topLeft = Offset(-spread, -spread),
+            size = Size(size.width + spread * 2, size.height + spread * 2),
+            cornerRadius = CornerRadius(corner + spread, corner + spread),
+            style = Stroke(width = step * 1.2f),
+        )
     }
 }
 
-/** Snow settled along a tile's top edge: soft white drifts with a drip or two, drawn over its picture. */
-internal fun Modifier.snowCap(shown: State<Float>, minHeightDp: Float = 72f): Modifier = drawWithCache {
-    val big = size.height >= minHeightDp.dp.toPx()
-    val w = size.width
-    val bump = 5.dp.toPx()
+/** The snow on one tile: how much has settled, and its shape (made only once it's first highlighted). */
+internal class TileSnow {
+    val shown = Animatable(0f)
+    private var cap: Path? = null
+    private var capFor = Size.Zero
+
+    suspend fun settle(on: Boolean, animate: Boolean) {
+        shown.animateTo(if (on) 1f else 0f, tween(if (animate) 260 else 0))
+    }
+
+    fun DrawScope.draw() {
+        val alpha = shown.value
+        if (alpha <= 0.01f || size.height < 72.dp.toPx()) return
+        val ready = cap?.takeIf { capFor == size } ?: capShape(size.width, 5.dp.toPx()).also {
+            cap = it
+            capFor = size
+        }
+        drawCap(ready, 5.dp.toPx(), alpha)
+    }
+}
+
+/** Snow settled along a tile's top edge as it's highlighted, drawn over its picture. */
+internal fun Modifier.snowOn(snow: TileSnow): Modifier = drawWithContent {
+    drawContent()
+    with(snow) { draw() }
+}
+
+/** Soft white drifts along an edge [w] wide, with a drip or two. */
+private fun capShape(w: Float, bump: Float): Path {
     val random = Random(w.toInt())
-    val cap = Path().apply {
+    return Path().apply {
         moveTo(0f, 0f)
         lineTo(w, 0f)
         var x = w
@@ -230,25 +258,26 @@ internal fun Modifier.snowCap(shown: State<Float>, minHeightDp: Float = 72f): Mo
         }
         close()
     }
-    onDrawWithContent {
-        drawContent()
-        val alpha = shown.value
-        if (!big || alpha <= 0.01f) return@onDrawWithContent
-        // A faint shadow under the snow, then the snow.
-        translate(top = bump * 0.35f) { drawPath(cap, Color.Black.copy(alpha = 0.18f * alpha)) }
-        drawPath(cap, Color(0xFFF7FBFF).copy(alpha = 0.92f * alpha))
-    }
+}
+
+private fun DrawScope.drawCap(cap: Path, bump: Float, alpha: Float) {
+    // A faint shadow under the snow, then the snow.
+    translate(top = bump * 0.35f) { drawPath(cap, Color.Black.copy(alpha = 0.18f * alpha)) }
+    drawPath(cap, Color(0xFFF7FBFF).copy(alpha = 0.92f * alpha))
 }
 
 /** Settled snow on anything (the menu's picture), always shown. */
-fun Modifier.settledSnow(): Modifier = snowCap(SettledSnow, minHeightDp = 0f)
+fun Modifier.settledSnow(): Modifier = drawWithCache {
+    val bump = 5.dp.toPx()
+    val cap = capShape(size.width, bump)
+    onDrawWithContent {
+        drawContent()
+        drawCap(cap, bump, 1f)
+    }
+}
 
 /** The same, as a modifier to add. */
 val SettledSnowModifier: Modifier = Modifier.settledSnow()
-
-private object SettledSnow : State<Float> {
-    override val value: Float = 1f
-}
 
 /**
  * Opening Skyfall in the Christmas theme: the logo with snow settled on it, under falling snow and
@@ -292,8 +321,9 @@ fun ChristmasSplash(onDone: () -> Unit) {
     }
 }
 
-private const val SPLASH_HOLD_MILLIS = 1_100L
-private const val SPLASH_FADE_MILLIS = 600
+// (A moment, not a wait: Home is ready behind it.)
+private const val SPLASH_HOLD_MILLIS = 750L
+private const val SPLASH_FADE_MILLIS = 350
 
 /** The countdown on Home in the Christmas theme: "6 sleeps till Christmas", then the season's greetings. */
 fun christmasCountdown(today: java.time.LocalDate): String? {

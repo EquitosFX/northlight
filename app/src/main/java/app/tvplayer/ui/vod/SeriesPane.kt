@@ -156,7 +156,7 @@ internal fun SeriesPane(
     }
     val episodes = details?.episodes.orEmpty()
     app.tvplayer.ui.components.MeasureOpen(name = "Series page", ready = episodes.isNotEmpty())
-    val progress by produceState(initialValue = emptyList<ProgressEntity>(), episodes) {
+    val progress by produceState(initialValue = episodes.mapNotNull { channels.knownPlace(it.url) }, episodes) {
         value = if (episodes.isEmpty()) emptyList() else channels.progressFor(episodes.map { it.url })
     }
 
@@ -179,7 +179,10 @@ internal fun SeriesPane(
         }
     }
 
-    val seasons = episodes.map { it.season }.distinct().sorted()
+    // Its server made ready while the page is read, so Play starts sooner.
+    LaunchedEffect(nextUp?.episode?.url) { nextUp?.let { app.tvplayer.player.ConnectAhead.ready(it.episode.url) } }
+
+    val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
     // Every season's episodes, one row under another (Down moves from one season to the next).
     val bySeason = remember(episodes) { episodes.groupBy { it.season } }
     // TMDB's episode details, fetched by each season's row as it appears.

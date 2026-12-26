@@ -20,8 +20,11 @@ fun Label(
     BasicText(
         text = text,
         modifier = modifier,
-        style = style.copy(color = color),
+        style = style,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
+        // (A colour given like this is only drawn with: changing it, as the highlight passes, no longer has
+        // the words measured and laid out all over again.)
+        color = { color },
     )
 }

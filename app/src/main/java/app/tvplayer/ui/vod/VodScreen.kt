@@ -4,6 +4,8 @@ import androidx.compose.runtime.key
 import app.tvplayer.ui.components.tmdbRating
 import app.tvplayer.ui.components.Names
 import app.tvplayer.ui.components.fadeBottomEdge
+import app.tvplayer.ui.components.gridStep
+import app.tvplayer.ui.components.gridSteps
 import app.tvplayer.ui.components.MeasureOpen
 import app.tvplayer.ui.components.LocalPosterLookup
 import app.tvplayer.ui.components.NewEpisodesBadge
@@ -97,8 +99,12 @@ class VodBrowseState {
     // The library view (rows under a featured title).
     /** The categories view, opened from the library ("All categories", "See all"); Back returns to the library. */
     var showGrid by mutableStateOf(false)
+    /** The categories as last shown ("Trending now" among them), so none slips in a moment after opening. */
+    internal var groupsShown: List<GroupCount>? = null
     /** Set when leaving the library for a title or the categories view, so the picked tile takes focus again. */
     var returnToLibrary by mutableStateOf(false)
+    /** The film or series highlighted in the library. */
+    internal var resting by mutableStateOf<VodRow?>(null)
     /** Which tile was picked last ("row/title"). */
     var libraryFocus: String? = null
     internal var libraryHero: HeroPick? = null
@@ -212,12 +218,13 @@ fun VodScreen(
     }
 
     // "Trending now" sits under "Recently added" (or first, without dates), when there's a TMDB key.
-    val groups by produceState(initialValue = channels.cachedGroups(kind), kind) {
+    val groups by produceState(initialValue = state.groupsShown ?: channels.cachedGroups(kind), kind) {
         val found = channels.groups(kind)
         value = if (found.isEmpty() || !metadata.hasKey()) found else {
             val at = if (found.first().groupName == ChannelsRepository.RECENTLY_ADDED) 1 else 0
             found.take(at) + app.tvplayer.data.db.GroupCount(TRENDING, 0) + found.drop(at)
         }
+        state.groupsShown = value
     }
     MeasureOpen(name = if (kind == ChannelEntity.KIND_SERIES) "Series" else "Films", ready = groups != null)
     val list = groups
@@ -236,10 +243,16 @@ fun VodScreen(
         state.group = list.first().groupName
         state.groupChosen = true
     }
+    // A series the highlight has rested on: its episodes fetched, so its page opens with them there.
+    LaunchedEffect(state.resting?.id) {
+        val row = state.resting ?: return@LaunchedEffect
+        delay(REST_MILLIS)
+        playlists.readySeries(row)
+    }
     if (libraryView && !state.showGrid) {
         LibraryView(
             kind = kind,
-            groups = list.filter { it.groupName != TRENDING },
+            groups = remember(list) { list.filter { it.groupName != TRENDING } },
             state = state,
             channels = channels,
             metadata = metadata,
@@ -294,13 +307,18 @@ fun VodScreen(
     val gridFocus = remember { FocusRequester() }
     val autoFocus = LocalAutoFocus.current
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = state.lastIndex)
+    val steps = remember(kind, state.group) { app.tvplayer.ui.components.GridSteps() }
     // The header shows the highlighted poster's details, looked up once the highlight settles.
     // Until a poster is highlighted, the header shows the group's first title.
     var highlighted by remember(kind, state.group) { mutableStateOf<VodRow?>(null) }
     val shown = highlighted ?: items?.firstOrNull()
     val highlightInfo by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown?.id) {
         val row = shown ?: return@produceState
-        if (highlighted != null) delay(350)
+        val known = metadata.peek(row.name, row.kind)
+        // (Known already: shown at once. Otherwise once the highlight has rested, so passing by asks for nothing.)
+        value = known
+        if (known != null) return@produceState
+        if (highlighted != null) delay(250)
         value = metadata.lookup(row.name, row.kind)
     }
 
@@ -480,6 +498,7 @@ fun VodScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .gridSteps(steps, gridState)
                 // The row cut off at the bottom fades away, so it's clear there's more below.
                 .fadeBottomEdge { gridState.canScrollForward },
         ) {
@@ -487,8 +506,11 @@ fun VodScreen(
                 PosterCard(
                     row = row,
                     tags = versionTags(row, channels.versionsKnown(row).size) ?: Names.copyTags(row, sharedNames),
-                    modifier = if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier,
-                    onFocus = { highlighted = row },
+                    modifier = Modifier.gridStep(steps, index).then(if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier),
+                    onFocus = {
+                        highlighted = row
+                        state.resting = row
+                    },
                     onClick = {
                         holdFocus()
                         state.lastIndex = index
@@ -634,8 +656,8 @@ internal fun PosterCard(
             shape = RoundedCornerShape(8.dp),
             outlined = false,
             onLongClick = { actions = true },
-        ) { focused ->
-            LaunchedEffect(focused) { if (focused) onFocus() }
+            onFocused = onFocus,
+        ) {
             PosterArt(row)
             if (row.kind == ChannelEntity.KIND_MOVIE && row.url in watched) WatchedTick(Modifier.align(Alignment.TopEnd))
             if (newEpisodes) NewEpisodesBadge(Modifier.align(Alignment.TopStart))
@@ -657,15 +679,9 @@ internal fun PosterArt(row: VodRow) {
         maxLines = 4,
         modifier = Modifier.padding(8.dp),
     )
-    val lookup = LocalPosterLookup.current
     var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
-    val fallback by produceState<String?>(initialValue = null, ownFailed, row.id) {
-        if (ownFailed) {
-            app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
-            value = runCatching { lookup(row) }.getOrNull()
-        }
-    }
-    val picture = if (ownFailed) fallback else row.logo
+    // (Only the few whose own picture is missing go looking for another: it's work for every poster otherwise.)
+    val picture = if (ownFailed) posterFromTmdb(row) else row.logo
     if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
         AsyncImage(
             model = picture,
@@ -677,8 +693,21 @@ internal fun PosterArt(row: VodRow) {
     }
 }
 
+@Composable
+private fun posterFromTmdb(row: VodRow): String? {
+    val lookup = LocalPosterLookup.current
+    val found by produceState<String?>(initialValue = null, row.id) {
+        app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
+        value = runCatching { lookup(row) }.getOrNull()
+    }
+    return found
+}
+
 /** How long the highlight rests on a category before its posters are shown. */
-private const val CATEGORY_PAUSE_MILLIS = 250L
+private const val CATEGORY_PAUSE_MILLIS = 180L
+
+/** How long it rests on a series before its episodes are fetched ahead. */
+private const val REST_MILLIS = 900L
 
 /** The "Trending now" category in Films and Series (a name no playlist will use). */
 internal const val TRENDING = "\u0001trending"

@@ -142,6 +142,35 @@ class TsSegmenterTest {
         d.dropLast(1).forEach { assertEquals(3.0, it, 0.05) }
     }
 
+    /** The start of an H.264 frame: its header, then (for a whole picture) the stream's settings. */
+    private fun frame(whole: Boolean) = byteArrayOf(0, 0, 1, 0xE0.toByte(), 0, 0, 0x80.toByte(), 0x80.toByte(), 5, 0x21, 0, 1, 0, 1, 0, 0, 0, 1, 9, 0xF0.toByte()) +
+        if (whole) byteArrayOf(0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9) else byteArrayOf(0, 0, 1, 0x41, 9)
+
+    @Test
+    fun findsWholePicturesInStreamsThatDontMarkThem() {
+        val store = MemoryStore()
+        val seg = TsSegmenter(store, windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, clock = { 0L })
+        for (n in 0 until 20 * 25) {
+            if (n % 10 == 0) { seg.feed(pat()); seg.feed(pmt()) }
+            seg.feed(packet(videoPid, unitStart = true, pcr = n * 27_000_000L / 25, payload = frame(whole = n % 50 == 0)))
+            seg.feed(packet(videoPid))
+        }
+        seg.finish()
+        // Cut where the pictures are (every two seconds), not every four wherever that falls.
+        durations(store.playlist).dropLast(1).forEach { assertEquals(2.0, it, 0.05) }
+        assertTrue(store.playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS\n"))
+    }
+
+    @Test
+    fun saysSlicesCanBeStartedAtOnlyWhenTheyCan() {
+        val rare = MemoryStore()
+        TsSegmenter(rare, windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, clock = { 0L }).also { it.feed(stream(30, gop = 25 * 12)); it.finish() }
+        assertFalse(rare.playlist.contains("INDEPENDENT"))
+        val usual = MemoryStore()
+        TsSegmenter(usual, windowSeconds = 600.0, maxBytes = Long.MAX_VALUE, clock = { 0L }).also { it.feed(stream(12)); it.finish() }
+        assertTrue(usual.playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS\n"))
+    }
+
     @Test
     fun capsTheSpaceUsed() {
         val store = MemoryStore()

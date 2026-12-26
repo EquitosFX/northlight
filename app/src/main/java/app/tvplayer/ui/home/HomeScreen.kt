@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.carousel
 import app.tvplayer.ui.components.carouselTile
+import app.tvplayer.ui.components.paintedScrim
 import app.tvplayer.ui.components.rememberCarousel
 import app.tvplayer.ui.components.fadeIntoBackground
 import androidx.compose.foundation.background
@@ -192,7 +193,7 @@ private fun ResumeCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Mod
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to colors.scrim)),
+                .paintedScrim(0.4f, colors.scrim),
         )
         Column(
             modifier = Modifier
@@ -326,8 +327,13 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
 
 @Composable
 internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit = {}, firstFocus: FocusRequester? = null) {
-    val row = androidx.compose.foundation.lazy.rememberLazyListState()
+    val row = app.tvplayer.ui.components.rememberReadyRow()
     val carousel = rememberCarousel()
+    // (Each tile's key worked out once for the row, not by going through the row for every tile.)
+    val keys = remember(tiles) {
+        val names = tiles.groupingBy { it.title }.eachCount()
+        tiles.mapIndexed { index, tile -> if (names[tile.title] == 1) "t:${tile.title}" else "i:$index" }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Label(
             text = title,
@@ -343,7 +349,7 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Keyed, so a rail that gains or loses a tile keeps the rest as they are rather than rebuilding them.
-            itemsIndexed(tiles, key = { index, tile -> if (tiles.count { it.title == tile.title } == 1) "t:${tile.title}" else "i:$index" }) { index, tile ->
+            itemsIndexed(tiles, key = { index, _ -> keys[index] }) { index, tile ->
                 TileCard(
                     tile = tile,
                     onClick = { onTileClick(tile) },
@@ -396,7 +402,7 @@ private fun TileCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modif
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to colors.scrim)),
+                .paintedScrim(0.35f, colors.scrim),
         )
         Column(
             modifier = Modifier

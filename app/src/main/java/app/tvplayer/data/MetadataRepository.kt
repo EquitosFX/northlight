@@ -123,7 +123,9 @@ class MetadataRepository(
     fun peek(name: String, kind: String): MetadataEntity? = recent.get("$kind|$name")
 
     suspend fun lookup(name: String, kind: String): MetadataEntity? =
-        lookupStored(name, kind)?.also { recent.put("$kind|$name", it) }
+        // (Looked up already since Skyfall opened: nothing to wait for. Choosing another title clears it.)
+        recent.get("$kind|$name")?.takeIf { hasKey() }
+            ?: lookupStored(name, kind)?.also { recent.put("$kind|$name", it) }
 
     private suspend fun lookupStored(name: String, kind: String): MetadataEntity? = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()

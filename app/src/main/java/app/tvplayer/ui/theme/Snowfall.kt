@@ -1,7 +1,6 @@
 package app.tvplayer.ui.theme
 
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
@@ -36,20 +36,9 @@ private class Flake(
     val sparkle: Boolean,
 )
 
-/**
- * The Christmas theme's background: a warm red glow from below and a green one from the top, with
- * snow drifting down and a few red and gold sparkles twinkling. Only drawing work runs each frame;
- * the screens themselves aren't redrawn.
- */
-@Composable
-fun Snowfall(
-    modifier: Modifier = Modifier,
-    count: Int = 70,
-    /** False on less powerful boxes: the snow stays still, as redrawing the screen every frame slows everything else. */
-    animate: Boolean = true,
-) {
-    val flakes = remember(count) {
-        val random = Random(25)
+/** Everything in the falling snow: near flakes and sparkles, a far layer, and big soft lights behind. */
+internal class Snow(count: Int, far: Int) {
+    private val flakes = Random(25).let { random ->
         List(count) {
             val sparkle = random.nextFloat() < 0.18f
             Flake(
@@ -65,35 +54,10 @@ fun Snowfall(
             )
         }
     }
-    // An endless clock in seconds (it starts again every hour; flakes just carry on from a new place).
-    // Read only while drawing, so each frame redraws the snow without rebuilding anything else.
-    val seconds: androidx.compose.runtime.State<Float>? = if (animate) {
-        rememberInfiniteTransition(label = "snow").animateFloat(
-            initialValue = 0f,
-            targetValue = 3_600f,
-            animationSpec = infiniteRepeatable(tween(3_600_000, easing = LinearEasing), RepeatMode.Restart),
-            label = "seconds",
-        )
-    } else {
-        null
-    }
-    // Soft glows, like stage lights through mist: drawn once and kept, as they never move.
-    androidx.compose.foundation.layout.Box(
-        modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val red = Brush.radialGradient(listOf(Color(0xFFD0102A).copy(alpha = 0.38f), Color.Transparent), center = Offset(w * 0.55f, h * 1.05f), radius = h * 0.9f)
-            val green = Brush.radialGradient(listOf(Color(0xFF1F7A4D).copy(alpha = 0.30f), Color.Transparent), center = Offset(w * 0.3f, h * 0.05f), radius = h * 0.8f)
-            onDrawBehind {
-                drawCircle(red, radius = h * 0.9f, center = Offset(w * 0.55f, h * 1.05f))
-                drawCircle(green, radius = h * 0.8f, center = Offset(w * 0.3f, h * 0.05f))
-            }
-        },
-    )
+
     // Fairy-light bokeh: big soft lights far behind, drifting up very slowly and breathing, as through a
     // misted window. And a far layer of tiny flakes, slower and fainter, so the snow has depth.
-    val lights = remember {
-        val random = Random(12)
+    private val lights = Random(12).let { random ->
         val colours = listOf(FestiveGold, FestiveRed, FestiveGreen, FestiveGold, FestiveBlue)
         List(11) {
             Light(
@@ -107,15 +71,14 @@ fun Snowfall(
             )
         }
     }
-    val far = remember {
-        val random = Random(41)
-        List(if (animate) 46 else 30) { Offset(random.nextFloat(), random.nextFloat()) to (0.004f + random.nextFloat() * 0.008f) }
+    private val far = Random(41).let { random ->
+        List(far) { Offset(random.nextFloat(), random.nextFloat()) to (0.004f + random.nextFloat() * 0.008f) }
     }
-    // The snow in a layer of its own, so redrawing it each frame redraws only the snow, not the screen.
-    Canvas(modifier.graphicsLayer()) {
+
+    /** The snow as it is [t] seconds in. */
+    fun DrawScope.draw(t: Float) {
         val w = size.width
         val h = size.height
-        val t = seconds?.value ?: 0f
         val scale = density
         for (l in lights) {
             val y = (((l.y - l.drift * t) % 1f) + 1f) % 1f * h
@@ -140,4 +103,52 @@ fun Snowfall(
             }
         }
     }
+}
+
+/** Soft glows, like stage lights through mist: a warm red one from below and a green one from the top. */
+internal fun DrawScope.drawGlows() {
+    val w = size.width
+    val h = size.height
+    val red = Offset(w * 0.55f, h * 1.05f)
+    val green = Offset(w * 0.3f, h * 0.05f)
+    drawCircle(Brush.radialGradient(listOf(Color(0xFFD0102A).copy(alpha = 0.38f), Color.Transparent), center = red, radius = h * 0.9f), radius = h * 0.9f, center = red)
+    drawCircle(Brush.radialGradient(listOf(Color(0xFF1F7A4D).copy(alpha = 0.30f), Color.Transparent), center = green, radius = h * 0.8f), radius = h * 0.8f, center = green)
+}
+
+/** The Christmas background as it stands on boxes where it keeps still: the glows and the snow, not moving. */
+internal fun DrawScope.drawStillSnow() {
+    drawGlows()
+    with(Snow(count = 70, far = 30)) { draw(0f) }
+}
+
+/**
+ * The Christmas theme's background: a warm red glow from below and a green one from the top, with
+ * snow drifting down and a few red and gold sparkles twinkling. Only drawing work runs each frame;
+ * the screens themselves aren't redrawn.
+ */
+@Composable
+fun Snowfall(
+    modifier: Modifier = Modifier,
+    count: Int = 70,
+    /** False on less powerful boxes: the snow stays still, as redrawing the screen every frame slows everything else. */
+    animate: Boolean = true,
+    /** False where the glows are already painted into the background behind (see paintedFade). */
+    glows: Boolean = true,
+) {
+    val snow = remember(count, animate) { Snow(count, if (animate) 46 else 30) }
+    // An endless clock in seconds (it starts again every hour; flakes just carry on from a new place).
+    // Read only while drawing, so each frame redraws the snow without rebuilding anything else.
+    val seconds: androidx.compose.runtime.State<Float>? = if (animate) {
+        rememberInfiniteTransition(label = "snow").animateFloat(
+            initialValue = 0f,
+            targetValue = 3_600f,
+            animationSpec = infiniteRepeatable(tween(3_600_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "seconds",
+        )
+    } else {
+        null
+    }
+    if (glows) Canvas(modifier) { drawGlows() }
+    // The snow in a layer of its own, so redrawing it each frame redraws only the snow, not the screen.
+    Canvas(modifier.graphicsLayer()) { with(snow) { draw(seconds?.value ?: 0f) } }
 }

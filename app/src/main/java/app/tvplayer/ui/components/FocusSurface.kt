@@ -1,6 +1,8 @@
 package app.tvplayer.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import app.tvplayer.ui.theme.festiveGlow
-import app.tvplayer.ui.theme.snowCap
+import app.tvplayer.ui.theme.snowOn
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
@@ -45,22 +47,23 @@ fun FocusSurface(
     focusScale: Float = 1.04f,
     /** Holding OK (instead of pressing it) does this, when given. */
     onLongClick: (() -> Unit)? = null,
+    /** Called as it takes the highlight, at once. */
+    onFocused: (() -> Unit)? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     val held = remember { booleanArrayOf(false) }
     val colors = AppTheme.colors
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(targetValue = if (focused && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f, label = "focusScale")
+    // The growing (and, at Christmas, the snow gathering) is started by the highlight coming or going. A
+    // screen has dozens of these at rest, and one or two moving: at rest they have nothing to run.
+    val scope = rememberCoroutineScope()
+    val scale = remember { Animatable(1f) }
 
     // The Christmas theme: a highlighted tile glows warm gold and red and gathers a little snow on top.
     val festive = app.tvplayer.ui.theme.LocalFestive.current
     val glowClock = if (festive.on && focused) app.tvplayer.ui.theme.rememberFestiveClock(festive.animate, "tile-glow") else null
-    val snow = androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (festive.on && focused) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(if (festive.animate) 260 else 0),
-        label = "snowCap",
-    )
-    val corner = (shape as? RoundedCornerShape)?.let { 9f } ?: 9f
+    val snow = remember(festive.on) { if (festive.on) app.tvplayer.ui.theme.TileSnow() else null }
+    val glowCorner = with(androidx.compose.ui.platform.LocalDensity.current) { 9.dp.toPx() }
 
     val fill = if (focused) focusedContainer ?: colors.glassStrong else container ?: colors.glass
     val ringWidth = if (focused) 2.dp else 1.dp
@@ -73,13 +76,19 @@ fun FocusSurface(
     Box(
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scale.value
+                scaleY = scale.value
             }
-            .then(if (festive.on) Modifier.festiveGlow(focused, glowClock, corner * androidx.compose.ui.platform.LocalDensity.current.density) else Modifier)
+            .then(if (festive.on) Modifier.festiveGlow(focused, glowClock, glowCorner) else Modifier)
             .onFocusChanged { state ->
-                if (state.isFocused) KeyTrace.focusMoved()
-                focused = state.isFocused
+                val now = state.isFocused
+                if (now == focused) return@onFocusChanged
+                focused = now
+                if (now) KeyTrace.focusMoved()
+                val target = if (now && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f
+                if (target != scale.targetValue) scope.launch { scale.animateTo(target) }
+                if (snow != null) scope.launch { snow.settle(now, festive.animate) }
+                if (now) onFocused?.invoke()
             }
             .then(
                 if (onLongClick == null) Modifier else Modifier.onPreviewKeyEvent { event ->
@@ -103,7 +112,7 @@ fun FocusSurface(
             .clip(shape)
             .background(fill)
             .border(width = ringWidth, color = ringColor, shape = shape)
-            .then(if (festive.on) Modifier.snowCap(snow) else Modifier)
+            .then(if (snow != null) Modifier.snowOn(snow) else Modifier)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

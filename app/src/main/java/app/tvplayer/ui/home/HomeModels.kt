@@ -33,6 +33,8 @@ data class Tile(
     val open: VodRow? = null,
     /** For a channel: the category it was picked from, which Up and Down then stay in. */
     val list: String? = null,
+    /** For a channel: when the programme in [caption] ends, after which the caption is out of date. */
+    val until: Long? = null,
 )
 
 /** A titled row of tiles. */

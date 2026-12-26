@@ -66,6 +66,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -145,6 +146,13 @@ class GuideMemory {
     var loaded by mutableStateOf(false)
     /** Programmes already read, kept while Skyfall is open (until the TV guide is downloaded again). */
     internal val programmes = ProgrammeCache()
+    /** The favourites and the guide's sizes as last seen, so it opens as it was rather than settling into it. */
+    internal var favourites: Set<String> = emptySet()
+    internal var textSize = 1
+    internal var logos = true
+    internal var details = true
+    internal var aToZ = false
+
     /** How smoothly the guide moves, for Settings › Updates and diagnostics › Speed. */
     internal val frames = app.tvplayer.ui.components.FrameWatch("TV guide moving")
 
@@ -156,6 +164,7 @@ class GuideMemory {
         val loaded = channels.lineup()
         programmes.checkStamp(channels.programmeStamp())
         val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
+        favourites = favs
         val start = group?.takeIf { it == FAVOURITES || it in loaded.groups }
         val now = System.currentTimeMillis()
         programmes.prefetch(channels, channelsIn(loaded, start, favs).take(PREFETCH_ROWS), originFor(now - now % HALF_HOUR))
@@ -206,41 +215,63 @@ fun GuideScreen(
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val liveStart = now - now % HALF_HOUR
     // Sizes from Settings › TV guide.
-    val textSize by (settings?.guideTextSize ?: kotlinx.coroutines.flow.flowOf(1)).collectAsStateWithLifecycle(initialValue = 1)
-    val showLogos by (settings?.guideLogos ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
-    val categoriesAtoZ by (settings?.categoriesAtoZ ?: kotlinx.coroutines.flow.flowOf(false)).collectAsStateWithLifecycle(initialValue = false)
-    val showDetails by (settings?.guideDetails ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = true)
+    val textSize by (settings?.guideTextSize ?: kotlinx.coroutines.flow.flowOf(1)).collectAsStateWithLifecycle(initialValue = memory.textSize)
+    val showLogos by (settings?.guideLogos ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = memory.logos)
+    val categoriesAtoZ by (settings?.categoriesAtoZ ?: kotlinx.coroutines.flow.flowOf(false)).collectAsStateWithLifecycle(initialValue = memory.aToZ)
+    val showDetails by (settings?.guideDetails ?: kotlinx.coroutines.flow.flowOf(true)).collectAsStateWithLifecycle(initialValue = memory.details)
+    SideEffect {
+        memory.textSize = textSize
+        memory.logos = showLogos
+        memory.aToZ = categoriesAtoZ
+        memory.details = showDetails
+    }
     val look = remember(textSize, showLogos, showDetails) { GuideLook.of(textSize, showLogos, showDetails) }
     // Programmes already read (this visit, an earlier one, or in the background), so a row that comes
     // back (or a category changed to) shows them straight away instead of drawing empty and filling in.
     val programmeCache = memory.programmes
     // The category list on the left: Favourites, All channels, then the playlist's groups.
-    var group by remember { mutableStateOf<String?>(null) }
-    var pendingGroup by remember { mutableStateOf<String?>(null) }
+    // Everything the first screenful needs is usually in memory already (read in the background, or from
+    // last time): then the guide is drawn at once, complete, and checked for anything newer afterwards.
+    val ready = remember {
+        channels.knownLineup()?.takeIf { !it.isEmpty }?.let { known ->
+            val opening = openingOf(known, memory, watching, memory.favourites)
+            opening.takeIf { opening.firstRows.all { programmeCache.get(it, originFor(liveStart)) != null } }
+        }
+    }
+    var group by remember { mutableStateOf(ready?.group) }
+    var pendingGroup by remember { mutableStateOf(ready?.group) }
     // Opening while a channel plays: straight to its listings, on that channel.
-    var startInListings by remember { mutableStateOf(false) }
-    val lineup by produceState<Lineup?>(initialValue = null) {
+    var startInListings by remember { mutableStateOf(ready?.onWatched ?: false) }
+    // Goes up when a newer TV guide turns out to have been downloaded: the rows read their programmes again.
+    var newerGuide by remember { mutableIntStateOf(0) }
+    val lineup by produceState<Lineup?>(initialValue = ready?.lineup) {
+        if (ready != null) {
+            memory.group = ready.group
+            val now = channels.lineup()
+            if (programmeCache.checkStamp(channels.programmeStamp())) newerGuide++
+            // (The same list, unless a playlist has been reloaded since.)
+            if (ready.group != null && ready.group != FAVOURITES && ready.group !in now.groups) {
+                group = null
+                pendingGroup = null
+                memory.group = null
+            }
+            value = now
+            return@produceState
+        }
         val began = android.os.SystemClock.uptimeMillis()
         val loaded = channels.lineup()
         // A TV guide downloaded since the programmes were read: read them afresh.
         programmeCache.checkStamp(channels.programmeStamp())
         val read = android.os.SystemClock.uptimeMillis()
         val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
-        val watched = watching?.let { loaded.findByKey(it) }
-        // The category last used (if it's still there), unless what's playing isn't in it: then the
-        // playing channel's own category.
-        var start = memory.group?.takeIf { it == FAVOURITES || it in loaded.groups }
-        if (watched != null && channelsIn(loaded, start, favs).none { it.key == watched.key }) {
-            start = watched.group?.takeIf { it in loaded.groups }
-        }
-        group = start
-        pendingGroup = start
-        memory.group = start
-        startInListings = watched != null
+        memory.favourites = favs
+        val opening = openingOf(loaded, memory, watching, favs)
+        group = opening.group
+        pendingGroup = opening.group
+        memory.group = opening.group
+        startInListings = opening.onWatched
         // The first screenful's programmes are read before the guide shows, so it opens complete.
-        val firstRows = channelsIn(loaded, start, favs)
-        val at = watched?.let { w -> firstRows.indexOfFirst { it.key == w.key } }?.coerceAtLeast(0) ?: 0
-        programmeCache.prefetch(channels, firstRows.drop((at - 2).coerceAtLeast(0)).take(PREFETCH_ROWS), originFor(liveStart))
+        programmeCache.prefetch(channels, opening.firstRows, originFor(liveStart))
         val done = android.os.SystemClock.uptimeMillis()
         app.tvplayer.ui.components.Timing.record("TV guide: channel list", read - began)
         app.tvplayer.ui.components.Timing.record("TV guide: programmes", done - read)
@@ -282,7 +313,8 @@ fun GuideScreen(
     var openAfterSwitch by remember { mutableIntStateOf(0) }
     // OK on a category the listings haven't changed to yet: change now (no pause) and go in.
     var openRequested by remember { mutableStateOf(false) }
-    val favourites by channels.favouriteKeys.collectAsStateWithLifecycle(initialValue = emptySet())
+    val favourites by channels.favouriteKeys.collectAsStateWithLifecycle(initialValue = memory.favourites)
+    SideEffect { memory.favourites = favourites }
     LaunchedEffect(pendingGroup, openRequested) {
         val target = pendingGroup
         if (target != group) {
@@ -715,6 +747,7 @@ fun GuideScreen(
                     onRemind = { programme -> onRemind(channel, programme) },
                     notWorking = channel.key in notWorking,
                     cache = programmeCache,
+                    newerGuide = newerGuide,
                     favourite = channel.key in favourites,
                     // Holding OK favourites the channel; on something that can be watched from its beginning,
                     // it offers that first.
@@ -1060,6 +1093,8 @@ private fun GuideRow(
     jumpState: androidx.compose.runtime.MutableState<Jump?>? = null,
     index: Int = -1,
     cache: ProgrammeCache? = null,
+    /** Changes when a newer TV guide has been found: the programmes are read again. */
+    newerGuide: Int = 0,
     favourite: Boolean = false,
     onFavourite: (() -> Unit)? = null,
     holdOpens: () -> Boolean = { false },
@@ -1073,7 +1108,7 @@ private fun GuideRow(
     // Already read (the category's first screenful is read before it's shown): there from the first frame.
     var programmes by remember { mutableStateOf(cache?.get(channel, origin)) }
     var loadedOrigin by remember { mutableLongStateOf(if (programmes != null) origin else Long.MIN_VALUE) }
-    LaunchedEffect(channel.key, origin) {
+    LaunchedEffect(channel.key, origin, newerGuide) {
         programmes = cache?.load(channels, channel, origin) ?: channels.programmes(channel, origin, origin + SPAN)
         loadedOrigin = origin
     }
@@ -1624,7 +1659,7 @@ private fun DayBar(earliest: Long, now: Long, windowStart: Long, onDay: (Long) -
     val zone = java.time.ZoneId.systemDefault()
     val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val first = java.time.Instant.ofEpochMilli(earliest).atZone(zone).toLocalDate()
-    val days = generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(today.plusDays(6)) }.toList()
+    val days = remember(first, today) { generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(today.plusDays(6)) }.toList() }
     val shown = java.time.Instant.ofEpochMilli(windowStart).atZone(zone).toLocalDate()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(days.size) {
@@ -1686,13 +1721,29 @@ private const val SPAN = 10 * 3_600_000L
 private fun originFor(windowStart: Long): Long = windowStart - Math.floorMod(windowStart, CHUNK) - 2 * 3_600_000L
 
 /** How long the highlight rests on a category before its channels are shown. */
-private const val CATEGORY_SETTLE_MILLIS = 160L
+private const val CATEGORY_SETTLE_MILLIS = 130L
 
 /** How many rows' programmes are read before a category is shown: a screenful and a little more. */
 private const val PREFETCH_ROWS = 12
 
 /** How long the categories take to slide away or back. */
-private const val PANEL_MILLIS = 220
+private const val PANEL_MILLIS = 170
+
+/** Where the guide opens: its category, whether on the channel playing, and the first rows that show. */
+private class Opening(val lineup: Lineup, val group: String?, val onWatched: Boolean, val firstRows: List<LineupChannel>)
+
+private fun openingOf(lineup: Lineup, memory: GuideMemory, watching: String?, favourites: Set<String>): Opening {
+    val watched = watching?.let { lineup.findByKey(it) }
+    // The category last used (if it's still there), unless what's playing isn't in it: then the
+    // playing channel's own category.
+    var start = memory.group?.takeIf { it == FAVOURITES || it in lineup.groups }
+    if (watched != null && channelsIn(lineup, start, favourites).none { it.key == watched.key }) {
+        start = watched.group?.takeIf { it in lineup.groups }
+    }
+    val rows = channelsIn(lineup, start, favourites)
+    val at = watched?.let { w -> rows.indexOfFirst { it.key == w.key } }?.coerceAtLeast(0) ?: 0
+    return Opening(lineup, start, watched != null, rows.drop((at - 2).coerceAtLeast(0)).take(PREFETCH_ROWS))
+}
 
 private fun channelsIn(lineup: Lineup, group: String?, favourites: Set<String>): List<LineupChannel> = when (group) {
     null -> lineup.channels
@@ -1708,12 +1759,12 @@ internal class ProgrammeCache {
     private var stamp = Long.MIN_VALUE
 
     /** Forgets everything read once the TV guide has been downloaded again ([now] changes when it is). */
-    fun checkStamp(now: Long) {
+    fun checkStamp(now: Long): Boolean {
         synchronized(map) {
-            if (now != stamp) {
-                map.clear()
-                stamp = now
-            }
+            if (now == stamp) return false
+            map.clear()
+            stamp = now
+            return true
         }
     }
 
@@ -1736,7 +1787,7 @@ internal class ProgrammeCache {
 }
 
 /** How long the grid takes to slide along an hour. */
-private const val SLIDE_MILLIS = 320
+private const val SLIDE_MILLIS = 220
 
 /** The quickest the guide moves between channels with the button held down (a remote repeats about every 50 ms). */
 private const val HELD_MOVE_MILLIS = 40L

@@ -165,11 +165,8 @@ fun PlayerHost(
         // A new view when the setting changes: the kind of surface is fixed once a view is made.
         androidx.compose.runtime.key(smoothResizing) { AndroidView(
             factory = { context ->
-                val made = if (smoothResizing) {
-                    android.view.LayoutInflater.from(context).inflate(app.tvplayer.R.layout.player_view_texture, null) as PlayerView
-                } else {
-                    PlayerView(context)
-                }
+                val made = android.view.LayoutInflater.from(context)
+                    .inflate(if (smoothResizing) app.tvplayer.R.layout.player_view_texture else app.tvplayer.R.layout.player_view_surface, null) as PlayerView
                 made.apply {
                     useController = false
                     // Android 14 (the Google TV Streamer) can show the video a frame out of step with the
@@ -508,6 +505,8 @@ private fun VodLayer(
     var upNextSeconds by remember { mutableIntStateOf(UP_NEXT_SECONDS) }
     LaunchedEffect(upNext) {
         if (!upNext) return@LaunchedEffect
+        // Its server made ready, so it starts as the countdown ends.
+        controller.readyNext()
         for (seconds in UP_NEXT_SECONDS downTo 1) {
             upNextSeconds = seconds
             delay(1_000)
@@ -517,6 +516,9 @@ private fun VodLayer(
     // Back while Up next shows keeps watching the credits.
     BackHandler(enabled = upNext) { upNextDismissed = true }
     LaunchedEffect(controller.controlsToken) {
+        // A skip shows on the bar as it's pressed, not when the bar next looks (up to half a second later).
+        position = controller.mediaPosition()
+        duration = controller.mediaDuration()
         visible = true
         delay(BANNER_MILLIS)
         visible = false
@@ -643,7 +645,7 @@ private fun VodLayer(
         }
         AnimatedVisibility(
             visible = !controlsOpen && (visible || !playing),
-            enter = fadeIn(),
+            enter = fadeIn(androidx.compose.animation.core.tween(QUICK_FADE_MILLIS)),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -754,7 +756,7 @@ private fun InfoBanner(controller: LivePlayerController, modifier: Modifier = Mo
         if (onBackup) "Backup copy" else null,
     ).joinToString(" · ")
 
-    AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier.fillMaxWidth()) {
+    AnimatedVisibility(visible = visible, enter = fadeIn(androidx.compose.animation.core.tween(QUICK_FADE_MILLIS)), exit = fadeOut(), modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1191,6 +1193,9 @@ private fun groupLabel(name: String?): String = when (name) {
 }
 
 private const val BANNER_MILLIS = 5_000L
+
+/** A banner called up with the remote: soft, but there at once. */
+private const val QUICK_FADE_MILLIS = 110
 
 /** How long the browse banner stays up after the last press. */
 private const val BROWSE_MILLIS = 8_000L

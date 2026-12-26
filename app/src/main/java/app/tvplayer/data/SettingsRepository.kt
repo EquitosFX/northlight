@@ -47,7 +47,14 @@ class SettingsRepository(private val context: Context) {
     private val osUserKey = stringPreferencesKey("opensubtitles_user")
     private val osPasswordKey = stringPreferencesKey("opensubtitles_password")
 
-    val theme: Flow<ThemeId> = context.settingsStore.data.map { prefs -> ThemeId.fromKey(prefs[themeKey]) }
+    private val glance = context.getSharedPreferences("at_a_glance", Context.MODE_PRIVATE)
+
+    /** The theme as last chosen, without waiting: the first screen is drawn once, in its own colours. */
+    val lastTheme: ThemeId get() = ThemeId.fromKey(glance.getString("theme", null))
+
+    val theme: Flow<ThemeId> = context.settingsStore.data.map { prefs ->
+        ThemeId.fromKey(prefs[themeKey]).also { if (glance.getString("theme", null) != it.key) glance.edit().putString("theme", it.key).apply() }
+    }
 
     suspend fun setTheme(id: ThemeId) {
         context.settingsStore.edit { prefs -> prefs[themeKey] = id.key }

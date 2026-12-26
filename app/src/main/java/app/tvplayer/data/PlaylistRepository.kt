@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -308,8 +309,25 @@ class PlaylistRepository(
 
     suspend fun seriesDetails(series: VodRow, fresh: Boolean = false): SeriesDetails {
         if (!fresh) freshSeriesDetails(series)?.let { return it }
-        return loadSeriesDetails(series).also {
-            seriesCache["${series.playlistId}|${series.remoteId}|${series.name}"] = System.currentTimeMillis() to it
+        val key = "${series.playlistId}|${series.remoteId}|${series.name}"
+        // One at a time for a series: its page, opened while its episodes are already being fetched, waits for those.
+        return seriesLocks.getOrPut(key) { kotlinx.coroutines.sync.Mutex() }.withLock {
+            (if (fresh) null else freshSeriesDetails(series)) ?: loadSeriesDetails(series).also { seriesCache[key] = System.currentTimeMillis() to it }
+        }
+    }
+
+    private val seriesLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    /** The highlight has rested on [series]: its episodes fetched, so its page opens with them there. */
+    suspend fun readySeries(series: VodRow) {
+        // (Only where the provider has them to ask for in one go.)
+        if (series.kind != ChannelEntity.KIND_SERIES || series.remoteId == null || cachedSeriesDetails(series) != null) return
+        try {
+            seriesDetails(series)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // (The page will ask again, and say if it can't.)
         }
     }
 

@@ -50,9 +50,21 @@ class Lineup private constructor(val channels: List<LineupChannel>) {
     /** The channels in [group], or every channel when [group] is null. */
     fun inGroup(group: String?): List<LineupChannel> = if (group == null) channels else byGroup[group].orEmpty()
 
-    fun findById(rowId: Long): LineupChannel? = channels.firstOrNull { rowId in it.variantIds }
+    // Looked up in an index, made the first time: favourites, recent channels and every channel started ask
+    // for channels one at a time, and each used to go through the whole list.
+    private val byRow: Map<Long, LineupChannel> by lazy {
+        HashMap<Long, LineupChannel>(channels.size * 2).also { map -> channels.forEach { c -> c.variantIds.forEach { map.putIfAbsent(it, c) } } }
+    }
+    private val byKey: Map<String, LineupChannel> by lazy {
+        HashMap<String, LineupChannel>(channels.size * 2).also { map ->
+            channels.forEach { map.putIfAbsent(it.key, it) }
+            channels.forEach { c -> c.aliases.forEach { map.putIfAbsent(it, c) } }
+        }
+    }
 
-    fun findByKey(key: String): LineupChannel? = channels.firstOrNull { it.key == key } ?: channels.firstOrNull { key in it.aliases }
+    fun findById(rowId: Long): LineupChannel? = byRow[rowId]
+
+    fun findByKey(key: String): LineupChannel? = byKey[key]
 
     /** Every key → the channel's own key (the same, or the linked channel it's now part of). */
     val canonical: Map<String, String> by lazy {

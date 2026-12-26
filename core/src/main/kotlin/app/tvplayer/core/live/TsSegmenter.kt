@@ -40,7 +40,7 @@ class TsSegmenter(
     /** Milliseconds now; used to time slices when a stream carries no clock. */
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private class Slice(val sequence: Long, val seconds: Double, val bytes: Long, val discontinuity: Boolean, val startedAt: Long)
+    private class Slice(val sequence: Long, val seconds: Double, val bytes: Long, val discontinuity: Boolean, val startedAt: Long, val onPicture: Boolean)
 
     private val slices = ArrayDeque<Slice>()
     private var nextSequence = 0L
@@ -56,6 +56,8 @@ class TsSegmenter(
     private var outLastPcr = -1L
     private var outStartedAt = 0L
     private var outDiscontinuity = false
+    /** Starts on a whole picture (as does the first slice of all, once its first one arrives). */
+    private var outOnPicture = false
     private var pendingDiscontinuity = false
 
     /** How many times the stream's clock jumped (each marked as a fresh start). */
@@ -66,6 +68,9 @@ class TsSegmenter(
     private var pcrPid = -1
     private var pmtPid = -1
     private var videoPid = -1
+    private var videoType = 0
+    /** The stream marks where a decoder can start. Many don't; then it's seen from the picture itself. */
+    private var marksStarts = false
     private var patPacket: ByteArray? = null
     private var pmtPacket: ByteArray? = null
 
@@ -176,15 +181,23 @@ class TsSegmenter(
 
         // Decide whether this packet starts a new slice.
         val current = out
+        if (randomAccess && unitStart && pid == videoPid) marksStarts = true
         if (current == null) {
             openSlice()
+            outOnPicture = true
         } else {
             val seconds = elapsedSeconds(clockPcr)
             val target = if (slices.isEmpty()) firstSeconds else minSeconds
-            val keyframe = randomAccess && (videoPid < 0 || pid == videoPid) && unitStart
-            if ((keyframe && seconds >= target) || seconds >= maxSeconds) {
-                closeSlice()
-                openSlice()
+            if (seconds >= target) {
+                val keyframe = unitStart && (
+                    (randomAccess && (videoPid < 0 || pid == videoPid)) ||
+                        (!marksStarts && pid == videoPid && hasPayload && startsWholePicture(buf, payloadAt, at + PACKET))
+                    )
+                if (keyframe || seconds >= maxSeconds) {
+                    closeSlice()
+                    openSlice()
+                    outOnPicture = keyframe
+                }
             }
         }
         if (clockPcr >= 0) {
@@ -197,6 +210,30 @@ class TsSegmenter(
         }
         out?.write(buf, at, PACKET)
         outBytes += PACKET
+    }
+
+    /**
+     * Whether the video frame starting in this packet is one a decoder can start at: it leads with the
+     * stream's settings (or is marked as such a picture inside). Many channels never say so on the outside of
+     * the packet; their recordings were cut every four seconds wherever that fell, which made them slow to
+     * start (the first slice took four seconds) and black until the next whole picture after a rewind.
+     */
+    private fun startsWholePicture(buf: ByteArray, from: Int, end: Int): Boolean {
+        // Past the frame's own header: 00 00 01, stream, length (2), flags (2), header length.
+        if (from + 9 > end || buf[from].toInt() != 0 || buf[from + 1].toInt() != 0 || buf[from + 2].toInt() != 1) return false
+        var p = from + 9 + (buf[from + 8].toInt() and 0xFF)
+        while (p + 3 < end) {
+            if (buf[p].toInt() == 0 && buf[p + 1].toInt() == 0 && buf[p + 2].toInt() == 1) {
+                val code = buf[p + 3].toInt() and 0xFF
+                when (videoType) {
+                    0x1B -> when (code and 0x1F) { 5, 7 -> return true; 1 -> return false }
+                    0x24 -> when ((code shr 1) and 0x3F) { in 16..21, 32, 33 -> return true; in 0..9 -> return false }
+                    else -> when (code) { 0xB3, 0xB8 -> return true; 0x00 -> return false }
+                }
+                p += 4
+            } else p++
+        }
+        return false
     }
 
     private fun elapsedSeconds(pcrNow: Long): Double {
@@ -241,7 +278,7 @@ class TsSegmenter(
             (clock() - outStartedAt) / 1000.0
         }
         seconds = seconds.coerceIn(0.04, maxSeconds + 1.0)
-        slices.addLast(Slice(outSequence, seconds, outBytes, outDiscontinuity, outStartedAt))
+        slices.addLast(Slice(outSequence, seconds, outBytes, outDiscontinuity, outStartedAt, outOnPicture))
         totalBytes += outBytes
         totalSeconds += seconds
         trim()
@@ -265,6 +302,8 @@ class TsSegmenter(
         append("#EXT-X-TARGETDURATION:").append(targetDuration).append('\n')
         append("#EXT-X-MEDIA-SEQUENCE:").append(slices.firstOrNull()?.sequence ?: 0).append('\n')
         append("#EXT-X-DISCONTINUITY-SEQUENCE:").append(discontinuitySequence).append('\n')
+        // Every slice can be started at: a rewind lands on the start of one, and shows at once.
+        if (slices.all { it.onPicture }) append("#EXT-X-INDEPENDENT-SEGMENTS\n")
         slices.forEachIndexed { index, slice ->
             if (slice.discontinuity && index > 0) append("#EXT-X-DISCONTINUITY\n")
             append("#EXTINF:").append(String.format(Locale.US, "%.3f", slice.seconds)).append(",\n")
@@ -302,6 +341,7 @@ class TsSegmenter(
             val esInfo = ((buf[p + 3].toInt() and 0x0F) shl 8) or (buf[p + 4].toInt() and 0xFF)
             if (type in VIDEO_TYPES) {
                 videoPid = pid
+                videoType = type
                 return
             }
             p += 5 + esInfo

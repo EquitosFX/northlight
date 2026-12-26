@@ -55,7 +55,7 @@ class LoadTimes {
         for (i in 0 until 80_000) {
             val name = "Film ${random.nextInt(1_000_000)} The ${listOf("Return", "Night", "Story", "Last", "Road")[i % 5]} (${1970 + i % 55})"
             rows += ChannelEntity(
-                playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = name, baseName = name, variantKey = name.lowercase(),
+                playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = name, baseName = name, variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(name),
                 url = "http://big.invalid/movie/u/p/$i.mkv", remoteId = i.toLong(), groupName = "Films ${i % 300}", position = position++,
                 logo = "http://img.invalid/$i.jpg",
             )
@@ -127,6 +127,9 @@ class LoadTimes {
         time("Series: categories") { channels.groups(ChannelEntity.KIND_SERIES) }
         time("Series: recently added") { channels.inGroup(ChannelEntity.KIND_SERIES, ChannelsRepository.RECENTLY_ADDED) }
         time("Series: all series (\"All\")") { channels.inGroup(ChannelEntity.KIND_SERIES, null) }
+        val listed = channels.inGroup(ChannelEntity.KIND_MOVIE, "Films 9").take(20)
+        time("My list: 20 films found again") { listed.forEach { channels.findTitle("movie", it.name, it.url) } }
+        time("Home: 30 favourite channels found") { val all = channels.lineup(); lineup.channels.takeLast(30).forEach { all.findByKey(it.key) } }
         time("Sport: matches on now and soon") { channels.sport() }
         time("Search: \"the\"") { channels.search("the") }
         time("Search: \"channel 77\"") { channels.search("channel 77") }

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 object ConnectAhead {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Where each provider address last handed a stream over to ("provider.tv" → "edge3.provider.tv"). */
+    /** Where each provider address last handed a stream over to ("provider.tv" → "http://edge3.provider.tv:8080"). */
     private val handsOver = ConcurrentHashMap<String, String>()
     private val warmedAt = ConcurrentHashMap<String, Long>()
     private val addresses = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
@@ -72,9 +72,10 @@ object ConnectAhead {
     val noteHandOvers = Interceptor { chain ->
         val response = chain.proceed(chain.request())
         if (response.isRedirect) {
-            response.header("Location")?.let { chain.request().url.resolve(it) }?.host?.let { to ->
+            response.header("Location")?.let { chain.request().url.resolve(it) }?.let { to ->
                 val from = chain.request().url.host
-                if (to != from) handsOver[from] = to
+                // (With its port: the other server is often on another one, and a connection to the wrong one is no use.)
+                if (to.host != from) handsOver[from] = "${to.scheme}://${to.host}:${to.port}"
             }
         }
         response
@@ -95,16 +96,31 @@ object ConnectAhead {
         lastUrl?.let { warm(it, client) }
     }
 
+    /** The app's web client, for warming from screens that only know an address. */
+    @Volatile private var clientOf: (() -> OkHttpClient)? = null
+
+    fun use(client: () -> OkHttpClient) {
+        clientOf = client
+    }
+
+    /** A film or episode about to be played (its page is open): its servers warmed. */
+    fun ready(url: String) {
+        val client = clientOf ?: return
+        scope.launch { runCatching { warm(url, client()) } }
+    }
+
     /** Warms the servers behind [url]: address looked up, and a connection opened and left waiting. */
     fun warm(url: String, client: OkHttpClient) {
         val parsed = url.toHttpUrlOrNull() ?: return
-        val hosts = listOfNotNull(parsed.host, handsOver[parsed.host]).distinct()
-        for (host in hosts) {
+        val own = parsed.newBuilder().encodedPath("/").query(null).username("").password("").build()
+        // (Kept by an earlier build as just a name: taken to be on the same port.)
+        val other = handsOver[parsed.host]?.let { to -> if ("://" in to) to.toHttpUrlOrNull() else runCatching { own.newBuilder().host(to).build() }.getOrNull() }
+        for (root in listOfNotNull(own, other).distinct()) {
+            val host = "${root.host}:${root.port}"
             val now = SystemClock.uptimeMillis()
             val last = warmedAt[host] ?: 0L
             if (now - last < REWARM_MILLIS) continue
             warmedAt[host] = now
-            val root = parsed.newBuilder().host(host).encodedPath("/").query(null).build()
             scope.launch {
                 runCatching {
                     // A HEAD of the server's front page: tiny, and leaves the connection open for the stream.

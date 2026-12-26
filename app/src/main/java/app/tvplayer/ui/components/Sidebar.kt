@@ -82,7 +82,7 @@ fun Sidebar(
         modifier = modifier
             .width(SidebarWidth)
             .fillMaxHeight()
-            .background(Brush.verticalGradient(listOf(colors.groundTop, colors.groundMid))),
+            .paintedFade(listOf(colors.groundTop, colors.groundMid), vertical = true),
     ) {
         // (Tucked away, the strip of icons drawn over this edge says where you are: see [SidebarStrip].)
         // A faint edge line where the panel meets the content.
@@ -149,8 +149,8 @@ fun Sidebar(
                 // (Up to a couple of seconds, in case the letting go was never seen.)
                 var waited = 0
                 while (holding[0] && waited < 2_000) {
-                    delay(40)
-                    waited += 40
+                    delay(16)
+                    waited += 16
                 }
                 onSelect(dest)
                 pending = null
@@ -224,7 +224,7 @@ fun SidebarStrip(selected: Dest, badged: Set<Dest>, shown: () -> Float, modifier
             .width(SidebarStripWidth)
             .fillMaxHeight()
             .graphicsLayer { alpha = shown() }
-            .background(Brush.verticalGradient(listOf(colors.groundTop, colors.groundMid))),
+            .paintedFade(listOf(colors.groundTop, colors.groundMid), vertical = true),
     ) {
         Box(Modifier.align(Alignment.CenterEnd).width(1.dp).fillMaxHeight().background(colors.glassBorder))
         Column(

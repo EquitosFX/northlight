@@ -14,6 +14,8 @@ on:
 jobs:
   speed:
     runs-on: ubuntu-latest
+    # (On a branch, a failure here is for looking at, not an email.)
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +86,8 @@ jobs:
   # compile Skyfall for speed straight away (Android 14, like the Google TV Streamer).
   install-profile:
     runs-on: ubuntu-latest
+    # (On a branch, a failure here is for looking at, not an email.)
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -121,6 +125,8 @@ jobs:
   # How long each load takes with a big playlist (on the build machine, for comparing changes).
   load-times:
     runs-on: ubuntu-latest
+    # (On a branch, a failure here is for looking at, not an email.)
+    continue-on-error: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
 

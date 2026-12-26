@@ -75,7 +75,8 @@ internal fun FilmPane(
     val context = LocalContext.current
     var matching by remember(film.id) { mutableStateOf(false) }
     var rematched by remember(film.id) { mutableStateOf<MetadataEntity?>(null) }
-    val looked by produceState<MetadataEntity?>(initialValue = null, film.id) { value = metadata.lookup(film.name, film.kind) }
+    // (Looked up as its poster was highlighted, usually: there from the first moment.)
+    val looked by produceState<MetadataEntity?>(initialValue = metadata.peek(film.name, film.kind), film.id) { value = metadata.lookup(film.name, film.kind) }
     // Chosen by the viewer (Wrong details?) over what was looked up.
     val info = rematched ?: looked
     val trailer = rememberTrailer(metadata, info, isSeries = false)
@@ -93,7 +94,7 @@ internal fun FilmPane(
         value = bestFirst(runCatching { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) })
     }
     // Part-watched in any version: the latest, which is also the version Resume plays.
-    val progress by produceState<ProgressEntity?>(initialValue = null, versions) {
+    val progress by produceState<ProgressEntity?>(initialValue = versions.mapNotNull { channels.knownPlace(it.url) }.maxByOrNull { it.updatedAt }, versions) {
         value = versions.mapNotNull { channels.progressFor(it.url) }.maxByOrNull { it.updatedAt }
     }
     val versionPrefs = remember { context.getSharedPreferences("film_versions", android.content.Context.MODE_PRIVATE) }
@@ -102,6 +103,8 @@ internal fun FilmPane(
     var choosingVersion by remember(film.id) { mutableStateOf(false) }
     // The version that plays: the one chosen here (remembered), else the one part-watched, else the best.
     val chosen = versions.firstOrNull { it.url == picked } ?: versions.firstOrNull { it.url == progress?.url } ?: versions.first()
+    // Its server made ready while the page is read, so Play starts sooner.
+    LaunchedEffect(chosen.url) { app.tvplayer.player.ConnectAhead.ready(chosen.url) }
     val firstButton = remember { FocusRequester() }
     EntryPoint(firstButton)
     val autoFocus = LocalAutoFocus.current

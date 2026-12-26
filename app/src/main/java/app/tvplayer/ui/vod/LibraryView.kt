@@ -80,6 +80,7 @@ import app.tvplayer.ui.components.LocalWatched
 import app.tvplayer.ui.components.Names
 import app.tvplayer.ui.components.WatchedTick
 import app.tvplayer.ui.components.fadeIntoBackground
+import app.tvplayer.ui.components.paintedScrim
 import app.tvplayer.ui.components.tmdbRating
 import app.tvplayer.ui.home.Tile
 import app.tvplayer.ui.theme.AppTheme
@@ -251,8 +252,11 @@ internal fun LibraryView(
         ?: filled.firstOrNull()?.let { shelf -> shelves?.get(shelf.id)?.firstOrNull()?.pick(shelfTitle(shelf)) }
     val info by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown) {
         val pick = shown ?: return@produceState
-        value = metadata.peek(pick.name, pick.kind)
-        if (highlighted != null) delay(350)
+        val known = metadata.peek(pick.name, pick.kind)
+        value = known
+        // (Known already: shown at once, with nothing to ask for. Otherwise once the highlight has rested.)
+        if (known != null) return@produceState
+        if (highlighted != null) delay(250)
         value = runCatching { metadata.lookup(pick.name, pick.kind) }.getOrNull()
     }
     // The title art for what's on screen is fetched ahead, a little at a time while the remote is quiet, so
@@ -350,7 +354,7 @@ internal fun LibraryView(
                 .height(340.dp)
                 .fadeIntoBackground(solidFrom = 0.42f, solidUntil = 0.42f),
         ) {
-            Crossfade(targetState = backdrop, animationSpec = tween(450), label = "backdrop") { picture ->
+            Crossfade(targetState = backdrop, animationSpec = tween(280), label = "backdrop") { picture ->
                 if (picture != null) DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
             }
             // The Christmas theme: soft snow falling close in front of the featured picture.
@@ -531,7 +535,7 @@ internal fun LibraryView(
                                                     rank = index + 1,
                                                     row = row,
                                                     modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
-                                                    onFocus = { highlight(row.pick("No. ${index + 1} · $title")) },
+                                                    onFocus = { state.resting = row; highlight(row.pick("No. ${index + 1} · $title")) },
                                                     onClick = { openRow(row, focusKey) },
                                                 )
                                                 app.tvplayer.core.tmdb.Shelves.Look.WIDE -> WideTile(
@@ -543,14 +547,14 @@ internal fun LibraryView(
                                                     progress = null,
                                                     metadata = metadata,
                                                     modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
-                                                    onFocus = { highlight(row.pick(title)) },
+                                                    onFocus = { state.resting = row; highlight(row.pick(title)) },
                                                     onClick = { openRow(row, focusKey) },
                                                     onLongClick = { actionsFor = row },
                                                 )
                                                 app.tvplayer.core.tmdb.Shelves.Look.POSTER -> LibraryPoster(
                                                     row = row,
                                                     modifier = Modifier.restoreFocus(state, focusKey, first, rowKey, index),
-                                                    onFocus = { highlight(row.pick(title)) },
+                                                    onFocus = { state.resting = row; highlight(row.pick(title)) },
                                                     onClick = { openRow(row, focusKey) },
                                                 )
                                             }
@@ -668,6 +672,14 @@ internal suspend fun warmDocumentaries(
     runCatching { metadata.shelves(kind, null, recent) }
 }
 
+/** Reads last time's rows for Films or Series in a quiet moment, so the first opening shows them at once. */
+internal suspend fun readyLibrary(kind: String, state: VodBrowseState, channels: ChannelsRepository, metadata: MetadataRepository) {
+    if (state.libraryShelves != null) return
+    val saved = runCatching { metadata.savedShelves(kind) }.getOrNull() ?: return
+    val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { saved.second.mapValues { channels.gatherVersions(it.value) } }
+    if (state.libraryShelves == null) state.libraryShelves = rows
+}
+
 private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {
     val lists = listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES).flatMap { kind ->
         channels.groups(kind).filter { it.groupName?.let(DocumentaryWords::containsMatchIn) == true }.map { group ->
@@ -716,7 +728,11 @@ private fun CategoryTile(name: String, count: Int, onClick: () -> Unit, modifier
 private fun Modifier.restoreFocus(state: VodBrowseState, focusKey: String, entry: FocusRequester?, rowKey: String, index: Int): Modifier {
     val requester = remember { FocusRequester() }
     if (entry != null) EntryPoint(entry)
-    LaunchedEffect(focusKey) {
+    // (Only the tile that was picked has anything to do here; the rest skip the work.)
+    val picked = remember(focusKey) {
+        androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { state.returnToLibrary && state.libraryFocus == focusKey }
+    }
+    if (picked) LaunchedEffect(focusKey) {
         if (state.returnToLibrary && state.libraryFocus == focusKey) {
             withFrameNanos { }
             if (runCatching { requester.requestFocus() }.isSuccess) state.returnToLibrary = false
@@ -808,8 +824,8 @@ private fun LibraryPoster(row: VodRow, onClick: () -> Unit, onFocus: () -> Unit,
         shape = RoundedCornerShape(10.dp),
         outlined = false,
         focusScale = 1.08f,
-    ) { focused ->
-        LaunchedEffect(focused) { if (focused) onFocus() }
+        onFocused = onFocus,
+    ) {
         PosterArt(row)
         Names.shown(row.name).tagLine.takeIf { it.isNotEmpty() }?.let {
             QualityBadge(it, Modifier.align(Alignment.BottomStart).padding(6.dp))
@@ -874,8 +890,8 @@ private fun WideTile(
         outlined = false,
         focusScale = 1.07f,
         onLongClick = onLongClick,
-    ) { focused ->
-        LaunchedEffect(focused) { if (focused) onFocus() }
+        onFocused = onFocus,
+    ) {
         val picture = wide ?: fallback
         if (picture != null && GpuProbe.hide != GpuProbe.Part.POSTER_PICTURES) {
             AsyncImage(
@@ -886,7 +902,7 @@ private fun WideTile(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to colors.scrim)))
+        Box(Modifier.fillMaxSize().paintedScrim(0.45f, colors.scrim))
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -1011,4 +1027,4 @@ private fun BoxScope.DriftingPicture(picture: String, moving: Boolean) {
 /** A row's own scroll position, kept so the library comes back exactly as it was left. */
 internal fun VodBrowseState.carousel(key: String): app.tvplayer.ui.components.Carousel = libraryCarousels.getOrPut(key) { app.tvplayer.ui.components.Carousel() }
 
-internal fun VodBrowseState.rowState(key: String): LazyListState = libraryRows.getOrPut(key) { LazyListState() }
+internal fun VodBrowseState.rowState(key: String): LazyListState = libraryRows.getOrPut(key) { app.tvplayer.ui.components.readyRow() }

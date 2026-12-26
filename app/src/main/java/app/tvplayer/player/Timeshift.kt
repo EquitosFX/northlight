@@ -54,7 +54,7 @@ class TimeshiftSession(
     windowSeconds: Double,
     private val scope: CoroutineScope,
     /** Called when the stream can't be reached any more, after reconnecting has been tried. */
-    private val onFailed: () -> Unit,
+    private val onFailed: (TimeshiftSession) -> Unit,
 ) {
     val dir: File = File(root, "s${System.nanoTime()}").apply { mkdirs() }
     val playlist: File = File(dir, FileSegmentStore.PLAYLIST)
@@ -111,7 +111,7 @@ class TimeshiftSession(
             failures++
             if (failures > Reconnect.MAX_ATTEMPTS) {
                 if (!ready.isCompleted) ready.completeExceptionally(IOException("Stream unavailable"))
-                onFailed()
+                onFailed(this@TimeshiftSession)
                 break
             }
             delay(Reconnect.delayMillis(failures))

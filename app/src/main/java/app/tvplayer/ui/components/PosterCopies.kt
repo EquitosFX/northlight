@@ -25,7 +25,12 @@ import java.security.MessageDigest
  */
 object PosterCopies : Interceptor {
     @Volatile private var folder: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // One at a time, so saving them never crowds out anything else.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    /** Pictures shown and waiting for a quiet moment to be copied (each is held in memory until then). */
+    private val waiting = java.util.concurrent.atomic.AtomicInteger()
 
     fun init(cacheDir: File) {
         folder = File(cacheDir, "poster-copies").apply { mkdirs() }
@@ -49,9 +54,21 @@ object PosterCopies : Interceptor {
         val result = chain.proceed(request)
         if (result is SuccessResult && result.dataSource != DataSource.MEMORY_CACHE) {
             val bitmap = (result.drawable as? BitmapDrawable)?.bitmap
-            // Copying a picture off the graphics chip makes it wait, so it's only done while nothing is moving;
-            // a picture skipped now is copied another time it's shown.
-            if (bitmap != null && !bitmap.hasAlpha() && !Quiet.busy()) scope.launch { save(bitmap, copy, dir) }
+            // Copying a picture off the graphics chip makes it wait, so it's only done once nothing is moving.
+            // (It used to be skipped if anything was: pictures load just after a press, so hardly any were
+            // ever copied, and the full-size ones were unpacked again every time.)
+            if (bitmap != null && !bitmap.hasAlpha() && waiting.incrementAndGet() <= MAX_WAITING) {
+                scope.launch {
+                    try {
+                        Quiet.await()
+                        save(bitmap, copy, dir)
+                    } finally {
+                        waiting.decrementAndGet()
+                    }
+                }
+            } else if (bitmap != null && !bitmap.hasAlpha()) {
+                waiting.decrementAndGet()
+            }
         }
         return result
     }
@@ -85,6 +102,7 @@ object PosterCopies : Interceptor {
     }
 
     private const val QUALITY = 92
+    private const val MAX_WAITING = 40
     private const val MIN_SIDE = 120
     private const val MAX_COPIES = 4_000
 }

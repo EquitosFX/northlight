@@ -24,6 +24,8 @@ import app.tvplayer.data.db.AppDatabase
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -81,7 +83,14 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         CrashLog.noteExitReason(this)
         container = AppContainer(this)
         app.tvplayer.player.ConnectAhead.load(this)
+        app.tvplayer.player.ConnectAhead.use { container.http }
         app.tvplayer.ui.components.PosterCopies.init(cacheDir)
+        // Done alongside the first screen being built, rather than when it asks: the database opened, and the
+        // picture loader made.
+        container.scope.launch(Dispatchers.IO) {
+            runCatching { container.database.openHelper.readableDatabase }
+            runCatching { coil.Coil.imageLoader(this@NorthlightApp) }
+        }
     }
 }
 
@@ -94,6 +103,34 @@ class AppContainer(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val settings = SettingsRepository(appContext)
+
+    /** Home as it was last time ([app.tvplayer.ui.home.LastHome]), being read from the moment Skyfall starts. */
+    private val lastHomeFile = java.io.File(appContext.noBackupFilesDir, "last-home.json")
+    private val lastHomeRead = scope.async(Dispatchers.IO) { app.tvplayer.ui.home.LastHome.read(lastHomeFile) }
+
+    /** Null if there isn't one, or it isn't ready within a moment (Home then fills in as it's read). */
+    fun lastHome(): app.tvplayer.ui.home.LastHome? = runCatching {
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(250) { lastHomeRead.await() } }
+    }.getOrNull()
+
+    @Volatile private var lastHomeKept: String? = null
+
+    /** Keeps Home as it is now for the next start; null forgets it (there are no playlists any more). */
+    suspend fun keepHome(home: app.tvplayer.ui.home.LastHome?) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        runCatching {
+            if (home == null) {
+                lastHomeFile.delete()
+                lastHomeKept = null
+                return@runCatching
+            }
+            val text = home.write()
+            if (text == lastHomeKept) return@runCatching
+            val part = java.io.File(lastHomeFile.path + ".part")
+            part.writeText(text)
+            if (part.renameTo(lastHomeFile)) lastHomeKept = text
+        }
+        Unit
+    }
 
     val database: AppDatabase by lazy {
         Room.databaseBuilder(appContext, AppDatabase::class.java, "northlight.db")
