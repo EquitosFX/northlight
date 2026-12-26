@@ -429,18 +429,27 @@ class ScreenshotTest {
         leaveTouchMode()
         // As if Skyfall had just been started.
         val started = AppContainer(app).also { it.testResponder = app.container.testResponder }
+        // The database kept busy, as it is for a second or so on a small box (here it answers before the first frame).
+        val busy = java.util.concurrent.CountDownLatch(1)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val holding = Thread { started.database.runInTransaction { held.countDown(); busy.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        holding.start()
+        held.await(20, java.util.concurrent.TimeUnit.SECONDS)
         rule.mainClock.autoAdvance = false
         rule.setContent {
             AppTheme(themeId = ThemeId.SKYFALL) { AppRoot(themeId = ThemeId.SKYFALL, onThemeChange = {}, container = started, startAt = Dest.HOME) }
         }
         rule.mainClock.advanceTimeByFrame()
         expectShown("Kept One", "First moment")
+        rule.mainClock.advanceTimeBy(300)
         expectShown("Kept Channel", "First moment")
         expectShown("Still On", "First moment")
         // A programme that's finished since isn't said to be on.
         expectHidden("Long Over", "First moment")
         expectHidden("Loading", "First moment")
-        shot("home-first-moment")
+        shot("00e-home-first-moment")
+        busy.countDown()
+        holding.join(10_000)
         rule.mainClock.autoAdvance = true
         settle(20)
         expectHidden("Kept Channel", "Once it's been read")

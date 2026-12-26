@@ -1,6 +1,7 @@
 package app.tvplayer.data
 
 import app.tvplayer.core.vod.VodVersions
+import app.tvplayer.core.search.SearchPick
 import app.tvplayer.core.search.SearchText
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -535,24 +536,25 @@ class ChannelsRepository(
         val query = SearchText.Query(text)
         if (!query.usable) return@withContext emptyList()
         val index = searchIndex()
-        val found = ArrayList<Long>()
+        val live = ArrayList<Long>()
+        val titles = IntArray(index.ids.size)
+        var titleCount = 0
         for (i in index.ids.indices) {
             // Another letter typed: this search isn't wanted any more.
             if (i and 0xFFF == 0) coroutineContext.ensureActive()
-            var rank = SearchText.rank(index.names[i], query)
+            val rank = SearchText.rank(index.names[i], query)
             if (rank == 0) continue
-            val live = index.kinds[i].toInt() == 0
-            // Films and series by their tidy title, so "From" itself comes before every title with "from" in
-            // it, whether it's a film or a series.
-            if (!live) rank = SearchText.titleRank(VodVersions.title(index.raw[i]), index.names[i], query)
-            // Packed for sorting: channels or titles, then how well it matched, then length, then where it was stored.
-            val group = if (live) 0L else 1L
-            val order = (group shl 60) or ((7L - rank) shl 56) or (index.names[i].length.toLong().coerceAtMost(0xFFFF) shl 40) or i.toLong()
-            found += order
+            // Channels, packed for sorting: how well it matched, then length, then where it was stored.
+            if (index.kinds[i].toInt() == 0) live += ((7L - rank) shl 56) or (index.names[i].length.toLong().coerceAtMost(0xFFFF) shl 40) or i.toLong()
+            else titles[titleCount++] = i
         }
+        live.sort()
+        // Films and series by their tidy title, so "From" itself comes before every title with "from" in it,
+        // whether it's a film or a series.
+        val context = coroutineContext
+        val best = SearchPick.titles(titles.copyOf(titleCount), index.names, { VodVersions.title(index.raw[it]) }, query, SEARCH_LIMIT) { context.ensureActive() }
         // The best of the channels and the best of the titles (many channels matching can't crowd titles out).
-        val chosen = found.sorted().let { all -> all.filter { it ushr 60 == 0L }.take(SEARCH_LIMIT) + all.filter { it ushr 60 == 1L }.take(SEARCH_LIMIT) }
-            .map { index.ids[(it and 0xFFFFFFFFFFL).toInt()] }
+        val chosen = live.take(SEARCH_LIMIT).map { index.ids[(it and 0xFFFFFFFFFFL).toInt()] } + best.map { index.ids[it] }
         val rows = chosen.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.id }
         chosen.mapNotNull { rows[it] }
             .distinctBy {
