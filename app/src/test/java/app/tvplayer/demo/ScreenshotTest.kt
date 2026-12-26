@@ -1941,8 +1941,8 @@ class ScreenshotTest {
             progress.all().first { it.title == "Ember Valley" }.copy(positionMs = 40_000, durationMs = 600_000).also { progress.save(it) }
         }
         val film = partWay.url
-        // (Put back at the end: settings outlast a test.)
-        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")) }
+        // (Put back at the end: settings outlast a test. And no VLC here, which can't be loaded.)
+        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")); app.container.settings.setBackupPlayer(false) }
         app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
         val demo = app.container.testResponder!!
         app.container.testResponder = okhttp3.Interceptor { chain ->
@@ -1966,8 +1966,9 @@ class ScreenshotTest {
                 else -> demo.intercept(chain)
             }
         }
-        // (The player's clock only moves here when it's told to.)
+        // (The player's clock only moves here when it's told to: on until the subtitles show, and no further.)
         fun play() = repeat(20) {
+            if (isShown("It came down off the ridge")) return@repeat
             ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(60))
             Thread.sleep(40)
             rule.waitForIdle()
@@ -1976,7 +1977,7 @@ class ScreenshotTest {
         press("right")
         expectFocus("Resume", "Home opens on carrying on with the film")
         press("ok")
-        play()
+        settle(5)
         press("ok", "down")
         moveTo("Subtitles", "right", step = "Along to Subtitles")
         press("ok")
@@ -1986,7 +1987,7 @@ class ScreenshotTest {
         expectShown("BluRay.x264-LANTERN", "The files found are listed by name")
         shot("13f-opensubtitles-results")
         press("ok")
-        settle(10)
+        repeat(10) { if (isShown("BluRay.x264-LANTERN")) settle(5) }
         play()
         settle(5)
         expectHidden("Downloading", "Once it's downloaded the film carries on")
@@ -2046,7 +2047,7 @@ class ScreenshotTest {
         play()
         settle(5)
         expectShown("It came down off the ridge", "Opened again, the film still has its downloaded subtitles")
-        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("", "", "")) }
+        runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("", "", "")); app.container.settings.setBackupPlayer(true) }
     }
 
     /** Ten minutes of silence, as a WAV file. */
