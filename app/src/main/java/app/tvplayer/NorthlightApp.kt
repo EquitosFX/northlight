@@ -117,7 +117,23 @@ class AppContainer(context: Context) {
 
     /** Home as it was last time ([app.tvplayer.ui.home.LastHome]), being read from the moment Skyfall starts. */
     private val lastHomeFile = java.io.File(appContext.noBackupFilesDir, "last-home.json")
-    private val lastHomeRead = scope.async(Dispatchers.IO) { app.tvplayer.ui.home.LastHome.read(lastHomeFile) }
+    @Volatile private var lastHomeReadAt = 0L
+    @Volatile private var lastHomeRead = readLastHome()
+    @Volatile private var lastHomeShown = false
+
+    private fun readLastHome(): kotlinx.coroutines.Deferred<app.tvplayer.ui.home.LastHome?> {
+        lastHomeReadAt = android.os.SystemClock.elapsedRealtime()
+        return scope.async(Dispatchers.IO) { app.tvplayer.ui.home.LastHome.read(lastHomeFile) }
+    }
+
+    /**
+     * Skyfall's screen is opening. If that's not for the first time since it was started (closed with Back, say,
+     * and opened again the next day), Home is read as it was left, not as it was before that.
+     */
+    fun opening() {
+        if (lastHomeShown || android.os.SystemClock.elapsedRealtime() - lastHomeReadAt > 30_000) lastHomeRead = readLastHome()
+        lastHomeShown = true
+    }
 
     /**
      * The background fades of the theme last used, painted while the first screen is being built (see

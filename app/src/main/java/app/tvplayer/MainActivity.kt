@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as NorthlightApp).container
         val settings = container.settings
         intent?.data?.let { container.openLink.value = it }
+        container.opening()
         container.paintAhead(resources.displayMetrics)
 
         setContent {

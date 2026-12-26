@@ -465,6 +465,11 @@ class ScreenshotTest {
             Thread.sleep(200)
         }
         if (kept == null || kept.channels.isEmpty() || kept.channels.any { it.title == "Kept Channel" }) problems += "Home wasn't kept on leaving"
+        // Closed and opened again without Skyfall having stopped: as it was left, not as it was before that.
+        started.opening()
+        started.opening()
+        val again = started.lastHome()
+        if (again == null || again.channels.isEmpty() || again.channels.any { it.title == "Kept Channel" }) problems += "Opened again, Home should be as it was left"
         println("  kept: ${kept?.channels?.size} channels, ${kept?.history?.size} recent, hero ${kept?.heroFor != null}")
     }
 
