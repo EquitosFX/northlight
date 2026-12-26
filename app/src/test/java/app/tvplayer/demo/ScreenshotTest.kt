@@ -1936,6 +1936,11 @@ class ScreenshotTest {
      * and the sound and subtitles are moved from a bar at the top while it plays.
      */
     @Test fun subtitlesAndSync() {
+        Runtime.getRuntime().addShutdownHook(Thread {
+            val out = StringBuilder()
+            Thread.getAllStackTraces().forEach { (t, st) -> out.append(t.name).append("\n"); st.take(45).forEach { out.append("    ").append(it).append("\n") } }
+            File("/tmp/exit-stacks.txt").appendText("=== \n$out")
+        })
         val progress = app.container.database.progress()
         val partWay = runBlocking(Dispatchers.IO) {
             progress.all().first { it.title == "Ember Valley" }.copy(positionMs = 40_000, durationMs = 600_000).also { progress.save(it) }
@@ -1968,6 +1973,7 @@ class ScreenshotTest {
         }
         // (The player's clock only moves here when it's told to.)
         fun play() = repeat(20) {
+            File("/tmp/exit-stacks.txt").appendText("step $it shown=${isShown("ridge")}\n")
             ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(60))
             Thread.sleep(40)
             rule.waitForIdle()

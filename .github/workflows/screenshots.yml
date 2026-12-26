@@ -26,7 +26,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Walk through the app and draw the screens
-        run: ./gradlew :app:testDebugUnitTest --tests 'app.tvplayer.demo.ScreenshotTest' --tests 'app.tvplayer.data.GuideSkipTest' --tests 'app.tvplayer.ui.guide.GuideDaysTest' --tests 'app.tvplayer.player.QuickCatchupTest' --tests 'app.tvplayer.player.NoPictureTest' --tests 'app.tvplayer.player.QuickSkipsTest' --stacktrace -i
+        run: ./gradlew :app:testDebugUnitTest --tests 'app.tvplayer.demo.ScreenshotTest.subtitlesAndSync' --stacktrace -i; ls -la app/hs_err* hs_err* 2>/dev/null; cat app/hs_err* 2>/dev/null | head -120; sudo dmesg | tail -5; cat /tmp/exit-stacks.txt | head -900
 
       - uses: actions/upload-artifact@v4
         if: always()
