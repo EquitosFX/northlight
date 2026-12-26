@@ -60,6 +60,10 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
+import app.tvplayer.ui.home.Tile
+import app.tvplayer.ui.home.LastHome
+import app.tvplayer.data.db.HistoryEntity
+import app.tvplayer.AppContainer
 import app.tvplayer.NorthlightApp
 import app.tvplayer.ui.AppRoot
 import app.tvplayer.ui.components.Dest
@@ -412,11 +416,11 @@ class ScreenshotTest {
     fun homeOpensAsItWasLastTime() {
         val file = File(app.noBackupFilesDir, "last-home.json")
         val now = System.currentTimeMillis()
-        fun channel(name: String, on: String, until: Long) = app.tvplayer.ui.home.Tile(title = name, caption = on, color = 0xFF2F7D50, channelKey = "1|x", until = until)
+        fun channel(name: String, on: String, until: Long) = Tile(title = name, caption = on, color = 0xFF2F7D50, channelKey = "1|x", until = until)
         file.writeText(
-            app.tvplayer.ui.home.LastHome(
+            LastHome(
                 day = java.time.LocalDate.now().toString(), hasTitles = true, progress = emptyList(),
-                history = listOf(app.tvplayer.data.db.HistoryEntity("1|kept", "Kept One", null, 7, 1, null, now)),
+                history = listOf(HistoryEntity("1|kept", "Kept One", null, 7, 1, null, now)),
                 heroFor = null, hero = null, recent = emptyList(), favourites = true,
                 channels = listOf(channel("Kept Channel", "Still On", now + 600_000), channel("Other Kept", "Long Over", now - 600_000)),
                 usual = emptyList(), myList = emptyList(), airing = emptyList(), christmas = emptyList(), suggestions = emptyList(),
@@ -424,7 +428,7 @@ class ScreenshotTest {
         )
         leaveTouchMode()
         // As if Skyfall had just been started.
-        val started = app.tvplayer.AppContainer(app).also { it.testResponder = app.container.testResponder }
+        val started = AppContainer(app).also { it.testResponder = app.container.testResponder }
         rule.mainClock.autoAdvance = false
         rule.setContent {
             AppTheme(themeId = ThemeId.SKYFALL) { AppRoot(themeId = ThemeId.SKYFALL, onThemeChange = {}, container = started, startAt = Dest.HOME) }
@@ -444,9 +448,9 @@ class ScreenshotTest {
         // Leaving keeps it as it now is.
         rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
         val until = System.currentTimeMillis() + 10_000
-        var kept: app.tvplayer.ui.home.LastHome? = null
+        var kept: LastHome? = null
         while (System.currentTimeMillis() < until) {
-            kept = app.tvplayer.ui.home.LastHome.read(file)
+            kept = LastHome.read(file)
             if (kept != null && kept.channels.none { it.title == "Kept Channel" }) break
             Thread.sleep(200)
         }
