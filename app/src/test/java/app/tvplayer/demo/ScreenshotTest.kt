@@ -2049,9 +2049,12 @@ class ScreenshotTest {
         settle(10)
         expectFocus("Resume", "Back on Home")
         press("ok")
-        play()
         settle(5)
-        expectShown("It came down off the ridge", "Opened again, the film still has its downloaded subtitles")
+        press("ok", "down")
+        moveTo("Subtitles", "right", step = "Along to Subtitles, the film opened again")
+        press("ok", "down")
+        expectFocus("BluRay.x264-LANTERN", "Opened again, the film still has its downloaded subtitles")
+        expectFocus("✓", "And they're still the ones chosen")
         runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("", "", "")); app.container.settings.setBackupPlayer(true) }
     }
 
