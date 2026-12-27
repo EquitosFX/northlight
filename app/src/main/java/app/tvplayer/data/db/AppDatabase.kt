@@ -380,4 +380,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun favourites(): FavouriteDao
     abstract fun metadata(): MetadataDao
     abstract fun history(): HistoryDao
+    abstract fun refresh(): RefreshDao
 }

@@ -182,13 +182,30 @@ fun AppRoot(
         controller.warm()
     }
 
+    // How many times Skyfall has been come back to (from another app, the Home button, or the TV being off):
+    // what's checked "each time Skyfall opens" is checked then too.
+    var returns by remember { mutableIntStateOf(0) }
+
     // Let go of the stream when the app goes into the background, and pick it up again on return.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, controller) {
+        var left = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> controller.onStop()
-                Lifecycle.Event.ON_START -> controller.onStart()
+                Lifecycle.Event.ON_STOP -> {
+                    left = true
+                    app.tvplayer.ui.components.Quiet.showing = false
+                    controller.onStop()
+                }
+                Lifecycle.Event.ON_START -> {
+                    app.tvplayer.ui.components.Quiet.showing = true
+                    if (left) {
+                        left = false
+                        app.tvplayer.ui.components.Quiet.backAt = android.os.SystemClock.uptimeMillis()
+                        returns++
+                    }
+                    controller.onStart()
+                }
                 else -> Unit
             }
         }
@@ -279,7 +296,7 @@ fun AppRoot(
     }
 
     // Guides, playlists, warm-up, update and subscription checks, all in the background.
-    BackgroundWork(container = container, guideMemory = guideMemory, onNotice = { notice = it })
+    BackgroundWork(container = container, guideMemory = guideMemory, returns = returns, onNotice = { notice = it })
 
     // Reminders: set from the guide and Sport, listed in My list, popping up as the programme starts.
     val reminders by container.myList.reminders.collectAsStateWithLifecycle()
@@ -758,6 +775,8 @@ fun AppRoot(
     }
     val lastWatched = history.firstOrNull()
 
+    // The heaviest background work waits until nothing is being watched.
+    LaunchedEffect(mode) { app.tvplayer.ui.components.Quiet.watching = mode == PlayerMode.FULL }
     // Background work also holds off while a channel is starting.
     LaunchedEffect(controller) {
         androidx.compose.runtime.snapshotFlow { controller.status }.collect { status ->

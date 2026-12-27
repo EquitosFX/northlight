@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
  * subscription is about to end. [onNotice] shows a message at the bottom of the screen.
  */
 @Composable
-internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.ui.guide.GuideMemory, onNotice: (String) -> Unit) {
+internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.ui.guide.GuideMemory, returns: Int, onNotice: (String) -> Unit) {
     val context = LocalContext.current
     // Bring TV guides up to date in the background, a few seconds after opening so the first
     // screens have the box to themselves while they appear.

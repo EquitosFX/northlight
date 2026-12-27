@@ -503,6 +503,15 @@ class ChannelsRepository(
     /** Takes a channel off Recent channels (it comes back next time it's watched). */
     suspend fun forgetWatched(key: String) = db.history().remove(key)
 
+    /**
+     * Lets go of what can be read again, as Skyfall is in the background and the box is short of memory:
+     * Android then has less reason to close it. (The channel list and Home's own rows are kept.)
+     */
+    fun giveBack() {
+        searchIndex = null
+        staleCache.clear()
+    }
+
     /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
     private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
 
