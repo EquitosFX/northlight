@@ -1044,7 +1044,20 @@ private fun ChannelListOverlay(
 ) {
     val colors = AppTheme.colors
     var showGroups by remember { mutableStateOf(false) }
-    val channels = controller.visibleChannels
+    val listed = controller.visibleChannels
+    // Favourites taken off while looking at Favourites stay in the list (without their star) until another
+    // group is chosen or it's closed, so the highlight keeps its place and a slip can be put right.
+    val favouritesSeen = remember(controller.group, showGroups) { HashSet<String>() }
+    val lineup = controller.lineup
+    val channels = remember(listed, favouritesSeen, lineup) {
+        if (controller.group == FAVOURITES_GROUP) {
+            favouritesSeen += listed.map { it.key }
+            if (listed.size == favouritesSeen.size) listed
+            else app.tvplayer.data.FavouriteOrder.sort(lineup.channels.filter { it.key in favouritesSeen })
+        } else {
+            listed
+        }
+    }
     val currentKey = controller.current?.key
     val startIndex = remember(channels) { channels.indexOfFirst { it.key == currentKey }.coerceAtLeast(0) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (startIndex - 3).coerceAtLeast(0))
@@ -1079,7 +1092,8 @@ private fun ChannelListOverlay(
     BackHandler { if (showGroups) showGroups = false else onDismiss() }
 
     // Put focus on the channel that is playing (or the first in a newly chosen group).
-    LaunchedEffect(channels, showGroups) {
+    // (Not each time the list itself changes: he may be part-way down it.)
+    LaunchedEffect(controller.group, showGroups, channels.isEmpty()) {
         if (!showGroups && channels.isNotEmpty()) {
             listState.scrollToItem((startIndex - 3).coerceAtLeast(0))
             withFrameNanos { }
@@ -1115,7 +1129,7 @@ private fun ChannelListOverlay(
         ) {
             Label(text = groupLabel(controller.group), style = AppType.headline)
             Label(
-                text = "${channels.size} channels · Left for groups · Right to add or remove a favourite",
+                text = "${listed.size} channels · Left for groups · Right to add or remove a favourite",
                 style = AppType.caption,
                 color = colors.textDim,
             )
