@@ -3047,7 +3047,8 @@ class LivePlayerController(
             while (isActive) {
                 delay(1_000)
                 val counters = player.videoDecoderCounters
-                val shouldMove = player.playbackState == Player.STATE_READY && player.playWhenReady &&
+                // (Not while the voice assistant has the sound: the player waits for it, and nothing's stuck.)
+                val shouldMove = player.isPlaying &&
                     status == PlaybackStatus.Playing && player.videoFormat != null &&
                     // Before there's been a picture at all, [watchForPicture] and [watchForFilmPicture] decide.
                     // (Nudging it then kept starting their wait again, and a film sat black for ever.)
