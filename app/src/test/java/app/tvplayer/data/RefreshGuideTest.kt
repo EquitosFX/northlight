@@ -169,4 +169,49 @@ class RefreshGuideTest {
         assertEquals(90 * 24, db.playlists().getBlocking(id)!!.programmeCount)
         for (c in 1..90) assertEquals((0 until 24).map { "$c at $it" }, titles(id, "c$c"))
     }
+
+    @Test fun upkeepDoesEachPlaylistOnceAndWaitsToBeLetIn() {
+        playlist(1, "North One" to "one")
+        answers["guide1.xml"] = guide(mapOf("one" to "North One"), listOf(programme("one", 2, "News")))
+        val id = add()
+        runBlocking { repo.upkeep(24) { throw AssertionError("Nothing is due") } }
+
+        // Both the playlist and its guide are due: the reload brings the guide, which isn't then done again.
+        val old = System.currentTimeMillis() - 30 * hour
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = old, guideRefreshedAt = old))
+        asked.clear()
+        runBlocking { repo.upkeep(24, onlyGuideGone = true) }
+        assertTrue("Its guide still has something to show, so it waits for the unhurried look", asked.isEmpty())
+        val told = ArrayList<Boolean>()
+        runBlocking {
+            repo.upkeep(24) { told += it }
+            repo.upkeep(24) { told += it }
+        }
+        assertEquals(listOf(false), told)
+        assertEquals(mapOf("list.m3u" to 1, "guide1.xml" to 1), asked.toMap())
+        assertEquals(ImportState.Idle, repo.importState.value)
+
+        // Run out, with reloads turned off: just the guide.
+        db.programmes().deleteForPlaylistBlocking(id)
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = old, guideRefreshedAt = old, programmeCount = 0))
+        File(dir, "guides.properties").delete()
+        asked.clear()
+        val fresh = PlaylistRepository(db, http, CoroutineScope(SupervisorJob() + Dispatchers.IO), guideDir = dir)
+        runBlocking { fresh.upkeep(0, onlyGuideGone = true) { told += it } }
+        assertEquals(listOf(false, true), told)
+        assertEquals(mapOf("guide1.xml" to 1), asked.toMap())
+        assertEquals(listOf("News"), titles(id, "one"))
+    }
+
+    @Test fun aReloadThatFailsIsNotTriedAtEveryTurn() {
+        playlist(1, "North One" to "one")
+        answers["guide1.xml"] = guide(mapOf("one" to "North One"), listOf(programme("one", 2, "News")))
+        val id = add()
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 1L))
+        answers.remove("list.m3u")
+        asked.clear()
+        runBlocking { repeat(3) { repo.upkeep(24) } }
+        assertEquals("Once, and its one more try", 2, asked["list.m3u"])
+        assertEquals(listOf("News"), titles(id, "one"))
+    }
 }

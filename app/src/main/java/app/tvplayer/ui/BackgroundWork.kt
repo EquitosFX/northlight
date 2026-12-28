@@ -5,6 +5,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import app.tvplayer.AppContainer
 import app.tvplayer.data.db.ChannelEntity
+import app.tvplayer.ui.components.Quiet
+import app.tvplayer.ui.components.attempt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -18,12 +20,26 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.ui.guide.GuideMemory, returns: Int, onNotice: (String) -> Unit) {
     val context = LocalContext.current
-    // Bring TV guides up to date in the background, a few seconds after opening so the first
-    // screens have the box to themselves while they appear.
-    LaunchedEffect(Unit) {
+    // Playlists and TV guides brought up to date, as often as Settings › Playlists says (looked at each time
+    // Skyfall is opened or come back to, and hourly). It's the heaviest thing Skyfall does, so it waits until
+    // nothing's being watched, or the TV is off; only a guide with nothing left to show is fetched at once.
+    LaunchedEffect(returns) {
+        val power = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        suspend fun upkeep(onlyGuideGone: Boolean) {
+            attempt {
+                container.playlists.upkeep(container.settings.autoRefreshHours.first(), onlyGuideGone) { guideGone ->
+                    Quiet.awaitUnhurried(evenWatching = guideGone) { !power.isInteractive }
+                }
+            }
+        }
+        // A few seconds first, so the first screens have the box to themselves while they appear.
         delay(6_000)
-        app.tvplayer.ui.components.Quiet.await()
-        container.playlists.refreshStaleGuides()
+        upkeep(onlyGuideGone = true)
+        delay(84_000)
+        while (true) {
+            upkeep(onlyGuideGone = false)
+            delay(3_600_000)
+        }
     }
     // Your provider's servers warmed as Skyfall opens (address looked up, a connection left waiting),
     // so the first channel starts as quickly as the rest. Tiny, and plays nothing.
@@ -36,30 +52,34 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
     // second or more on a TV box), so they open straight away rather than loading when first chosen.
     LaunchedEffect(Unit) {
         delay(3_000)
+        var first = true
         while (true) {
+            // Again only once nothing's being watched (or half an hour on): the player has the channels it needs.
+            if (!first) Quiet.awaitNotWatching(30 * 60_000L)
+            first = false
             val warmed = runCatching { container.channels.changeStamp() }.getOrNull()
             val warmedLogos = container.channels.logoVersion
             // Each step waits for a quiet moment: never while keys are being pressed or a channel is starting.
             runCatching {
                 // The TV guide first: its channel list and first screenful of programmes.
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 guideMemory.warmUp(container.channels)
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 container.channels.groups(ChannelEntity.KIND_SERIES)
                 container.channels.groups(ChannelEntity.KIND_MOVIE)
                 // Recently added, where Films and Series open.
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 container.channels.inGroup(ChannelEntity.KIND_MOVIE, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 container.channels.inGroup(ChannelEntity.KIND_SERIES, app.tvplayer.data.ChannelsRepository.RECENTLY_ADDED)
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 container.channels.sport()
                 // Every name, ready for searching.
-                app.tvplayer.ui.components.Quiet.await()
+                Quiet.await()
                 container.channels.prepareSearch()
             }
             // Logos for channels without one, looked up last so nothing waits for them.
-            app.tvplayer.ui.components.Quiet.await()
+            Quiet.await()
             runCatching { container.channels.findMissingLogos() }
             // How much memory Skyfall uses, and how much the box has left (shown in Settings' speed notes).
             runCatching {
@@ -81,18 +101,8 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
             }
         }
     }
-    // Playlists refresh by themselves as often as Settings › Playlists says (checked hourly).
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(90_000)
-            app.tvplayer.ui.components.Quiet.await()
-            container.playlists.refreshStale(container.settings.autoRefreshHours.first())
-            delay(3_600_000)
-        }
-    }
-
-    // Check for a newer build each time Skyfall opens (a few seconds in, once it's settled).
-    LaunchedEffect(Unit) {
+    // Check for a newer build each time Skyfall opens or is come back to (a few seconds in, once it's settled).
+    LaunchedEffect(returns) {
         delay(4_000)
         container.updates.checkOnOpening()
     }

@@ -260,20 +260,59 @@ class PlaylistRepository(
         adding.await()
     }
 
+    /** What [upkeep] would do for a playlist now. */
+    private enum class Due { RELOAD, GUIDE }
+
+    /** When each playlist's own reload was last tried: one that fails isn't tried again at every turn. */
+    private val reloadTried = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    private fun due(playlist: PlaylistEntity, maxAgeHours: Int): Due? {
+        // (Never loaded: still being added.)
+        val refreshed = playlist.refreshedAt ?: return null
+        if (playlist.id in removing.value) return null
+        val now = System.currentTimeMillis()
+        val partly = mark("partly.${playlist.id}")
+        val old = now - refreshed > maxAgeHours * 3_600_000L || (partly != null && now - partly > PARTLY_AGAIN)
+        if (maxAgeHours > 0 && old && now - (reloadTried[playlist.id] ?: 0L) > TRY_AGAIN) return Due.RELOAD
+        if (playlist.guideUrls.isBlank()) return null
+        val failures = mark("failures.${playlist.id}") ?: 0L
+        val guideDue = if (failures == 0L) {
+            now - guideCheckedAt(playlist) > GUIDE_MAX_AGE
+        } else {
+            // The last try failed: again within the hour, but not for ever.
+            now - (mark("tried.${playlist.id}") ?: 0L) > if (failures <= 3) TRY_AGAIN else GUIDE_MAX_AGE
+        }
+        return if (guideDue) Due.GUIDE else null
+    }
+
     /**
-     * Refreshes playlists not refreshed in the last [maxAgeHours], quietly, one after another.
-     * Called when the app starts and every hour while it runs.
+     * Brings playlists and guides up to date, quietly, one after another and each once: a playlist older than
+     * [maxAgeHours] is loaded again, which brings its guide (0: never); otherwise its guide is, if that's over
+     * 12 hours old. [ready] is waited for before each, and told whether that playlist's guide has nothing left
+     * to show, which is worth doing it sooner for. With [onlyGuideGone], those are the only ones done.
      */
-    fun refreshStale(maxAgeHours: Int) {
-        if (maxAgeHours <= 0) return
-        scope.launch(Dispatchers.IO) {
-            val cutoff = System.currentTimeMillis() - maxAgeHours * 3_600_000L
-            fun due(it: PlaylistEntity) = it.refreshedAt != null && it.refreshedAt < cutoff && it.id !in removing.value
-            for (stale in db.playlists().getAllBlocking().filter(::due)) {
-                turn.withLock {
-                    val playlist = db.playlists().getBlocking(stale.id)?.takeIf(::due) ?: return@withLock
-                    state.value = ImportState.Working(playlist.name, "Refreshing", 0)
-                    runCatching { quietly { importInto(playlist, Missing.KEEP) } }
+    suspend fun upkeep(maxAgeHours: Int, onlyGuideGone: Boolean = false, ready: suspend (guideGone: Boolean) -> Unit = {}) = withContext(Dispatchers.IO) {
+        for (id in db.playlists().getAllBlocking().filter { due(it, maxAgeHours) != null }.map { it.id }) {
+            val gone = db.refresh().nextProgrammeBlocking(id, System.currentTimeMillis()) == null
+            if (onlyGuideGone && !gone) continue
+            ready(gone)
+            turn.withLock {
+                // Looked at afresh: it may have been a while, or been done meanwhile.
+                val playlist = db.playlists().getBlocking(id) ?: return@withLock
+                val due = due(playlist, maxAgeHours) ?: return@withLock
+                state.value = ImportState.Working(playlist.name, "Refreshing", 0)
+                try {
+                    quietly {
+                        if (due == Due.RELOAD) {
+                            reloadTried[id] = System.currentTimeMillis()
+                            importInto(playlist, Missing.KEEP, quiet = true)
+                        } else {
+                            importGuide(playlist, quiet = true)
+                        }
+                    }
+                } catch (e: Exception) {
+                    // (Everything's as it was, and it's tried again next time.)
+                } finally {
                     settled()
                 }
             }
@@ -294,24 +333,11 @@ class PlaylistRepository(
                 while (db.channels().deleteBatchBlocking(playlistId, REMOVE_BATCH) > 0) Unit
                 db.playlists().deleteBlocking(playlistId)
                 added?.remove(playlistId)
+                guideMarks.keys.removeAll { it.toString().split('.').getOrNull(1) == playlistId.toString() }
+                saveGuideMarks()
             } finally {
                 removing.value = removing.value - playlistId
                 app.tvplayer.ui.components.Timing.note("Playlist removed", "${android.os.SystemClock.uptimeMillis() - started} ms")
-            }
-        }
-    }
-
-    /** Re-downloads any TV guide not updated in the last 12 hours. Called when the app starts. */
-    fun refreshStaleGuides() {
-        scope.launch(Dispatchers.IO) {
-            val cutoff = System.currentTimeMillis() - GUIDE_MAX_AGE
-            fun due(it: PlaylistEntity) = it.id !in removing.value && it.guideUrls.isNotBlank() && it.refreshedAt != null && guideCheckedAt(it) < cutoff
-            for (stale in db.playlists().getAllBlocking().filter(::due)) {
-                turn.withLock {
-                    val playlist = db.playlists().getBlocking(stale.id)?.takeIf(::due) ?: return@withLock
-                    runCatching { quietly { importGuide(playlist) } }
-                    settled()
-                }
             }
         }
     }
@@ -570,7 +596,7 @@ class PlaylistRepository(
      * an Xtream playlist's six lists (live, films and series, and their categories) together rather than
      * one after another, and nothing held up while the database is being written.
      */
-    private fun prefetch(playlist: PlaylistEntity): Map<String, Result<Downloaded>> {
+    private fun prefetch(playlist: PlaylistEntity, quiet: Boolean): Map<String, Result<Downloaded>> {
         val dir = roomyDir() ?: return emptyMap()
         val urls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
             val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
@@ -579,7 +605,7 @@ class PlaylistRepository(
         } else {
             listOf(playlist.address)
         }
-        return urls.zip(downloadAll(dir, "import-${playlist.id}", urls)).toMap()
+        return urls.zip(downloadAll(dir, "import-${playlist.id}", urls, quiet)).toMap()
     }
 
     /** Where downloads go, or null when there isn't room for them. */
@@ -589,17 +615,25 @@ class PlaylistRepository(
         return dir.takeIf { it.usableSpace >= ROOM_FOR_DOWNLOADS }
     }
 
-    /** Each of [urls] downloaded to a file in [dir], side by side; one that fails is asked for once more, after the rest. */
-    private fun downloadAll(dir: java.io.File, prefix: String, urls: List<String>): List<Result<Downloaded>> =
+    /**
+     * Each of [urls] downloaded to a file in [dir], side by side; one that fails is asked for once more, after
+     * the rest. [quiet]ly, fewer at a time and at low priority, so the picture and the menus get the box and the
+     * Wi-Fi first.
+     */
+    private fun downloadAll(dir: java.io.File, prefix: String, urls: List<String>, quiet: Boolean): List<Result<Downloaded>> =
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            val lanes = Semaphore(LANES)
-            urls.mapIndexed { index, url ->
-                async { lanes.withPermit { download(url, java.io.File(dir, "$prefix-$index.tmp")) } }
+            val lanes = Semaphore(if (quiet) QUIET_LANES else LANES)
+            fun get(index: Int): Result<Downloaded> {
+                val file = java.io.File(dir, "$prefix-$index.tmp")
+                return if (quiet) quietly { download(urls[index], file) } else download(urls[index], file)
+            }
+            urls.indices.map { index ->
+                async { lanes.withPermit { get(index) } }
             }.awaitAll().mapIndexed { index, first ->
                 if (first.isSuccess) return@mapIndexed first
                 // (By itself this time, after a breath: a provider that refuses several at once may well allow one.)
                 kotlinx.coroutines.delay(RETRY_DOWNLOAD_MILLIS)
-                download(urls[index], java.io.File(dir, "$prefix-$index.tmp"))
+                get(index)
             }
         }
 
@@ -628,14 +662,14 @@ class PlaylistRepository(
     }
 
     /** Loads [playlist] into the database, replacing what's there for it, and then its TV guide. Returns what to say about it. */
-    private fun importInto(playlist: PlaylistEntity, missing: Missing, onFailed: () -> Unit = {}): ImportState {
+    private fun importInto(playlist: PlaylistEntity, missing: Missing, quiet: Boolean = false, onFailed: () -> Unit = {}): ImportState {
         val playlistId = playlist.id
         val began = android.os.SystemClock.uptimeMillis()
         state.value = ImportState.Working(playlist.name, "Downloading", 0)
         var downloaded = began
         val batch = Batch(playlist, missing)
         val updated = try {
-            prefetched = prefetch(playlist)
+            prefetched = prefetch(playlist, quiet)
             downloaded = android.os.SystemClock.uptimeMillis()
             db.runInTransaction(
                 Callable {
@@ -688,7 +722,7 @@ class PlaylistRepository(
             notes += "This playlist doesn't name a TV guide."
         } else {
             try {
-                programmes = importGuide(updated)
+                programmes = importGuide(updated, quiet)
             } catch (e: Exception) {
                 notes += "The TV guide didn't load: ${explain(e)}"
             }
@@ -700,8 +734,9 @@ class PlaylistRepository(
     }
 
     /**
-     * Runs a background refresh at low priority, so the guide, menus and the channel playing get the
-     * TV box first and the refresh takes what's left. (Blocking work only: it stays on this thread.)
+     * Runs part of a background refresh at low priority, so the guide, menus and the channel playing get the
+     * TV box first and the refresh takes what's left. (Blocking work only: it stays on this thread, and
+     * downloads, on theirs, are each run this way too.)
      */
     private inline fun <T> quietly(block: () -> T): T {
         val tid = android.os.Process.myTid()
@@ -719,7 +754,7 @@ class PlaylistRepository(
      * and stores programmes from a week ago to a week ahead for the channels that matched.
      * Returns the number of programmes stored. If none of its guides can be read, everything stays as it was.
      */
-    private fun importGuide(playlist: PlaylistEntity): Int {
+    private fun importGuide(playlist: PlaylistEntity, quiet: Boolean): Int {
         val urls = playlist.guideUrls.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (urls.isEmpty()) return 0
         val began = android.os.SystemClock.uptimeMillis()
@@ -728,7 +763,7 @@ class PlaylistRepository(
         // Downloaded to files first (when there's room), so an unchanged guide can be recognised and
         // left as it is: no reading it again and rewriting every programme, which is the slow part.
         state.value = ImportState.Working(playlist.name, "TV guide", 0)
-        val files = roomyDir()?.let { downloadAll(it, "guide-$id", urls) }
+        val files = roomyDir()?.let { downloadAll(it, "guide-$id", urls, quiet) }
         try {
             val now = System.currentTimeMillis()
             val fingerprint = files?.let { guideFingerprint(playlist, it) }
@@ -1264,6 +1299,8 @@ class PlaylistRepository(
         const val ROOM_FOR_DOWNLOADS = 200L * 1024 * 1024
         /** How many are downloaded side by side (an Xtream playlist has six). */
         const val LANES = 6
+        /** The same for a refresh of Skyfall's own. */
+        const val QUIET_LANES = 2
         const val RETRY_DOWNLOAD_MILLIS = 1_500L
         /** Rows cleared at a time when removing a playlist. */
         const val REMOVE_BATCH = 20_000
@@ -1275,6 +1312,10 @@ class PlaylistRepository(
         /** How long an unchanged guide is left as it is before being stored again. */
         const val GUIDE_KEPT_UNCHANGED = 2 * DAY
         const val GUIDE_MAX_AGE = 12 * 3_600_000L
+        /** What failed is tried again at the next hourly look. */
+        const val TRY_AGAIN = 50 * 60_000L
+        /** A refresh that didn't get everything is done again after this long, rather than a day later. */
+        const val PARTLY_AGAIN = 4 * 3_600_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
     }
 }

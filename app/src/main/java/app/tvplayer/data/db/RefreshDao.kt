@@ -51,6 +51,10 @@ interface RefreshDao {
     @Query("SELECT DISTINCT channelGuideId FROM programmes WHERE playlistId = :playlistId AND start > :time")
     fun guideChannelsAfterBlocking(playlistId: Long, time: Long): List<String>
 
+    /** When some programme starts after [time], or null when a playlist's guide has run out (or was never there). */
+    @Query("SELECT start FROM programmes WHERE playlistId = :playlistId AND start > :time LIMIT 1")
+    fun nextProgrammeBlocking(playlistId: Long, time: Long): Long?
+
     /** The guide channels a playlist has programmes for (answered from the index alone). */
     @Query("SELECT DISTINCT channelGuideId FROM programmes WHERE playlistId = :playlistId")
     fun guideChannelsBlocking(playlistId: Long): List<String>
