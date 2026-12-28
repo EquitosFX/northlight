@@ -26,6 +26,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import app.tvplayer.core.player.KeptTrack
 import app.tvplayer.core.player.PictureRescue
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -638,11 +639,29 @@ class LivePlayerController(
         val key = titleKey() ?: return
         val name = if (type == C.TRACK_TYPE_AUDIO) AUDIO else SUBS
         val format = option?.group?.getTrackFormat(option.index)
-        val value = if (format == null) OFF else format.language.orEmpty() + SEP + format.label.orEmpty()
+        val value = if (option == null || format == null) OFF else describe(format, place(player.currentTracks.groups.filter { it.type == type }, option.group, option.index))
+            .save(sound = type == C.TRACK_TYPE_AUDIO)
         titlePrefs.edit().putString(name + key, value).apply()
     }
 
-    /** Chooses the audio and subtitles kept for what's playing, as each kind of track turns up. */
+    /** Which of a kind's tracks this is, counting along them all. */
+    private fun place(groups: List<Tracks.Group>, group: Tracks.Group?, index: Int): Int =
+        groups.indexOf(group).let { at -> if (at < 0) -1 else groups.take(at).sumOf { it.length } + index }
+
+    private fun describe(format: Format, place: Int) = KeptTrack(
+        language = format.language.orEmpty(),
+        label = format.label.orEmpty(),
+        kind = format.sampleMimeType.orEmpty(),
+        channels = format.channelCount.coerceAtLeast(0),
+        roles = format.roleFlags,
+        place = place,
+        forced = format.isForced(),
+        written = format.sampleMimeType !in PICTURE_SUBTITLES,
+    )
+
+    /** Only the lines in another language, which a film can carry beside the full subtitles. */
+    private fun Format.isForced() = selectionFlags and C.SELECTION_FLAG_FORCED != 0 || label?.contains("forced", ignoreCase = true) == true
+
     /** The written subtitles to use instead of a selected picture track in the same language, if any. */
     private fun preferWritten(groups: List<Tracks.Group>): Pair<Tracks.Group, Int>? {
         var selected: Format? = null
@@ -651,7 +670,7 @@ class LivePlayerController(
         if (picked.sampleMimeType !in PICTURE_SUBTITLES) return null
         for (group in groups) for (i in 0 until group.length) {
             val format = group.getTrackFormat(i)
-            if (group.isTrackSupported(i) && format.sampleMimeType !in PICTURE_SUBTITLES && format.language == picked.language) return group to i
+            if (group.isTrackSupported(i) && format.sampleMimeType !in PICTURE_SUBTITLES && format.language == picked.language && format.isForced() == picked.isForced()) return group to i
         }
         return null
     }
@@ -659,6 +678,7 @@ class LivePlayerController(
     /** (The player puts a number in front of the marks it's given.) */
     private fun Format.isAdded(mark: String) = id == mark || id?.endsWith(":$mark") == true
 
+    /** Chooses the audio and subtitles kept for what's playing, as each kind of track turns up. */
     private fun applyRememberedTracks(tracks: Tracks) {
         val key = titleKey() ?: return
         val params = player.trackSelectionParameters.buildUpon()
@@ -694,19 +714,14 @@ class LivePlayerController(
                 }
                 continue
             }
-            val language = saved.substringBefore(SEP)
-            val label = saved.substringAfter(SEP, "")
+            val kept = KeptTrack.read(saved)
             var best: Pair<Tracks.Group, Int>? = null
             var bestScore = 0
             for (group in groups) {
                 for (i in 0 until group.length) {
                     if (!group.isTrackSupported(i)) continue
-                    val format = group.getTrackFormat(i)
-                    var score = 0
-                    if (language.isNotEmpty() && format.language.equals(language, ignoreCase = true)) score += 4
-                    if (label.isNotEmpty() && format.label == label) score += 2
-                    // Between equals, written subtitles (styled as set) over pictures of text.
-                    if (score > 0 && type == C.TRACK_TYPE_TEXT && format.sampleMimeType !in PICTURE_SUBTITLES) score += 1
+                    val track = describe(group.getTrackFormat(i), place(groups, group, i))
+                    val score = if (type == C.TRACK_TYPE_AUDIO) kept.soundMatch(track) else kept.subtitleMatch(track)
                     if (score > bestScore) {
                         bestScore = score
                         best = group to i
@@ -3419,7 +3434,7 @@ class LivePlayerController(
         const val COPY = "copy|"
         const val SUBS = "subs|"
         const val OFF = "off"
-        const val SEP = "\u0001"
+        const val SEP = KeptTrack.SEP
         const val MAX_BOOST_DB = 12
         const val PICK = "pick|"
         const val SEEN = "seen|"
