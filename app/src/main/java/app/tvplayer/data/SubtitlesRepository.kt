@@ -5,6 +5,7 @@ import app.tvplayer.core.subtitles.OpenSubtitles
 import app.tvplayer.core.subtitles.SubtitleFit
 import app.tvplayer.core.subtitles.SubtitleQuery
 import app.tvplayer.core.subtitles.SubtitleResult
+import app.tvplayer.core.subtitles.SubtitleFile
 import app.tvplayer.core.subtitles.SubtitlesException
 import app.tvplayer.core.tmdb.TitleCleaner
 import app.tvplayer.data.db.ChannelEntity
@@ -24,12 +25,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * own API key (and account, if they added one).
  */
 class SubtitlesRepository(
-    context: Context,
+    private val context: Context,
     private val http: OkHttpClient,
     private val settings: SettingsRepository,
     private val metadata: MetadataRepository,
 ) {
-    private val dir = File(context.cacheDir, "subtitles")
+    /** (Not in the cache, which Android empties when it's short of room: subtitles vanished from films that had them.) */
+    private val dir by lazy { File(context.filesDir, "subtitles") }
+
+    /** Where they were kept before; films that had some still find them there. */
+    private val oldDir by lazy { File(context.cacheDir, "subtitles") }
     private var token: String? = null
     private var tokenFor: String? = null
 
@@ -49,19 +54,40 @@ class SubtitlesRepository(
         find(query).ifEmpty { OpenSubtitles.byName(query)?.let(::find).orEmpty() }
     }
 
-    /** Downloads [result] and returns the subtitle file. */
+    /** The file for [result]: the one here already, or else downloaded (each download counts towards the day's allowance). */
     suspend fun download(result: SubtitleResult): File = withContext(Dispatchers.IO) {
-        val account = account()
-        val body = OpenSubtitles.downloadBody(result.fileId).toRequestBody(JSON)
-        val link = OpenSubtitles.parseDownloadLink(call(account, Request.Builder().url("${OpenSubtitles.BASE}/download").post(body)))
+        val name = "${result.fileId}.srt"
+        val file = File(dir, name)
+        if (file.length() > 0) return@withContext file
+        val before = runCatching { SubtitleFile.read(File(oldDir, name).readBytes(), result.language) }.getOrNull()?.takeIf(SubtitleFile::hasLines)
+        val text = before ?: SubtitleFile.read(fetch(result), result.language)
+        if (!SubtitleFile.hasLines(text)) throw SubtitlesException("The subtitle file was empty.")
+        // Written in full under another name first: as it's kept and used again, half a file must never pass for one.
         dir.mkdirs()
-        val file = File(dir, "${result.fileId}.srt")
-        http.newCall(Request.Builder().url(link).header("User-Agent", OpenSubtitles.USER_AGENT).build()).execute().use { response ->
-            if (!response.isSuccessful) throw SubtitlesException("The subtitle file couldn't be downloaded (${response.code}).")
-            file.writeBytes(response.body?.bytes() ?: ByteArray(0))
-        }
-        if (file.length() == 0L) throw SubtitlesException("The subtitle file was empty.")
+        val part = File(dir, "$name.part")
+        part.writeText(text)
+        if (!part.renameTo(file)) throw SubtitlesException("The subtitle file couldn't be saved.")
+        runCatching { clearOld() }
         file
+    }
+
+    private suspend fun fetch(result: SubtitleResult): ByteArray {
+        val body = OpenSubtitles.downloadBody(result.fileId).toRequestBody(JSON)
+        val link = OpenSubtitles.parseDownloadLink(call(account(), Request.Builder().url("${OpenSubtitles.BASE}/download").post(body)))
+        return http.newCall(Request.Builder().url(link).header("User-Agent", OpenSubtitles.USER_AGENT).build()).execute().use { response ->
+            if (!response.isSuccessful) throw SubtitlesException("The subtitle file couldn't be downloaded (${response.code}).")
+            response.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    /** Lets go of files from months ago that no film or episode has any more. */
+    private fun clearOld() {
+        val before = System.currentTimeMillis() - KEEP_MILLIS
+        val old = dir.listFiles().orEmpty().filter { it.lastModified() < before }
+        if (old.isEmpty()) return
+        // (Each title's downloaded files are listed among the choices kept for it, by LivePlayerController.)
+        val used = context.getSharedPreferences("per_title", Context.MODE_PRIVATE).all.values.filterIsInstance<String>()
+        old.filter { file -> used.none { file.name in it } }.forEach { it.delete() }
     }
 
     private suspend fun account(): OpenSubtitlesAccount {
@@ -158,5 +184,8 @@ class SubtitlesRepository(
 
     private companion object {
         val JSON = "application/json".toMediaType()
+
+        /** How long a file is kept once no title has it: 90 days. */
+        const val KEEP_MILLIS = 90L * 24 * 60 * 60 * 1_000
     }
 }

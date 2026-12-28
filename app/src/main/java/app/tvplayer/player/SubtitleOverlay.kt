@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import app.tvplayer.R
+import app.tvplayer.core.subtitles.SubtitleFile
 import app.tvplayer.data.SubtitleLook
 
 /**
@@ -96,21 +97,38 @@ fun SubtitleOverlay(cues: List<Cue>, look: SubtitleLook, modifier: Modifier = Mo
             )
         }
 
-        val lines = cues.filter { it.bitmap == null && !it.text.isNullOrBlank() }
+        val lines = cues.filter { it.bitmap == null && !it.text.isNullOrBlank() && !SubtitleFile.isDrawing(it.text ?: "") }
         if (lines.isEmpty()) return@BoxWithConstraints
-        // Subtitles placed in the top part of the picture (to keep clear of on-screen text) stay up there.
-        val atTop = lines.all { it.lineType == Cue.LINE_TYPE_FRACTION && it.line != Cue.DIMEN_UNSET && it.line < 0.4f }
+        // Each goes where it was meant for: a sign translated at the top doesn't bring what's being said up
+        // with it, nor come down to join it.
+        val (above, below) = lines.partition { isAtTop(it.line, it.lineType) }
         val fontSize = with(LocalDensity.current) { (height * BASE_SIZE * (look.size / 100f)).toSp() }
-        Column(
-            modifier = Modifier
-                .align(if (atTop) Alignment.TopCenter else Alignment.BottomCenter)
-                .padding(top = height * 0.06f, bottom = height * liftFraction(look.lift))
-                .fillMaxWidth(0.86f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            for (cue in lines) SubtitleText(cue.text ?: "", look, fontSize, height)
+        for ((group, place) in listOf(above to Alignment.TopCenter, below to Alignment.BottomCenter)) {
+            if (group.isEmpty()) continue
+            Column(
+                modifier = Modifier
+                    .align(place)
+                    .padding(top = height * 0.06f, bottom = height * liftFraction(look.lift))
+                    .fillMaxWidth(0.86f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                for (cue in group) SubtitleText(cue.text ?: "", look, fontSize, height)
+            }
         }
     }
+}
+
+/**
+ * Whether a subtitle was placed in the top part of the picture, to keep clear of names and scores at the
+ * bottom: by how far down it is, or (American captions, some web ones) by its row of the 15, counted from
+ * the top; rows counted from the bottom are below nought.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun isAtTop(line: Float, lineType: Int): Boolean = when {
+    line == Cue.DIMEN_UNSET -> false
+    lineType == Cue.LINE_TYPE_FRACTION -> line < 0.4f
+    lineType == Cue.LINE_TYPE_NUMBER -> line >= 0f && line <= 7f
+    else -> false
 }
 
 /** One subtitle in [look]: the outline (if any) drawn first, then the text with its shadow. */
