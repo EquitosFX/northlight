@@ -10,7 +10,7 @@ import app.tvplayer.data.MyListRepository
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.fadeIntoBackground
-import androidx.activity.compose.BackHandler
+import app.tvplayer.ui.components.PageBack
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.offset
@@ -114,7 +114,7 @@ internal fun FilmPane(
     EntryPoint(firstButton)
     val autoFocus = LocalAutoFocus.current
 
-    BackHandler { onBack() }
+    PageBack { onBack() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
         if (autoFocus()) runCatching { firstButton.requestFocus() }

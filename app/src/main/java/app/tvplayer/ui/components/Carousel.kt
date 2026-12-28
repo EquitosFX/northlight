@@ -129,15 +129,6 @@ fun Modifier.carouselTile(carousel: Carousel, index: Int, start: Int = 0): Modif
 @OptIn(ExperimentalFoundationApi::class)
 fun readyRow(index: Int = 0, offset: Int = 0): LazyListState = LazyListState(index, offset, LazyListPrefetchStrategy(TILES_ACROSS))
 
-/** [readyRow], remembered (its place too, once it has scrolled out of sight). */
-@Composable
-fun rememberReadyRow(): LazyListState = rememberSaveable(
-    saver = androidx.compose.runtime.saveable.listSaver(
-        save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
-        restore = { readyRow(it[0], it[1]) },
-    ),
-) { readyRow() }
-
 /** About how many tiles show across a TV. */
 private const val TILES_ACROSS = 7
 

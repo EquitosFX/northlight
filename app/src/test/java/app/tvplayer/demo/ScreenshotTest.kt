@@ -3,6 +3,7 @@ package app.tvplayer.demo
 import app.tvplayer.data.db.ProgrammeEntity
 import app.tvplayer.data.db.ProgressEntity
 import app.tvplayer.data.db.PlaylistEntity
+import app.tvplayer.ui.components.FailedPictures
 import app.tvplayer.ui.components.PosterCopies
 import app.tvplayer.ui.components.NotWhileFlyingPast
 import app.tvplayer.player.CallSteps
@@ -570,6 +571,184 @@ class ScreenshotTest {
         expectShown("Next episode", "The episode after a finished one waits in Continue watching")
     }
 
+    /** A category always opens at its first poster, however far down the last one was left; Back returns to the same view. */
+    @Test fun categoriesOpenAtTheTop() {
+        runBlocking(Dispatchers.IO) {
+            val db = app.container.database
+            val pid = db.playlists().getAllBlocking().first().id
+            db.channels().insertAllBlocking(
+                listOf("Aardvark tales" to "Aard", "Badger tales" to "Badger").flatMapIndexed { g, (group, word) ->
+                    (1..80).map { n ->
+                        val name = "$word ${n.toString().padStart(3, '0')}"
+                        ChannelEntity(
+                            playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = name, baseName = name,
+                            variantKey = name.lowercase(), quality = 1, url = "http://demo.invalid/movie/${5000 + g * 100 + n}.mkv",
+                            remoteId = 5000L + g * 100 + n, logo = null, groupName = group, number = 0, guideId = null, epgId = null,
+                            position = 5000 + g * 100 + n,
+                        )
+                    }
+                },
+            )
+            db.playlists().updateBlocking(db.playlists().getBlocking(pid)!!.copy(refreshedAt = System.currentTimeMillis()))
+        }
+        open(Dest.FILMS)
+        press("right")
+        moveTo("Aardvark tales", "down", max = 20, step = "Down the categories")
+        settle()
+        press("right")
+        repeat(9) { press("down") }
+        val far = focusedText()
+        if (far.contains("Aard 001")) problems += "Down should have moved through the posters"
+        press("ok", "back")
+        if (focusedText() != far) problems += "Back should return to \"$far\", but it was \"${focusedText()}\""
+        repeat(8) { if (!focusedText().contains("Aardvark tales")) press("left") }
+        press("down")
+        expectFocus("Badger tales", "The next category")
+        settle()
+        expectShown("Badger 001", "A category opens at its first poster")
+    }
+
+    /** The last of nine seasons, chosen the moment the page opens, before its row has been made. */
+    @Test fun seriesLastSeasonAtOnce() {
+        open(Dest.SERIES)
+        press("right", "right")
+        press("ok", rounds = 1)
+        settle(2)
+        repeat(8) { if (!focusedText().contains("▾")) press("left", rounds = 1) }
+        press("ok", rounds = 1)
+        moveTo("Season 9", "down", max = 10, step = "Down the season list")
+        press("ok")
+        expectShown("SEASON 9 · EPISODE 1", "The last season can be chosen at once")
+        if (focusCount() == 0) problems += "The highlight should be on an episode"
+        press("up")
+        expectShown("SEASON 8 · EPISODE", "Up goes back a season")
+    }
+
+    /** Taps a direction [times] times, [gap] ms apart, as a quick thumb does. */
+    private fun quickTaps(code: Int, times: Int, gap: Long = 100) {
+        rule.runOnUiThread {
+            val t = android.os.SystemClock.uptimeMillis()
+            for (i in 0 until times) {
+                sendKey(android.view.KeyEvent(t + i * gap, t + i * gap, android.view.KeyEvent.ACTION_DOWN, code, 0))
+                sendKey(android.view.KeyEvent(t + i * gap, t + i * gap + 40, android.view.KeyEvent.ACTION_UP, code, 0))
+            }
+        }
+        settle()
+    }
+
+    /** Back from a poster on Home returns to that poster, not to the Films or Series library. */
+    @Test fun homePosterBackReturnsToIt() {
+        open(Dest.HOME)
+        press("right")
+        moveTo("Signal Lost", "down", max = 10, step = "Down to the suggestions")
+        press("ok")
+        expectHidden("Because you watched Ember Valley", "A suggestion opens its page")
+        press("back")
+        expectFocus("Signal Lost", "Back from its page returns to the poster on Home")
+        expectPanel(open = false, step = "Back on Home")
+    }
+
+    /** A title from an actor's page: Back returns to the actor, then to the film before. */
+    @Test fun actorTitleBackReturnsToTheActor() {
+        open(Dest.FILMS)
+        press("right", "right", "right", "ok")
+        expectFocus("Play", "Opening a film")
+        press("down", "ok")
+        expectShown("in your playlists", "The actor's page")
+        press("ok")
+        expectHidden("in your playlists", "A title of theirs opens")
+        press("back")
+        expectShown("in your playlists", "Back returns to the actor")
+        press("back")
+        expectFocus("Play", "Back again returns to the film")
+        press("back")
+        expectFocus("Harbour of Glass", "And again to its poster")
+    }
+
+    /** Quick taps down the menu stop where they stop, and OK goes into that section. */
+    @Test fun menuQuickTaps() {
+        open(Dest.HOME)
+        quickTaps(android.view.KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        expectFocus("Films", "Three quick taps down from Home")
+        press("ok")
+        expectPanel(open = false, step = "OK goes into Films")
+        expectHidden("CARRY ON WATCHING", "Films is what opened")
+    }
+
+    /** Removing a reminder leaves the highlight on something. */
+    @Test fun reminderRemovedKeepsHighlight() {
+        val now = System.currentTimeMillis()
+        for ((i, name) in listOf("Quiz at Nine", "Late Film").withIndex()) app.container.myList.toggleReminder(
+            Reminder("1|meridian one", "Meridian One", null, name, now + (i + 1) * 3_600_000, now + (i + 2) * 3_600_000),
+        )
+        open(Dest.MY_LIST)
+        press("right")
+        moveTo("Quiz at Nine", "down", step = "Down to the first reminder")
+        press("right", "ok")
+        expectHidden("Quiz at Nine", "Removed")
+        expectFocus("Late Film", "The highlight goes to the next reminder")
+        press("right", "ok")
+        if (focusCount() == 0) problems += "After removing the last reminder something should be highlighted"
+    }
+
+    /** A section of Settings opens at its top, however far down the one before was scrolled. */
+    @Test fun settingsSectionsOpenAtTheirTop() {
+        open(Dest.SETTINGS)
+        press("right", "right")
+        repeat(8) { press("down") }
+        press("left")
+        expectFocus("Playlists", "Left returns to the section's name")
+        press("down")
+        val top = rule.onAllNodesWithText("TV guide").fetchSemanticsNodes().minOfOrNull { n -> n.boundsInRoot.top }
+        val heading = rule.onAllNodesWithText("TV guide").fetchSemanticsNodes().filter { it.boundsInRoot.left > 500f && it.boundsInRoot.height > 0f }
+        if (heading.isEmpty()) problems += "The TV guide section should open with its heading showing (top $top)"
+    }
+
+    /** Down moves the highlight in the very next picture drawn, not a few later. */
+    @Test fun guideHighlightMovesAtOnce() {
+        open(Dest.GUIDE)
+        press("right", "ok")
+        val from = focusedChannel()
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.runOnUiThread {
+                val t = android.os.SystemClock.uptimeMillis()
+                sendKey(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN, 0))
+                sendKey(android.view.KeyEvent(t, t + 20, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN, 0))
+            }
+            rule.mainClock.advanceTimeByFrame()
+            if (focusedChannel() == from) problems += "Down should move the highlight in the next frame, but it was still on \"$from\""
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        settle()
+        if (focusCount() == 0) problems += "After Down, a programme should be highlighted"
+    }
+
+    /** Choosing another day never says "No programme information" while its programmes are being read. */
+    @Test fun guideDayChangeSaysNothingFalse() {
+        open(Dest.GUIDE)
+        press("right", "ok", "up", "right")
+        fun saying() = rule.onAllNodesWithText("No programme information", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size
+        val before = saying()
+        var most = 0
+        val target = rule.onNode(isFocused())
+        rule.mainClock.autoAdvance = false
+        try {
+            target.performKeyInput { pressKey(Key.DirectionCenter) }
+            repeat(40) {
+                rule.mainClock.advanceTimeBy(16)
+                Thread.sleep(4)
+                most = maxOf(most, saying())
+            }
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        settle()
+        val after = saying()
+        if (most > maxOf(before, after)) problems += "Changing day: $most channels briefly said they had no programmes ($before before, $after after)"
+    }
+
     @Test fun recents() {
         open(Dest.RECENTS)
         expectShown("Recent channels", "Recents")
@@ -591,6 +770,8 @@ class ScreenshotTest {
         expectShown("Season 1", "An episode from Recents opens its series page")
         expectShown("Cold Case", "The series page lists the episodes")
         shot("05a-recents-episode-opens-series")
+        press("back")
+        expectFocus("Cobalt Street", "Back from the series page returns to its tile")
     }
 
     @Test fun guide() {
@@ -1025,6 +1206,7 @@ class ScreenshotTest {
         val loader = app.newImageLoader()
         if (loader.components.interceptors.none { it === SmallerPictures }) problems += "Picture loader should fetch TMDB pictures at the size shown"
         if (loader.components.interceptors.none { it === PosterCopies }) problems += "Picture loader should keep small copies of provider pictures"
+        if (loader.components.interceptors.firstOrNull() !== FailedPictures) problems += "Pictures that can't be had should be dealt with first of all"
         if (loader.components.interceptors.lastOrNull() !== NotWhileFlyingPast) problems += "Pictures flying past should be held back last of all"
         PictureStats.waited.set(9)
         PictureStats.stayed.set(2)
@@ -1509,6 +1691,8 @@ class ScreenshotTest {
         rule.onNodeWithText("Remove from Continue watching").performClick()
         settle()
         expectHidden("Cobalt Street · S1 E3", "Removed from Continue watching straight from Home")
+        if (focusCount() == 0) problems += "After removing a tile, the next should be highlighted"
+        expectPanel(open = false, step = "After removing a tile")
     }
 
     /** Quit part-way through the questions. */

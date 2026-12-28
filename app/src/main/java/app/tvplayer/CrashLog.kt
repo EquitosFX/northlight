@@ -34,7 +34,7 @@ object CrashLog {
     }
 
     /** Starts a note about something that didn't close Skyfall. */
-    private const val KEPT_GOING = "Skyfall carried on: only a job in the background stopped."
+    const val KEPT_GOING = "Skyfall carried on: only a job in the background stopped."
 
     /**
      * Crashes inside the video and sound engines (VLC, FFmpeg) and "not responding" freezes don't go

@@ -14,7 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.MyListRepository
-import androidx.activity.compose.BackHandler
+import app.tvplayer.ui.components.PageBack
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -320,7 +320,7 @@ internal fun SeriesPane(
             runCatching { seasonPicker.requestFocus() }
         }
     }
-    BackHandler {
+    PageBack {
         if (seasonsOpen) closeSeasons() else onBack()
     }
 

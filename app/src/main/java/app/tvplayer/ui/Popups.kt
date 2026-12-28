@@ -18,7 +18,8 @@ import app.tvplayer.ui.theme.AppType
 internal fun CrashReport(text: String, onDismiss: () -> Unit) {
     val colors = AppTheme.colors
     app.tvplayer.ui.components.AppDialog(
-        title = "Skyfall closed unexpectedly last time",
+        // (A job in the background stopping isn't the app closing, and the note says so.)
+        title = if (text.startsWith(app.tvplayer.CrashLog.KEPT_GOING)) "Something went wrong in the background" else "Skyfall closed unexpectedly last time",
         width = 720.dp,
         onDismiss = onDismiss,
         buttons = listOf(app.tvplayer.ui.components.DialogButton("OK", primary = true, onClick = onDismiss)),
