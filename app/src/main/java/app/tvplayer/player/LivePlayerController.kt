@@ -754,8 +754,13 @@ class LivePlayerController(
             sleepAt = null
             return
         }
-        val at = System.currentTimeMillis() + minutes * 60_000L
+        sleepUntil(System.currentTimeMillis() + minutes * 60_000L)
+    }
+
+    private fun sleepUntil(at: Long) {
         sleepAt = at
+        sleepJob?.cancel()
+        sleepWarning = false
         sleepJob = scope.launch {
             delay((at - System.currentTimeMillis() - 60_000L).coerceAtLeast(0))
             sleepWarning = true
@@ -2268,6 +2273,9 @@ class LivePlayerController(
     /** The app came back: pick the stream up again at the live point. */
     fun onStart() {
         awakeSince = android.os.SystemClock.uptimeMillis()
+        // The sleep timer doesn't count while the box itself is asleep. Its time has gone by: that was last
+        // night's. Otherwise it's set again for what's left.
+        sleepAt?.let { at -> if (at <= System.currentTimeMillis()) cancelSleep() else sleepUntil(at) }
         if (!stopped) return
         stopped = false
         // The backup player carries on by itself.
