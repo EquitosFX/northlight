@@ -37,7 +37,12 @@ import java.util.Locale
 
 /** Settings › Backup and restore: on this Shield, and to or from a phone over the home network. */
 @Composable
-fun BackupPane(backup: BackupRepository, boxCopy: app.tvplayer.data.BoxCopy? = null) {
+fun BackupPane(
+    backup: BackupRepository,
+    boxCopy: app.tvplayer.data.BoxCopy? = null,
+    /** The code this box syncs with, if it does. */
+    syncCode: () -> String? = { null },
+) {
     val colors = AppTheme.colors
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
@@ -46,7 +51,7 @@ fun BackupPane(backup: BackupRepository, boxCopy: app.tvplayer.data.BoxCopy? = n
     var phoneStatus by remember { mutableStateOf<String?>(null) }
     // The phone page runs only while this pane is open.
     DisposableEffect(Unit) {
-        val server = BackupServer(backup, scope) { event -> phoneStatus = event }
+        val server = BackupServer(backup, scope, syncCode) { event -> phoneStatus = event }
         address = server.start()
         onDispose { server.stop() }
     }

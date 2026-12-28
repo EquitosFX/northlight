@@ -256,7 +256,7 @@ fun SettingsScreen(
                     SettingsSection.APPEARANCE -> AppearancePane(themeId = themeId, onThemeChange = onThemeChange, settings = settings, themes = true, guide = false)
                     SettingsSection.BACKUP -> {
                         sync?.let { SyncPane(it) }
-                        backup?.let { BackupPane(it, boxCopy) }
+                        backup?.let { BackupPane(it, boxCopy, syncCode = { sync?.code?.value }) }
                     }
                     SettingsSection.UPDATES -> {
                         UpdatesPane(updates = updates)
