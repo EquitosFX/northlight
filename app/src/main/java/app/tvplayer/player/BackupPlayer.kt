@@ -304,7 +304,10 @@ fun BackupPlayerLayer(
 
     DisposableEffect(engine) {
         if (engine == null) return@DisposableEffect onDispose { }
-        if (layout != null) engine.ask { it.attachViews(layout, null, false, false) }
+        // (With a layer of its own for subtitles, VLC should draw straight to the screen: quicker, and HDR
+        // kept. Off until it has been tried on the boxes.)
+        val subtitleLayer = context.getSharedPreferences("backup_player", android.content.Context.MODE_PRIVATE).getBoolean("subtitle_layer", false)
+        if (layout != null) engine.ask { it.attachViews(layout, null, subtitleLayer, false) }
         when (stream.fit) {
             PictureFit.WHOLE -> Unit
             PictureFit.ZOOM -> engine.ask { it.setVideoScale(MediaPlayer.ScaleType.SURFACE_FIT_SCREEN) }
