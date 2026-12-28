@@ -33,6 +33,7 @@ class RecorderTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val server = ServerSocket(0, 10, InetAddress.getLoopbackAddress())
+    private val open = Collections.synchronizedList(ArrayList<java.net.Socket>())
     private val asked = Collections.synchronizedList(ArrayList<Long>())
     private val address = "http://127.0.0.1:${server.localPort}/live/1.ts"
 
@@ -41,6 +42,8 @@ class RecorderTest {
         runCatching {
             while (true) {
                 val socket = server.accept()
+                // (Held on to: one nobody has any more is closed by the clean-up, and that's not going quiet.)
+                open += socket
                 val lines = socket.getInputStream().bufferedReader()
                 while (!lines.readLine().isNullOrEmpty()) Unit
                 asked += System.nanoTime() / 1_000_000
@@ -68,6 +71,7 @@ class RecorderTest {
 
     @After fun close() {
         server.close()
+        open.forEach { runCatching { it.close() } }
         scope.cancel()
     }
 
