@@ -8,6 +8,8 @@ import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.core.sync.SyncEntry
 import app.tvplayer.core.sync.SyncLock
 import app.tvplayer.core.sync.SyncMerge
+import app.tvplayer.core.sync.SyncNames
+import app.tvplayer.core.sync.SyncState
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.FavouriteEntity
 import app.tvplayer.data.db.ProgressEntity
@@ -34,10 +36,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,7 +47,6 @@ import java.io.File
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -365,42 +364,24 @@ class SyncRepository(
 
     // ---- This box's state ----
 
-    private class State(
-        val favourites: Map<String, SyncEntry>,
-        val order: Map<String, SyncEntry>,
-        val list: Map<String, SyncEntry>,
-        val progress: Map<String, SyncEntry>,
-    )
-
-    /** Which playlist a portable name ("a1b2c3d4e5|channel") is on this box, by its address and user. */
-    private suspend fun playlistTags(): Map<Long, String> = db.playlists().getAllBlocking().associate { p ->
-        val text = listOf(p.type, p.address.trim().trimEnd('/').lowercase(), p.username.orEmpty().trim()).joinToString("|")
-        p.id to MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).take(5).joinToString("") { "%02x".format(it) }
-    }
-
-    private fun portable(key: String, tags: Map<Long, String>): String? {
-        val id = key.substringBefore('|').toLongOrNull() ?: return null
-        return (tags[id] ?: return null) + "|" + key.substringAfter('|')
-    }
-
-    private fun local(key: String, ids: Map<String, Long>): String? =
-        ids[key.substringBefore('|')]?.let { "$it|" + key.substringAfter('|') }
+    /** The names this box's channels go by between boxes. */
+    private suspend fun names() = SyncNames(db.playlists().getAllBlocking().associate { it.id to SyncNames.tag(it.type, it.address, it.username) })
 
     /** This box's state with its own changes since last time stamped in. */
-    private suspend fun refresh(): State {
+    private suspend fun refresh(): SyncState {
         val now = System.currentTimeMillis()
-        val tags = playlistTags()
-        val mine = tags.values.toSet()
+        val names = names()
+        val mine = names.tags.values.toSet()
         val owns: (String) -> Boolean = { it.substringBefore('|') in mine }
-        val favourites = db.favourites().allKeys().mapNotNull { portable(it, tags) }.associateWith { "" }
-        val order = FavouriteOrder.order.value.mapNotNull { portable(it, tags) }
+        val favourites = db.favourites().allKeys().mapNotNull(names::portable).associateWith { "" }
+        val order = FavouriteOrder.order.value.mapNotNull(names::portable)
         val list = myList.watchlist.value.associate { it.key to MyListJson.encodeWatchlist(listOf(it)) }
         val places = db.progress().all()
         val progress = places.associate { it.url to encodeProgress(it) }
         val addedAt = myList.watchlist.value.associate { it.key to it.addedAt }
         val updatedAt = places.associate { it.url to it.updatedAt }
         val week = now - PRUNE_MILLIS
-        val state = State(
+        val state = SyncState(
             favourites = SyncMerge.prune(SyncMerge.stamp(load("favourites"), favourites, now, owns = owns), week),
             order = SyncMerge.stamp(load("order"), if (order.isEmpty()) emptyMap() else mapOf("order" to order.joinToString("\n")), now),
             list = SyncMerge.prune(SyncMerge.stamp(load("list"), list, now, stampOf = { key, _ -> addedAt[key] ?: now }), week),
@@ -410,47 +391,31 @@ class SyncRepository(
         return state
     }
 
-    private fun snapshot(state: State): JsonObject = buildJsonObject {
-        put("box", boxName)
-        put("fav", SyncMerge.encode(state.favourites))
-        put("order", SyncMerge.encode(state.order))
-        put("list", SyncMerge.encode(state.list))
-        put("prog", SyncMerge.encode(state.progress))
-        put("habits", buildJsonObject { ViewingHabits.export().forEach { (k, v) -> put(k, v) } })
-    }
+    private suspend fun snapshot(state: SyncState): JsonObject = state.toJson(boxName, ViewingHabits.export(), names())
 
     /** Merges another box's state into this one's, puts the result into effect here, and returns it to send back. */
     private suspend fun take(theirs: JsonObject): JsonObject {
-        val mine = refresh()
-        val merged = State(
-            favourites = SyncMerge.merge(mine.favourites, SyncMerge.decode(theirs["fav"] as? JsonObject)),
-            order = SyncMerge.merge(mine.order, SyncMerge.decode(theirs["order"] as? JsonObject)),
-            list = SyncMerge.merge(mine.list, SyncMerge.decode(theirs["list"] as? JsonObject)),
-            progress = SyncMerge.merge(mine.progress, SyncMerge.decode(theirs["prog"] as? JsonObject)),
-        )
-        (theirs["habits"] as? JsonObject)?.let { habits ->
-            ViewingHabits.merge(habits.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.content?.let { k to it } }.toMap())
-        }
+        val merged = refresh().merge(SyncState.from(theirs))
+        ViewingHabits.merge(SyncState.habits(theirs, names()))
         applyState(merged)
         save(merged)
         return snapshot(merged)
     }
 
-    private suspend fun applyState(state: State) {
+    private suspend fun applyState(state: SyncState) {
         appliedAt = System.currentTimeMillis()
-        val tags = playlistTags()
-        val ids = tags.entries.associate { (id, tag) -> tag to id }
+        val names = names()
         // Favourites.
         val have = db.favourites().allKeys().toSet()
         val now = System.currentTimeMillis()
         for ((key, entry) in state.favourites) {
-            val localKey = local(key, ids) ?: continue
+            val localKey = names.local(key) ?: continue
             if (entry.present && localKey !in have) db.favourites().add(FavouriteEntity(localKey, now))
             if (!entry.present && localKey in have) db.favourites().remove(localKey)
         }
         // Their order.
         val order = state.order["order"]
-        val wanted = if (order?.present == true) order.value.lines().mapNotNull { local(it, ids) } else emptyList()
+        val wanted = if (order?.present == true) order.value.lines().mapNotNull(names::local) else emptyList()
         if (wanted != FavouriteOrder.order.value) FavouriteOrder.save(wanted)
         // My list, newest first.
         val list = state.list.values.filter { it.present }.flatMap { MyListJson.decodeWatchlist(it.value) }.sortedByDescending { it.addedAt }
@@ -504,7 +469,7 @@ class SyncRepository(
     /** Files whose last write failed (a full box): tried again at the next sync. */
     private val unwritten = HashSet<String>()
 
-    private fun save(state: State) {
+    private fun save(state: SyncState) {
         dir.mkdirs()
         for ((name, map) in listOf("favourites" to state.favourites, "order" to state.order, "list" to state.list, "progress" to state.progress)) {
             if (kept[name] == map && name !in unwritten) continue
