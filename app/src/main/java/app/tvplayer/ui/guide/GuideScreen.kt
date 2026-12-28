@@ -13,6 +13,7 @@ import app.tvplayer.ui.components.MeasureOpen
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
@@ -74,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -436,18 +438,21 @@ fun GuideScreen(
     val jumpState = remember { mutableStateOf<Jump?>(null) }
     // Focus parked while Back takes the grid back to now; the listings stay open meanwhile.
     var holdingForJump by remember { mutableStateOf(false) }
-    LaunchedEffect(jumpState.value) {
-        val pending = jumpState.value
-        if (pending == null) {
-            holdingForJump = false
-            return@LaunchedEffect
-        }
-        // A move that can't land (that row has nothing to land on) is let go of, and focus never
-        // stays parked: it goes to the first channel.
-        delay(JUMP_GIVE_UP_MILLIS)
-        if (jumpState.value === pending) {
-            jumpState.value = null
-            if (holdingForJump) runCatching { entryFocus.requestFocus() }
+    LaunchedEffect(Unit) {
+        // Watched from here rather than read by the screen itself, so a move up or down doesn't run the
+        // whole guide again. (Both together: a move that starts and lands between two looks still ends the holding.)
+        snapshotFlow { jumpState.value to holdingForJump }.collectLatest { (pending, _) ->
+            if (pending == null) {
+                holdingForJump = false
+                return@collectLatest
+            }
+            // A move that can't land (that row has nothing to land on) is let go of, and focus never
+            // stays parked: it goes to the first channel.
+            delay(JUMP_GIVE_UP_MILLIS)
+            if (jumpState.value === pending) {
+                if (holdingForJump) runCatching { entryFocus.requestFocus() }
+                jumpState.value = null
+            }
         }
     }
     val rowsList = remember(group) { LazyListState(firstVisibleItemIndex = (entryIndex - 2).coerceAtLeast(0)) }
