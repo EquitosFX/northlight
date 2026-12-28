@@ -279,7 +279,10 @@ fun AppRoot(
     // As last known, without waiting for the setting: the first screen drawn is the right one.
     val startKnown = remember { if (startNow) container.settings.lastStart else null }
     var dest by rememberSaveable { mutableStateOf(startAt) }
-    remember { startSection(startKnown)?.let { dest = it } }
+    remember {
+        startSection(startKnown)?.let { dest = it }
+        true
+    }
     var mode by remember { mutableStateOf(PlayerMode.NONE) }
     var backHeld by remember { mutableStateOf(false) }
 
@@ -610,8 +613,8 @@ fun AppRoot(
             startHandled = true
             container.startHandled = true
             val start = runCatching { container.settings.startScreen.first() }.getOrDefault("home")
-            // (Already open there, unless the setting wasn't known.)
-            if (start != startKnown) startSection(start)?.let { dest = it }
+            // (Already open there, unless the setting wasn't known, or has changed.)
+            if (start != startKnown) (startSection(start) ?: Dest.HOME.takeIf { startKnown != null })?.let { dest = it }
             if (start == "last") container.settings.lastChannel.first()?.let { key -> playKey(key) }
         }
         val opening = if (dest in SidebarSections) dest else Dest.HOME
