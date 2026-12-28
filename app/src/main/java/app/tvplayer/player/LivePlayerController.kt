@@ -2024,8 +2024,29 @@ class LivePlayerController(
     private fun saveVodProgress() {
         val item = vod ?: return
         if (item.catchup) return
-        // (Not until it's been opened: the player still has the last thing's place.)
-        if (loadedUrl != item.url) return
+        if (loadedUrl != item.url) {
+            // Not opened yet, so the player still has the last thing's place. If it was moved along
+            // meanwhile (the intro skipped, say), where to is kept all the same.
+            openAt?.takeIf { it >= MIN_RESUME_MILLIS }?.let { at ->
+                scope.launch {
+                    val was = channels.progressFor(item.url)
+                    if (was?.positionMs == at) return@launch
+                    channels.saveProgress(
+                        ProgressEntity(
+                            url = item.url,
+                            title = item.title,
+                            poster = item.poster,
+                            userAgent = item.userAgent,
+                            referrer = item.referrer,
+                            positionMs = at,
+                            durationMs = was?.durationMs ?: 0L,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+            return
+        }
         // (From the backup player, while it's the one playing.)
         if (backupActive && backupPosition < 0) return
         val position = if (backupActive) backupPosition else player.currentPosition

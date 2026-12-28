@@ -360,7 +360,7 @@ object DemoData {
         films.forEachIndexed { i, f ->
             rows += ChannelEntity(
                 playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = f.title, baseName = f.title,
-                variantKey = f.title.lowercase(), url = "http://demo.invalid/movie/$i.mkv", remoteId = 1000L + i,
+                variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(f.title), url = "http://demo.invalid/movie/$i.mkv", remoteId = 1000L + i,
                 logo = image("film$i.jpg"), groupName = f.group, position = 100 + i,
             )
         }
@@ -371,7 +371,7 @@ object DemoData {
             if (i < 2) {
                 rows += ChannelEntity(
                     playlistId = pid, kind = ChannelEntity.KIND_SERIES, name = f.title, baseName = f.title,
-                    variantKey = f.title.lowercase(), url = "", remoteId = 5000L + i,
+                    variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(f.title), url = "", remoteId = 5000L + i,
                     logo = image("series$i.jpg"), groupName = f.group, position = position++,
                 )
             } else {
@@ -379,7 +379,7 @@ object DemoData {
                     val name = "${f.title} S%02d E%02d".format(season, episode)
                     rows += ChannelEntity(
                         playlistId = pid, kind = ChannelEntity.KIND_SERIES, name = name, baseName = name,
-                        variantKey = name.lowercase(), url = "http://demo.invalid/series/$i/$season/$episode.mkv", remoteId = null,
+                        variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(name), url = "http://demo.invalid/series/$i/$season/$episode.mkv", remoteId = null,
                         logo = image("series$i.jpg"), groupName = f.group, position = position++,
                     )
                 }

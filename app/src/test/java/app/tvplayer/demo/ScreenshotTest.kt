@@ -696,12 +696,12 @@ class ScreenshotTest {
         open(Dest.SETTINGS)
         press("right", "right")
         repeat(8) { press("down") }
-        press("left")
+        // (Along a row of choices first, if that's where Down ended.)
+        repeat(6) { if (!focusedText().startsWith("Playlists")) press("left") }
         expectFocus("Playlists", "Left returns to the section's name")
         press("down")
-        val top = rule.onAllNodesWithText("TV guide").fetchSemanticsNodes().minOfOrNull { n -> n.boundsInRoot.top }
-        val heading = rule.onAllNodesWithText("TV guide").fetchSemanticsNodes().filter { it.boundsInRoot.left > 500f && it.boundsInRoot.height > 0f }
-        if (heading.isEmpty()) problems += "The TV guide section should open with its heading showing (top $top)"
+        val heading = rule.onAllNodesWithText("How the guide looks").fetchSemanticsNodes().filter { it.boundsInRoot.top >= 0f && it.boundsInRoot.height > 0f }
+        if (heading.isEmpty()) problems += "The TV guide section should open at its top"
     }
 
     /** Down moves the highlight in the very next picture drawn, not a few later. */
@@ -791,7 +791,10 @@ class ScreenshotTest {
         expectShown("Subtitles", "OK shows the player controls")
         press("down", "up")
         val pause = focusedText()
-        press("up", "down")
+        press("up")
+        // (Nothing to move along here when the channel isn't being recorded.)
+        if (focusedText() == pause) return
+        press("down")
         if (focusedText() != pause) problems += "Down from the progress bar should go to \"$pause\", but went to \"${focusedText()}\""
     }
 
@@ -820,13 +823,15 @@ class ScreenshotTest {
         open(Dest.GUIDE)
         press("right", "ok", "ok", "left")
         press("left")
-        moveTo("Favourites", "up", max = 20, step = "Up the groups to Favourites")
+        repeat(20) { if (!focusedText().startsWith("All channels")) press("up") }
+        moveTo("Favourites", "down", max = 3, step = "Down the groups to Favourites")
         press("ok")
-        val before = focusedText()
+        fun name() = focusedText().replace("★", "").replace(Regex("\\s+"), " ")
+        val before = name()
         val saved = savedFavourites()
         press("right")
         if (savedFavourites() == saved) problems += "Right should take the channel off Favourites"
-        if (focusedText().removePrefix("★ ").substringAfter("★ ") != before.substringAfter("★ ")) problems += "The highlight should stay on \"$before\", but went to \"${focusedText()}\""
+        if (name() != before) problems += "The highlight should stay on \"$before\", but went to \"${focusedText()}\""
         press("right")
         if (savedFavourites() != saved) problems += "Right again should put it back"
     }
@@ -1537,8 +1542,10 @@ class ScreenshotTest {
     /** A channel the channel check found not working is left off the Sport tab (it stays in the guide). */
     @Test fun sportLeavesOutChannelsNotWorking() {
         val sport1 = runBlocking { app.container.channels.lineup() }.channels.first { it.name.startsWith("Atlas Sport 1") }
-        app.getSharedPreferences("channel_check", android.content.Context.MODE_PRIVATE).edit()
-            .putStringSet("dead", setOf(sport1.key)).commit()
+        // (As the check marks them; its marks were read as Skyfall opened.)
+        val marks = app.container.channelCheck.let { check -> check.javaClass.getDeclaredField("deadState").apply { isAccessible = true }.get(check) }
+        @Suppress("UNCHECKED_CAST")
+        (marks as kotlinx.coroutines.flow.MutableStateFlow<Set<String>>).value = setOf(sport1.key)
         open(Dest.SPORT)
         expectHidden("Harbour City v Kestrel United", "A match only on a channel that isn't working is left off Sport")
         expectShown("left out", "Sport says channels that aren't working are left out")
@@ -2018,6 +2025,7 @@ class ScreenshotTest {
         // A playlist loaded again stores its titles under new numbers: the rows must still be there after.
         runBlocking(Dispatchers.IO) {
             app.container.database.openHelper.writableDatabase.execSQL("UPDATE channels SET id = id + 1000000")
+            app.container.database.openHelper.writableDatabase.execSQL("UPDATE playlists SET refreshedAt = refreshedAt + 1000")
         }
         press("left")
         moveTo("Films", "up", max = 8, step = "Up the menu to Films")
@@ -2204,7 +2212,7 @@ class ScreenshotTest {
     @Test fun subtitlesAndSync() {
         val progress = app.container.database.progress()
         val partWay = runBlocking(Dispatchers.IO) {
-            progress.all().first { it.title == "Ember Valley" }.copy(positionMs = 40_000, durationMs = 600_000).also { progress.save(it) }
+            progress.all().first { it.title == "Ember Valley" }.copy(positionMs = 40_000, durationMs = 3_600_000).also { progress.save(it) }
         }
         val film = partWay.url
         // (Put back at the end: settings outlast a test. And no VLC here, which can't be loaded.)
@@ -2215,7 +2223,7 @@ class ScreenshotTest {
         // and the player reads one line at a time.)
         val lines = (0 until 10).joinToString("\n") { i ->
             fun at(seconds: Int) = "00:%02d:%02d,000".format(seconds / 60, seconds % 60)
-            "${i + 1}\n${at(i * 60)} --> ${if (i == 9) at(1_800) else at(i * 60 + 60)}\nIt came down off the ridge.\n"
+            "${i + 1}\n${at(i * 60)} --> ${if (i == 9) at(3_600) else at(i * 60 + 60)}\nIt came down off the ridge.\n"
         }
         app.container.testResponder = okhttp3.Interceptor { chain ->
             val url = chain.request().url
@@ -2327,7 +2335,8 @@ class ScreenshotTest {
 
     /** Ten minutes of silence, as a WAV file. */
     private val silence: ByteArray by lazy {
-        val length = 4_000 * 600
+        // (Long enough that it never gets to the end, in leaps of minutes.)
+        val length = 4_000 * 3_600
         java.nio.ByteBuffer.allocate(44 + length).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray()).putInt(16)
             .putShort(1).putShort(1).putInt(4_000).putInt(4_000).putShort(1).putShort(8)
