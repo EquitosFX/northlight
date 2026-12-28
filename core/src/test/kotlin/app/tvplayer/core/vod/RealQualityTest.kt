@@ -51,6 +51,11 @@ class RealQualityTest {
             listOf("EN - Dune FHD", "Dune SD", "EN - Dune 4K"),
             filmPage(1080, "EN - Dune 4K", "Dune SD", "EN - Dune FHD"),
         )
+        // Only within a language: English still comes first, even when its only copy is in 4K.
+        assertEquals(
+            listOf("EN - Dune 4K", "FR - Dune FHD", "FR - Dune 4K"),
+            filmPage(1080, "FR - Dune 4K", "FR - Dune FHD", "EN - Dune 4K"),
+        )
         // Called 4K, but it played at 1080p: the box can show it.
         assertEquals("EN - Dune 4K", filmPage(1080, "EN - Dune 4K", "EN - Dune HD", seen = mapOf("EN - Dune 4K" to 1080)).first())
         // The only copy is still there.

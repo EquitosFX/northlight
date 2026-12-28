@@ -86,7 +86,7 @@ internal fun FilmPane(
     val saved = watchlist.any { it.key == watchKey }
     // Every version of this film (qualities, languages, providers), best first: English (or with no language
     // marked) before other languages, then the best picture: what each version was seen playing at, where it has
-    // played, before what its name says. Copies in 4K go last on a box that can't show it.
+    // played, before what its name says. On a box that can't show 4K, those copies go last in their language.
     fun bestFirst(list: List<VodRow>, tallest: Int) = app.tvplayer.core.vod.RealQuality.order(
         list,
         { app.tvplayer.data.SeenQuality.heightOf(context, it.url) },
