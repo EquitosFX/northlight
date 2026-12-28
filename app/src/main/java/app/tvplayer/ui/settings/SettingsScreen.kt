@@ -7,7 +7,12 @@ import androidx.compose.foundation.layout.size
 import kotlinx.coroutines.launch
 import app.tvplayer.ui.components.entersAt
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.onFocusChanged
 import app.tvplayer.data.ChannelCheckRepository
@@ -91,6 +96,15 @@ fun SettingsScreen(
 ) {
     val colors = AppTheme.colors
     var section by rememberSaveable { mutableStateOf(startSection ?: SettingsSection.PLAYLISTS) }
+    // The name highlighted. Its page follows at once, or once it's stopped at when the names are being
+    // passed quickly (as the side menu does).
+    var named by remember { mutableStateOf(section) }
+    val moves = remember { app.tvplayer.ui.components.QuickMoves() }
+    LaunchedEffect(named) {
+        if (named == section) return@LaunchedEffect
+        moves.stopped()
+        section = named
+    }
     val firstFocus = remember { FocusRequester() }
     EntryPoint(firstFocus)
     val autoFocus = LocalAutoFocus.current
@@ -111,8 +125,20 @@ fun SettingsScreen(
         // the button (which would open another section).
         val sectionEntry = remember { app.tvplayer.ui.components.EntryFocus() }
         app.tvplayer.ui.components.EntryPoint(firstFocus, sectionEntry)
+        val enterScope = androidx.compose.runtime.rememberCoroutineScope()
         Column(
-            modifier = Modifier.width(214.dp).entersAt(sectionEntry),
+            modifier = Modifier.width(214.dp).entersAt(sectionEntry).onPreviewKeyEvent { event ->
+                moves.key(event)
+                // Right before the name's page has been put up: that first, then into it.
+                if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight || named == section) return@onPreviewKeyEvent false
+                section = named
+                enterScope.launch {
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                    runCatching { insideFocus.requestFocus() }
+                }
+                true
+            },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Label(
@@ -121,14 +147,22 @@ fun SettingsScreen(
                 modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
             )
             SettingsSection.entries.forEach { item ->
-                val current = item == section
+                val current = item == named
                 FocusSurface(
-                    onClick = { section = item },
+                    onClick = {
+                        named = item
+                        section = item
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(36.dp)
                         // Like the side menu: moving onto a section shows it straight away.
-                        .onFocusChanged { if (it.isFocused) section = item }
+                        .onFocusChanged {
+                            if (it.isFocused) {
+                                named = item
+                                if (!moves.passing) section = item
+                            }
+                        }
                         .then(if (current) Modifier.focusRequester(firstFocus) else Modifier),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(app.tvplayer.ui.components.Dimens.cardCorner),
                     container = if (current) colors.glassStrong else Color.Transparent,
@@ -164,7 +198,8 @@ fun SettingsScreen(
                     .fillMaxSize()
                     .focusProperties { enter = { pageTop } }
                     .focusGroup()
-                    .verticalScroll(rememberScrollState()),
+                    // (Each section from its top, however far down the one before was scrolled.)
+                    .verticalScroll(remember(section) { ScrollState(0) }),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Box(
