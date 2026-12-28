@@ -99,6 +99,15 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             runCatching { coil.Coil.imageLoader(this@NorthlightApp) }
             app.tvplayer.ui.components.FailedPictures.watch(this@NorthlightApp)
         }
+        // What the first screen asks for as it's built, made before it does; and what's been learnt of the viewer's habits.
+        container.scope.launch(Dispatchers.IO) {
+            container.http
+            container.myList
+            container.watched
+            container.channelCheck
+            container.updates
+            app.tvplayer.data.ViewingHabits.ensureLoaded()
+        }
         // The lettering in its four weights: the first screen's words are measured with it all at once.
         container.scope.launch { runCatching { app.tvplayer.ui.theme.AppType.ready(this@NorthlightApp) } }
         app.tvplayer.ui.components.Timing.codeDoneAt = android.os.SystemClock.uptimeMillis()
@@ -116,7 +125,7 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
 
 private val FIRST_READ = listOf(
     "at_a_glance", "crash_log", "connect_ahead", "watched_titles", "my_list", "new_episodes", "updates", "per_title", "direct_only", "stream_choices", "backup_first", "box_picture",
-    "favourite_order", "viewing_habits",
+    "favourite_order", "viewing_habits", "channel_check", "speed_test", "sync",
 )
 
 /** The app's long-lived objects, created once and shared. */
