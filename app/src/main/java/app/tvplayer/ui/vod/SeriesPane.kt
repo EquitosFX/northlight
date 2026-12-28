@@ -167,23 +167,19 @@ internal fun SeriesPane(
         value = if (episodes.isEmpty()) emptyList() else channels.progressFor(episodes.map { it.url })
     }
 
-    // Resume the episode part-watched most recently; after a finished one, play the next.
+    // The episode he's up to: see [app.tvplayer.core.vod.UpNext].
     val nextUp: NextUp? = remember(episodes, progress) {
-        if (episodes.isEmpty()) return@remember null
-        val byUrl = progress.associateBy { it.url }
-        fun fraction(p: ProgressEntity?) = if (p == null || p.durationMs <= 0) 0f else (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f)
-        val last = watched?.lastEpisode(series.name)?.let { url -> episodes.indexOfFirst { it.url == url } }?.takeIf { it >= 0 }
-        val recent = progress.maxByOrNull { it.updatedAt }?.let { p -> episodes.indexOfFirst { it.url == p.url } }?.takeIf { it >= 0 }
-        when {
-            last != null && byUrl[episodes[last].url] != null -> NextUp(episodes[last], true, fraction(byUrl[episodes[last].url]))
-            // Watched to the end: the next one (or back to the start after the last).
-            last != null && watched?.isFinished(episodes[last].url) == true ->
-                episodes.getOrNull(last + 1)?.let { NextUp(it, false, 0f) } ?: NextUp(episodes.first(), false, 0f)
-            // Only just started: that episode again.
-            last != null -> NextUp(episodes[last], false, 0f)
-            recent != null -> NextUp(episodes[recent], true, fraction(byUrl[episodes[recent].url]))
-            else -> NextUp(episodes.first(), false, 0f)
-        }
+        val choice = app.tvplayer.core.vod.UpNext.choose(
+            episodes = episodes.map { it.url },
+            places = progress.map { app.tvplayer.core.vod.UpNext.Place(it.url, it.positionMs, it.updatedAt) },
+            last = watched?.lastEpisode(series.name),
+            lastAt = watched?.lastEpisodeAt(series.name) ?: 0L,
+            finished = { watched?.isFinished(it) == true },
+        ) ?: return@remember null
+        val episode = episodes[choice.index]
+        val place = progress.firstOrNull { it.url == episode.url }
+        val fraction = if (place == null || place.durationMs <= 0) 0f else (place.positionMs.toFloat() / place.durationMs).coerceIn(0f, 1f)
+        NextUp(episode, choice.resume, fraction)
     }
 
     // Its server made ready while the page is read, so Play starts sooner.

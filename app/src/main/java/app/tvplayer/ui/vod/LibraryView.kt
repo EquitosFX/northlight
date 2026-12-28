@@ -215,8 +215,11 @@ internal fun LibraryView(
     val saved by savedFlow.collectAsState()
     val mine by produceState<List<VodRow>>(initialValue = state.libraryMine, saved, kind) {
         val wanted = saved.filter { (it.kind == "series") == series }.sortedByDescending { it.addedAt }.take(30)
-        value = wanted.mapNotNull { attempt { channels.findTitle(it.kind, it.name, it.url) }.getOrNull() }
-            .also { state.libraryMine = it }
+        // (If they can't be read just now, the row stays as it was.)
+        attempt { channels.findTitles(wanted).filterNotNull() }.getOrNull()?.let {
+            value = it
+            state.libraryMine = it
+        }
     }
 
     fun shelfTitle(shelf: app.tvplayer.core.tmdb.Shelves.Shelf): String =
@@ -717,7 +720,7 @@ internal suspend fun readyLibrary(kind: String, state: VodBrowseState, channels:
 private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {
     val lists = listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES).flatMap { kind ->
         channels.groups(kind).filter { it.groupName?.let(DocumentaryWords::containsMatchIn) == true }.map { group ->
-            channels.inGroup(kind, group.groupName).take(10)
+            channels.firstInGroup(kind, group.groupName, 10)
         }
     }
     val out = ArrayList<VodRow>()
@@ -816,8 +819,8 @@ private fun CategoryRow(
     onOpen: (VodRow, String) -> Unit,
     onSeeAll: (String) -> Unit,
 ) {
-    val rows by produceState(initialValue = channels.cachedInGroup(kind, group.groupName)?.take(ROW_MAX), kind, group.groupName) {
-        value = channels.inGroup(kind, group.groupName).take(ROW_MAX)
+    val rows by produceState(initialValue = channels.cachedFirstInGroup(kind, group.groupName, ROW_MAX), kind, group.groupName) {
+        value = channels.firstInGroup(kind, group.groupName, ROW_MAX)
     }
     val label = categoryLabel(group.groupName)
     val list = rows.orEmpty()
