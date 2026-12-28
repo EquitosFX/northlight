@@ -57,15 +57,15 @@ class WatchedTitles(context: Context) {
     fun addWatchTime(playerTitle: String, millis: Long) {
         if (millis <= 0) return
         val isSeries = EPISODE.containsMatchIn(playerTitle)
-        val name = (if (isSeries) playerTitle.substringBefore(" · ") else playerTitle).trim().lowercase()
+        val name = (if (isSeries) playerTitle.substringBefore(" · ") else playerTitle).trim()
         if (name.isEmpty()) return
-        val key = TIME + (if (isSeries) "S|" else "F|") + name
+        val key = timeKey(name, isSeries)
         prefs.edit().putLong(key, prefs.getLong(key, 0) + millis).putLong(LAST_AT + key, System.currentTimeMillis()).apply()
     }
 
     /** Minutes watched of [title], and when it was last watched (0 if never timed). */
     fun watchTime(title: WatchedTitle): Pair<Long, Long> {
-        val key = TIME + (if (title.isSeries) "S|" else "F|") + title.name.trim().lowercase()
+        val key = timeKey(title.name, title.isSeries)
         return prefs.getLong(key, 0) / 60_000 to prefs.getLong(LAST_AT + key, 0)
     }
 
@@ -76,14 +76,23 @@ class WatchedTitles(context: Context) {
      */
     fun ranked(): List<WatchedTitle> {
         val now = System.currentTimeMillis()
-        val list = state.value
-        return list.withIndex().sortedByDescending { (index, title) ->
-            val (minutes, at) = watchTime(title)
-            val days = if (at > 0) (now - at) / 86_400_000.0 else index * 2.0
-            val engaged = if (minutes > 0) minutes.toDouble() else 10.0
-            engaged * Math.pow(0.5, days / 14.0)
-        }.map { it.value }
+        return state.value.withIndex().map { (index, title) -> title to weight(title, now, daysIfNeverTimed = index * 2.0) }
+            .sortedByDescending { it.second }.map { it.first }
     }
+
+    /**
+     * How much [title] counts for suggestions: the minutes spent watching it, halving every fortnight since. One
+     * never timed (from before watch time was kept) counts as ten; one closed again within the minute, as next to
+     * nothing.
+     */
+    fun weight(title: WatchedTitle, now: Long = System.currentTimeMillis(), daysIfNeverTimed: Double = 14.0): Double {
+        val key = timeKey(title.name, title.isSeries)
+        val at = prefs.getLong(LAST_AT + key, 0)
+        if (at <= 0) return 10.0 * Math.pow(0.5, daysIfNeverTimed / 14.0)
+        return prefs.getLong(key, 0) / 60_000.0 * Math.pow(0.5, (now - at) / 86_400_000.0 / 14.0)
+    }
+
+    private fun timeKey(name: String, isSeries: Boolean) = TIME + (if (isSeries) "S|" else "F|") + name.trim().lowercase()
 
     /** The address of the episode of [show] played last, if any. */
     fun lastEpisode(show: String): String? = prefs.getString(LAST_EPISODE + show.trim().lowercase(), null)
