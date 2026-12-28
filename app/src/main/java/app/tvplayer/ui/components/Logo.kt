@@ -8,7 +8,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -19,8 +18,8 @@ import coil.compose.AsyncImage
 fun Logo(url: String?, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.White.copy(alpha = 0.08f)),
+            // Drawn as a rounded shape rather than clipped: the picture's inset keeps it clear of the corners.
+            .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(6.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (!url.isNullOrBlank()) {
