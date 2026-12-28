@@ -45,8 +45,12 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
             .respectCacheHeaders(false)
             // How many pictures load and how long they take to unpack, for the speed test.
             .eventListenerFactory { app.tvplayer.ui.components.PictureStats.Watch() }
-            // TMDB pictures are fetched at the size they're shown, not full size.
+            // Fetched with a client of their own, which gives up sooner on a server that doesn't answer.
+            .okHttpClient { app.tvplayer.ui.components.FailedPictures.client() }
             .components {
+                // First, so it sees what became of each picture in the end.
+                add(app.tvplayer.ui.components.FailedPictures)
+                // TMDB pictures are fetched at the size they're shown, not full size.
                 add(app.tvplayer.ui.components.SmallerPictures)
                 // Provider-hosted pictures: a small ready copy kept after the first showing.
                 add(app.tvplayer.ui.components.PosterCopies)
@@ -93,6 +97,7 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         container.scope.launch(Dispatchers.IO) {
             runCatching { container.database.openHelper.readableDatabase }
             runCatching { coil.Coil.imageLoader(this@NorthlightApp) }
+            app.tvplayer.ui.components.FailedPictures.watch(this@NorthlightApp)
         }
         // The lettering in its four weights: the first screen's words are measured with it all at once.
         container.scope.launch { runCatching { app.tvplayer.ui.theme.AppType.ready(this@NorthlightApp) } }
