@@ -53,6 +53,13 @@ object Omdb {
         if (root.text("Response").equals("False", ignoreCase = true)) root.text("Error") else null
     }.getOrNull()
 
+    /**
+     * Whether an OMDb answer says it doesn't have the title, rather than that it couldn't answer just now (its
+     * daily limit reached, a wrong key, a page that isn't OMDb's at all): only the first is worth remembering.
+     */
+    fun notKnown(text: String): Boolean =
+        error(text)?.let { it.contains("not found", ignoreCase = true) || it.contains("incorrect imdb id", ignoreCase = true) } == true
+
     /** The IMDb id in TMDB's external ids answer ("tt0111161"). */
     fun imdbIdFromTmdb(text: String): String? = runCatching {
         (json.parseToJsonElement(text) as? JsonObject)?.text("imdb_id")?.takeIf { it.startsWith("tt") }

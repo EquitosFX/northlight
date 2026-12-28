@@ -35,7 +35,7 @@ class ScoresRepository(http: OkHttpClient) {
         }
         val read = runCatching {
             client.newCall(Request.Builder().url(LiveScores.url(feed)).build()).execute().use { response ->
-                if (response.isSuccessful) LiveScores.parse(response.body?.string().orEmpty()) else emptyList()
+                if (response.isSuccessful) LiveScores.parse(response.body?.string().orEmpty()) else null
             }
         }.getOrNull()
         // A feed that couldn't be read keeps what it had, for now.

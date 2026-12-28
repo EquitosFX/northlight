@@ -1,7 +1,9 @@
 package app.tvplayer.core.extras
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
@@ -17,6 +19,15 @@ class ExtrasTest {
         assertEquals("Invalid API key!", Omdb.error("""{"Response":"False","Error":"Invalid API key!"}"""))
         assertEquals("IMDb 7.1", Omdb.parse("""{"imdbRating":"7.1","Ratings":[],"Metascore":"N/A","Response":"True"}""")!!.line)
         assertEquals("tt0111161", Omdb.imdbIdFromTmdb("""{"id":278,"imdb_id":"tt0111161","tvdb_id":null}"""))
+    }
+
+    @Test fun onlyATitleOmdbLacksIsNotKnown() {
+        assertTrue(Omdb.notKnown("""{"Response":"False","Error":"Movie not found!"}"""))
+        assertTrue(Omdb.notKnown("""{"Response":"False","Error":"Incorrect IMDb ID."}"""))
+        assertFalse(Omdb.notKnown("""{"Response":"False","Error":"Request limit reached!"}"""))
+        assertFalse(Omdb.notKnown("""{"Response":"False","Error":"Invalid API key!"}"""))
+        assertFalse(Omdb.notKnown("""{"imdbRating":"7.1","Response":"True"}"""))
+        assertFalse(Omdb.notKnown("<html>Bad gateway</html>"))
     }
 
     @Test fun tvmazeNextEpisode() {
