@@ -381,9 +381,13 @@ class ChannelsRepository(
 
     fun cachedInGroup(kind: String, group: String?): List<VodRow>? = (lists.known("i|$kind|$group") as? TitleList)?.rows
 
-    /** The first [count] of a category, if they or the whole of it have been read before. */
-    fun cachedFirstInGroup(kind: String, group: String?, count: Int): List<VodRow>? =
-        cachedInGroup(kind, group)?.take(count) ?: (lists.known("f|$kind|$group|$count") as? TitleList)?.rows
+    /** The first [count] of a category, if they or the whole of it have been read before: as they are now, or else were. */
+    fun cachedFirstInGroup(kind: String, group: String?, count: Int): List<VodRow>? {
+        val whole = "i|$kind|$group"
+        val start = "f|$kind|$group|$count"
+        val list = lists.fresh(whole) ?: lists.fresh(start) ?: lists.known(whole) ?: lists.known(start)
+        return (list as? TitleList)?.rows?.take(count)
+    }
 
     @Suppress("UNCHECKED_CAST")
     suspend fun groups(kind: String): List<GroupCount> = withContext(Dispatchers.IO) {
