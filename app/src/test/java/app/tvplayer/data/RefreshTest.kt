@@ -3,6 +3,7 @@ package app.tvplayer.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.tvplayer.core.backup.PlaylistBackup
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.PlaylistEntity
@@ -236,5 +237,58 @@ class RefreshTest {
         assertEquals("u2", db.playlists().getBlocking(before.id)!!.username)
         assertTrue(rows(before.id, "movie").all { "/u2/p2/" in it.url })
         assertEquals(200, rows(before.id, "movie").size)
+    }
+
+    /** Holds the provider's channel list back until it's opened. */
+    private fun gate(): java.util.concurrent.CountDownLatch {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        answers["get_live_streams"] = {
+            gate.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            streams(1..60)
+        }
+        return gate
+    }
+
+    private val backup = PlaylistBackup("Test", PlaylistEntity.TYPE_XTREAM, "http://tv.invalid", "u", "p", "")
+
+    @Test fun restoringAPlaylistAlreadyHereDoesNotLeaveItStuck() {
+        goodProvider()
+        val id = add().id
+        var ids = emptyList<Long>()
+        runBlocking { repo.restore(listOf(backup)) { ids = it } }
+        assertEquals(listOf(id), ids)
+        assertEquals(ImportState.Idle, finished())
+        // And everything works afterwards.
+        assertTrue(refresh(id) is ImportState.Done)
+    }
+
+    @Test fun whatIsAskedForDuringARefreshWaitsItsTurn() {
+        goodProvider()
+        val id = add().id
+        val gate = gate()
+        repo.refresh(id)
+        Thread.sleep(200)
+        answer("list.m3u", "#EXTM3U\n#EXTINF:-1,One\nhttp://second.invalid/1.ts")
+        repo.addM3u("Second", "http://second.invalid/list.m3u")
+        // A restore's favourites and lists don't wait for the refresh, and neither does whoever asked.
+        var ids = emptyList<Long>()
+        runBlocking { repo.restore(listOf(backup, backup.copy(address = "http://third.invalid"))) { ids = it } }
+        assertEquals(id, ids[0])
+        assertTrue(repo.importState.value is ImportState.Working)
+        gate.countDown()
+        val done = finished() as ImportState.Done
+        assertEquals(60, done.live)
+        assertEquals(listOf("Second", "Test", "Test"), db.playlists().getAllBlocking().map { it.name }.sorted())
+        assertTrue(db.playlists().getAllBlocking().all { it.refreshedAt != null })
+    }
+
+    @Test fun aFailureIsStillSaidWhenMoreWasWaiting() {
+        goodProvider()
+        val gate = gate()
+        repo.addM3u("Broken", "http://broken.invalid/none.m3u")
+        repo.addXtream("Test", "http://tv.invalid", "u", "p")
+        gate.countDown()
+        assertTrue(finished() is ImportState.Failed)
+        assertEquals("Test", db.playlists().getAllBlocking().single().name)
     }
 }

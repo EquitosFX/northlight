@@ -38,12 +38,14 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.Callable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -200,8 +202,7 @@ class PlaylistRepository(
         // Only its name changed: nothing to download.
         if (new.address == old.address && new.username == old.username && new.password == old.password) {
             db.playlists().updateBlocking(old.copy(name = label))
-            state.value = ImportState.Idle
-            return@runJob
+            return@runJob ImportState.Idle
         }
         // (The new details are saved with what they bring in, so if they don't work the old ones never left.)
         // The same provider's lists: any that won't load are a hiccup, and the edit fails as a whole. Another
@@ -215,35 +216,47 @@ class PlaylistRepository(
 
     /**
      * Adds playlists from a backup (any already here are kept as they are) and loads them one after
-     * another. [onDone] gets each backup playlist's id here, in the same order.
+     * another. [onDone] gets each backup playlist's id here, in the same order; this returns once it has run
+     * (straight away, even while another playlist is being loaded), with the new ones still loading.
      */
-    fun restore(backups: List<PlaylistBackup>, onDone: (List<Long>) -> Unit) = runJob {
-        val existing = db.playlists().getAllBlocking()
-        val ids = backups.map { backup ->
-            existing.firstOrNull { it.address == backup.address && it.username == backup.username }?.id
-                ?: db.playlists().insertBlocking(
-                    PlaylistEntity(
-                        name = backup.name,
-                        type = backup.type,
-                        address = backup.address,
-                        username = backup.username,
-                        password = backup.password,
-                        guideUrls = backup.guideUrls,
-                        addedAt = System.currentTimeMillis(),
-                    ),
-                )
-        }
-        onDone(ids)
-        var failed: Exception? = null
-        for ((index, id) in ids.withIndex()) {
-            if (existing.any { it.id == id && it.refreshedAt != null }) continue
-            try {
-                importNew(id)
-            } catch (e: Exception) {
-                failed = failed ?: IOException("${backups[index].name}: ${explain(e)}")
+    suspend fun restore(backups: List<PlaylistBackup>, onDone: (List<Long>) -> Unit) {
+        // In the app-wide scope: leaving the screen that asked mustn't leave a backup half restored.
+        val adding = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val existing = db.playlists().getAllBlocking()
+            val ids = backups.map { backup ->
+                existing.firstOrNull { it.address == backup.address && it.username == backup.username }?.id
+                    ?: db.playlists().insertBlocking(
+                        PlaylistEntity(
+                            name = backup.name,
+                            type = backup.type,
+                            address = backup.address,
+                            username = backup.username,
+                            password = backup.password,
+                            guideUrls = backup.guideUrls,
+                            addedAt = System.currentTimeMillis(),
+                        ),
+                    )
             }
+            onDone(ids)
+            ids
         }
-        failed?.let { throw it }
+        runJob {
+            var last: ImportState = ImportState.Idle
+            var failed: Exception? = null
+            for ((index, id) in kotlinx.coroutines.runBlocking { adding.await() }.withIndex()) {
+                // Here and loaded already (or taken away again meanwhile).
+                val playlist = db.playlists().getBlocking(id) ?: continue
+                if (playlist.refreshedAt != null) continue
+                try {
+                    last = importNew(id)
+                } catch (e: Exception) {
+                    failed = failed ?: IOException("${backups[index].name}: ${explain(e)}")
+                }
+            }
+            failed?.let { throw it }
+            last
+        }
+        adding.await()
     }
 
     /**
@@ -251,15 +264,17 @@ class PlaylistRepository(
      * Called when the app starts and every hour while it runs.
      */
     fun refreshStale(maxAgeHours: Int) {
-        if (maxAgeHours <= 0 || state.value is ImportState.Working) return
+        if (maxAgeHours <= 0) return
         scope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - maxAgeHours * 3_600_000L
-            val stale = db.playlists().getAllBlocking().filter { (it.refreshedAt ?: 0L) < cutoff && it.refreshedAt != null && it.id !in removing.value }
-            for (playlist in stale) {
-                if (state.value is ImportState.Working) return@launch
-                state.value = ImportState.Working(playlist.name, "Refreshing", 0)
-                runCatching { quietly { importInto(playlist, Missing.KEEP) } }
-                state.value = ImportState.Idle
+            fun due(it: PlaylistEntity) = it.refreshedAt != null && it.refreshedAt < cutoff && it.id !in removing.value
+            for (stale in db.playlists().getAllBlocking().filter(::due)) {
+                turn.withLock {
+                    val playlist = db.playlists().getBlocking(stale.id)?.takeIf(::due) ?: return@withLock
+                    state.value = ImportState.Working(playlist.name, "Refreshing", 0)
+                    runCatching { quietly { importInto(playlist, Missing.KEEP) } }
+                    settled()
+                }
             }
         }
     }
@@ -287,20 +302,15 @@ class PlaylistRepository(
 
     /** Re-downloads any TV guide not updated in the last 12 hours. Called when the app starts. */
     fun refreshStaleGuides() {
-        if (state.value is ImportState.Working) return
         scope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - GUIDE_MAX_AGE
-            val stale = db.playlists().getAllBlocking().filter { playlist ->
-                playlist.id !in removing.value &&
-                    playlist.guideUrls.isNotBlank() &&
-                    playlist.refreshedAt != null &&
-                    guideCheckedAt(playlist) < cutoff
-            }
-            for (playlist in stale) {
-                if (state.value is ImportState.Working) return@launch
-                runCatching { quietly { importGuide(playlist) } }
-                // A quiet background refresh: no message unless something is already showing.
-                if (state.value is ImportState.Working) state.value = ImportState.Idle
+            fun due(it: PlaylistEntity) = it.id !in removing.value && it.guideUrls.isNotBlank() && it.refreshedAt != null && guideCheckedAt(it) < cutoff
+            for (stale in db.playlists().getAllBlocking().filter(::due)) {
+                turn.withLock {
+                    val playlist = db.playlists().getBlocking(stale.id)?.takeIf(::due) ?: return@withLock
+                    runCatching { quietly { importGuide(playlist) } }
+                    settled()
+                }
             }
         }
     }
@@ -492,20 +502,56 @@ class PlaylistRepository(
     }
 
     /** Clears a finished or failed message once the user has moved on. */
-    fun acknowledge() {
+    fun acknowledge() = synchronized(jobs) {
         if (state.value !is ImportState.Working) state.value = ImportState.Idle
     }
 
-    private fun runJob(block: () -> Unit) {
-        if (state.value is ImportState.Working) return // one import at a time
-        state.value = ImportState.Working("", "Starting", 0)
+    /** One import at a time, whoever asked for it; the rest wait their turn. */
+    private val turn = Mutex()
+
+    /** Guards the end of one job and the beginning of another, so [state] always tells of whichever is at work. */
+    private val jobs = Any()
+
+    /** Jobs he's asked for that are waiting or at work. */
+    private var asked = 0
+
+    /** A job that failed while others were waiting: said once they've all finished. */
+    private var alsoFailed: ImportState.Failed? = null
+
+    /**
+     * Does [block], which returns what to show when it's finished. If something else is importing (a refresh of
+     * Skyfall's own, say) it waits for that rather than being dropped: details typed with a remote are never lost.
+     */
+    private fun runJob(block: () -> ImportState) {
+        synchronized(jobs) {
+            asked++
+            if (state.value !is ImportState.Working) state.value = ImportState.Working("", "Starting", 0)
+        }
         scope.launch(Dispatchers.IO) {
-            try {
-                block()
-            } catch (e: Exception) {
-                state.value = ImportState.Failed(explain(e))
+            turn.withLock {
+                state.value = ImportState.Working("", "Starting", 0)
+                val result = try {
+                    block()
+                } catch (e: Exception) {
+                    ImportState.Failed(explain(e))
+                }
+                synchronized(jobs) {
+                    asked--
+                    if (asked > 0) {
+                        // (Still at work, as far as any screen is concerned.)
+                        if (result is ImportState.Failed) alsoFailed = result
+                    } else {
+                        state.value = if (result is ImportState.Failed) result else alsoFailed ?: result
+                        alsoFailed = null
+                    }
+                }
             }
         }
+    }
+
+    /** A refresh of Skyfall's own has finished, which is never announced: back to nothing, unless there's a job waiting. */
+    private fun settled() = synchronized(jobs) {
+        if (asked == 0) state.value = ImportState.Idle
     }
 
     /** A list downloaded to a file (with its SHA-256), read from there rather than the internet. */
@@ -575,13 +621,13 @@ class PlaylistRepository(
     }
 
     /** A playlist's first import; if it doesn't work, the playlist isn't kept. */
-    private fun importNew(playlistId: Long) {
+    private fun importNew(playlistId: Long): ImportState {
         val playlist = db.playlists().getBlocking(playlistId) ?: throw IOException("That playlist no longer exists.")
-        importInto(playlist, Missing.LEAVE_OUT, onFailed = { db.playlists().deleteBlocking(playlistId) })
+        return importInto(playlist, Missing.LEAVE_OUT, onFailed = { db.playlists().deleteBlocking(playlistId) })
     }
 
-    /** Loads [playlist] into the database, replacing what's there for it, and then its TV guide. */
-    private fun importInto(playlist: PlaylistEntity, missing: Missing, onFailed: () -> Unit = {}) {
+    /** Loads [playlist] into the database, replacing what's there for it, and then its TV guide. Returns what to say about it. */
+    private fun importInto(playlist: PlaylistEntity, missing: Missing, onFailed: () -> Unit = {}): ImportState {
         val playlistId = playlist.id
         val began = android.os.SystemClock.uptimeMillis()
         state.value = ImportState.Working(playlist.name, "Downloading", 0)
@@ -646,7 +692,7 @@ class PlaylistRepository(
                 notes += "The TV guide didn't load: ${explain(e)}"
             }
         }
-        state.value = ImportState.Done(
+        return ImportState.Done(
             updated.name, updated.liveCount, updated.movieCount, updated.seriesCount, programmes,
             notes.joinToString(" ").ifEmpty { null },
         )
