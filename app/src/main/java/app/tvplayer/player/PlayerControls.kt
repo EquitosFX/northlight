@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -88,6 +89,7 @@ private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, SPEED
  * rewind, fast-forward, back to live, subtitles, audio, and channels or the next episode.
  * They hide themselves after a few seconds without a key press (unless paused or a menu is open).
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun PlayerControls(
     controller: LivePlayerController,
@@ -369,7 +371,18 @@ fun PlayerControls(
                     .width(360.dp)
                     // Frosted glass over the picture (solid enough that the buttons behind don't show through the words).
                     .glass(colors.groundBottom, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp), solid = 0.95f)
-                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                    // The highlight stays in here until something's chosen or Back closes it: past the last row it
+                    // went to buttons hidden underneath, where OK pressed them unseen.
+                    .focusProperties {
+                        exit = { direction ->
+                            when (direction) {
+                                FocusDirection.Left, FocusDirection.Right, FocusDirection.Up, FocusDirection.Down -> FocusRequester.Cancel
+                                else -> FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup(),
             ) {
                 when (panel) {
                     Panel.SUBTITLES -> Column(
@@ -1082,12 +1095,20 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
             message = e.message ?: "The search didn't work."
         }
     }
-    LaunchedEffect(results) { if (!results.isNullOrEmpty()) runCatching { focus.requestFocus() } }
+    LaunchedEffect(results) {
+        if (results.isNullOrEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Label(text = "OpenSubtitles", style = AppType.headline, modifier = Modifier.padding(bottom = 4.dp))
-        message?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
         val list = results.orEmpty()
+        message?.let {
+            // (With nothing to choose yet, the keys wait here rather than going to the buttons underneath.)
+            val waiting = if (list.isEmpty()) Modifier.focusRequester(focus).focusable() else Modifier
+            Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3, modifier = waiting)
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(list) { index, result ->
                 FocusSurface(
