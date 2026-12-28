@@ -175,6 +175,8 @@ class MetadataRepository(
         if (recent.get(key)?.tmdbId == info.tmdbId) return
         val entry = info.copy(cacheKey = key)
         recent.put(key, entry)
+        // (Suggestions for the other film of this name aren't for this one.)
+        suggested.remove(WatchedTitle(title.trim(), isSeries = false))
         keep(entry)
     }
 
