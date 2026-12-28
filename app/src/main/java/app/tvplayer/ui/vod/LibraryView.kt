@@ -215,8 +215,11 @@ internal fun LibraryView(
     val saved by savedFlow.collectAsState()
     val mine by produceState<List<VodRow>>(initialValue = state.libraryMine, saved, kind) {
         val wanted = saved.filter { (it.kind == "series") == series }.sortedByDescending { it.addedAt }.take(30)
-        value = wanted.mapNotNull { attempt { channels.findTitle(it.kind, it.name, it.url) }.getOrNull() }
-            .also { state.libraryMine = it }
+        // (If they can't be read just now, the row stays as it was.)
+        attempt { channels.findTitles(wanted).filterNotNull() }.getOrNull()?.let {
+            value = it
+            state.libraryMine = it
+        }
     }
 
     fun shelfTitle(shelf: app.tvplayer.core.tmdb.Shelves.Shelf): String =
