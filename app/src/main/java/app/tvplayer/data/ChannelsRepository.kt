@@ -738,7 +738,11 @@ class ChannelsRepository(
         return if (now.isEmpty()) saved else saved.filter { it.url !in now } + now.values.mapNotNull { it.place }
     }
 
-    suspend fun saveProgress(progress: ProgressEntity) = store(progress.url, progress) { db.progress().save(progress) }
+    /** (A place saved without a length, as what's playing hadn't loaded, keeps the length known before.) */
+    suspend fun saveProgress(progress: ProgressEntity) = store(progress.url, progress) {
+        val length = if (progress.durationMs > 0) progress.durationMs else db.progress().get(progress.url)?.durationMs ?: 0L
+        db.progress().save(progress.copy(durationMs = length))
+    }
 
     suspend fun clearProgress(url: String) = store(url, null) { db.progress().delete(url) }
 

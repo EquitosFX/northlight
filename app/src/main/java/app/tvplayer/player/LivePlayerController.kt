@@ -2042,7 +2042,7 @@ class LivePlayerController(
             // meanwhile (the intro skipped, say), where to is kept all the same.
             openAt?.takeIf { it >= MIN_RESUME_MILLIS }?.let { at ->
                 scope.launch {
-                    val was = channels.progressFor(item.url)
+                    val was = channels.knownPlace(item.url)
                     if (was?.positionMs == at) return@launch
                     channels.saveProgress(
                         ProgressEntity(
@@ -2076,8 +2076,9 @@ class LivePlayerController(
         if (savedPlace == item.url to position) return
         savedPlace = item.url to position
         scope.launch {
-            // Left before it had loaded: its length is what it was before, not nothing.
-            val duration = if (known > 0) known else channels.progressFor(item.url)?.durationMs ?: 0L
+            // Left before it had loaded: its length stays what it was before ([ChannelsRepository.saveProgress]).
+            // (Nothing's waited for first: the page being gone back to asks for the place straight away.)
+            val duration = if (known > 0) known else channels.knownPlace(item.url)?.durationMs ?: 0L
             if (app.tvplayer.core.player.Finished.isOver(position, duration, credits)) {
                 channels.clearProgress(item.url)
                 leaveNextEpisode(item)

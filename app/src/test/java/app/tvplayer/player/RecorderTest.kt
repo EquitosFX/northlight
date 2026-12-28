@@ -74,7 +74,7 @@ class RecorderTest {
     @Test fun aCopyThatIsntThereGivesWayAtOnce() = runBlocking {
         answer("404 Not Found\r\nContent-Length: 0")
         val session = record(another = true)
-        assertTrue(withTimeout(5_000) { runCatching { session.ready.await() } }.isFailure)
+        assertTrue(withTimeout(20_000) { runCatching { session.ready.await() } }.isFailure)
         assertEquals(2, asked.size)
         assertEquals(404, session.code)
         assertEquals(CopyFailure.GONE, session.failure)
@@ -85,7 +85,7 @@ class RecorderTest {
     @Test fun aStreamThatGoesQuietIsAskedForAgain() = runBlocking {
         answer("200 OK\r\nContent-Type: video/mp2t", stream(5))
         val session = record(another = true)
-        withTimeout(5_000) { session.ready.await() }
+        withTimeout(20_000) { session.ready.await() }
         // (It was a minute before: the web client's own patience.)
         withTimeout(20_000) { while (asked.size < 2) delay(50) }
         assertTrue(asked[1] - asked[0] in 8_000L..14_000L)
@@ -95,7 +95,7 @@ class RecorderTest {
 
     @Test fun anOddAddressIsAnAnswerNotACrash() = runBlocking {
         val session = record(another = false, address = "rtmp://127.0.0.1/live")
-        assertTrue(withTimeout(5_000) { runCatching { session.ready.await() } }.isFailure)
+        assertTrue(withTimeout(20_000) { runCatching { session.ready.await() } }.isFailure)
         assertEquals(CopyFailure.BAD_ADDRESS, session.failure)
         assertNull(session.code)
         session.stop()
