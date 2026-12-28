@@ -64,18 +64,101 @@ enum class FadeExtras {
 fun Modifier.paintedFade(colors: List<Color>, vertical: Boolean = false, extras: FadeExtras = FadeExtras.NONE): Modifier =
     this then PaintedFadeElement(colors, vertical, extras)
 
-private data class PaintedFadeElement(val colors: List<Color>, val vertical: Boolean, val extras: FadeExtras) : ModifierNodeElement<PaintedFadeNode>() {
+private data class PaintedFadeElement(val colors: List<Color>, val vertical: Boolean, val extras: FadeExtras) : ModifierNodeElement<PaintedFadeNode>(), Painting {
     override fun create() = PaintedFadeNode(this)
 
     override fun update(node: PaintedFadeNode) = node.show(this)
+
+    override fun DrawScope.drawAfresh() {
+        val end = if (vertical) Offset(0f, size.height) else Offset(size.width, size.height)
+        drawRect(Brush.linearGradient(colors, start = Offset.Zero, end = end))
+        extras(extras)
+    }
+
+    override fun paint(size: IntSize, density: Density): Bitmap {
+        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint().apply {
+            isDither = true
+            shader = android.graphics.LinearGradient(
+                0f, 0f, if (vertical) 0f else size.width.toFloat(), size.height.toFloat(),
+                colors.map { it.toArgb() }.toIntArray(), null,
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
+        android.graphics.Canvas(bitmap).drawRect(0f, 0f, size.width.toFloat(), size.height.toFloat(), paint)
+        if (extras != FadeExtras.NONE) {
+            CanvasDrawScope().draw(density, LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()), Size(size.width.toFloat(), size.height.toFloat())) { extras(extras) }
+        }
+        return bitmap
+    }
 }
 
-private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.Node(), DrawModifierNode {
+/** One see-through fade of a [paintedVeil]: its colours, by how far across (or down) they come. */
+data class Fade(val vertical: Boolean, val stops: List<Pair<Float, Color>>)
+
+/**
+ * See-through fades over a page's artwork, the first at the bottom, painted once into a single picture for the
+ * same reason as [paintedFade]: two of them over the whole screen, worked out again on every frame the page
+ * scrolled, took most of the time a Chromecast has for a frame. The picture is half the screen's size each way
+ * (2 MB) and stretched over it: a fade this gradual has nothing finer in it to lose, and it's smoothed
+ * (dithered) so no bands show. Until it's ready the fades are drawn as they always were.
+ */
+fun Modifier.paintedVeil(fades: List<Fade>): Modifier = this then PaintedVeilElement(fades)
+
+private data class PaintedVeilElement(val fades: List<Fade>) : ModifierNodeElement<PaintedFadeNode>(), Painting {
+    override fun create() = PaintedFadeNode(this)
+
+    override fun update(node: PaintedFadeNode) = node.show(this)
+
+    // (No bigger on a screen drawn in 4K.)
+    override fun pictureSize(shown: IntSize): IntSize =
+        IntSize((shown.width / 2).coerceIn(1, VEIL_WIDTH), (shown.height / 2).coerceIn(1, VEIL_HEIGHT))
+
+    override fun DrawScope.drawAfresh() {
+        for (fade in fades) {
+            val stops = fade.stops.toTypedArray()
+            drawRect(if (fade.vertical) Brush.verticalGradient(*stops) else Brush.horizontalGradient(*stops))
+        }
+    }
+
+    override fun paint(size: IntSize, density: Density): Bitmap {
+        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        for (fade in fades) {
+            val paint = android.graphics.Paint().apply {
+                isDither = true
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, if (fade.vertical) 0f else size.width.toFloat(), if (fade.vertical) size.height.toFloat() else 0f,
+                    fade.stops.map { it.second.toArgb() }.toIntArray(), fade.stops.map { it.first }.toFloatArray(),
+                    android.graphics.Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, size.width.toFloat(), size.height.toFloat(), paint)
+        }
+        return bitmap
+    }
+}
+
+private const val VEIL_WIDTH = 960
+private const val VEIL_HEIGHT = 540
+
+/** Something drawn from a picture painted once. */
+private interface Painting {
+    /** How big its picture is, for the size it's [shown] at. */
+    fun pictureSize(shown: IntSize): IntSize = shown
+
+    /** The slow way, until the picture is ready. */
+    fun DrawScope.drawAfresh()
+
+    fun paint(size: IntSize, density: Density): Bitmap
+}
+
+private class PaintedFadeNode(private var what: Painting) : Modifier.Node(), DrawModifierNode {
     private var picture: ImageBitmap? = null
     private var waiting: Job? = null
     private var waitingFor = IntSize.Zero
 
-    fun show(new: PaintedFadeElement) {
+    fun show(new: Painting) {
         if (new == what) return
         what = new
         forget()
@@ -90,22 +173,21 @@ private class PaintedFadeNode(private var what: PaintedFadeElement) : Modifier.N
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun ContentDrawScope.draw() {
-        val width = size.width.roundToInt()
-        val height = size.height.roundToInt()
-        if (width > 0 && height > 0) {
-            var ready = picture?.takeIf { it.width == width && it.height == height }
+        val shown = IntSize(size.width.roundToInt(), size.height.roundToInt())
+        if (shown.width > 0 && shown.height > 0) {
+            val wanted = what.pictureSize(shown)
+            var ready = picture?.takeIf { it.width == wanted.width && it.height == wanted.height }
             if (ready == null) {
-                val painting = Painted.get(what, IntSize(width, height), Density(density, fontScale))
+                val painting = Painted.get(what, wanted, Density(density, fontScale))
                 ready = if (painting.isCompleted) painting.getCompleted() else null
-                if (ready == null) soon(painting, IntSize(width, height)) else picture = ready
+                if (ready == null) soon(painting, wanted) else picture = ready
             }
-            if (ready != null) {
+            if (ready == null) {
+                with(what) { drawAfresh() }
+            } else if (wanted == shown) {
                 drawImage(ready)
             } else {
-                val show = what
-                val end = if (show.vertical) Offset(0f, size.height) else Offset(size.width, size.height)
-                drawRect(Brush.linearGradient(show.colors, start = Offset.Zero, end = end))
-                extras(show.extras)
+                drawImage(ready, dstSize = shown)
             }
         }
         drawContent()
@@ -136,12 +218,25 @@ private object Painted {
     /** The background, the menu and its strip of icons; and one more, for boxes whose snow keeps still only in the guide. */
     private const val KEPT = 4
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val kept = LinkedHashMap<Pair<PaintedFadeElement, IntSize>, Deferred<ImageBitmap?>>(8, 0.75f, true)
+    private val kept = LinkedHashMap<Pair<Painting, IntSize>, Deferred<ImageBitmap?>>(8, 0.75f, true)
 
-    fun get(what: PaintedFadeElement, size: IntSize, density: Density): Deferred<ImageBitmap?> = synchronized(kept) {
+    /** The last [paintedVeil], in a place of its own so that a page's fades never push out the background. */
+    private var veil: Pair<Pair<Painting, IntSize>, Deferred<ImageBitmap?>>? = null
+
+    fun get(what: Painting, size: IntSize, density: Density): Deferred<ImageBitmap?> = synchronized(kept) {
         val key = what to size
+        if (what is PaintedVeilElement) {
+            veil?.takeIf { it.first == key }?.let { return it.second }
+            val painting = painted(what, size, density)
+            veil = key to painting
+            painting.invokeOnCompletion {
+                @OptIn(ExperimentalCoroutinesApi::class)
+                if (it != null || painting.getCompleted() == null) synchronized(kept) { if (veil?.second === painting) veil = null }
+            }
+            return painting
+        }
         kept[key]?.let { return it }
-        val painting = scope.async { runCatching { paint(what, size, density) }.getOrNull() }
+        val painting = painted(what, size, density)
         kept[key] = painting
         // (Not kept if it couldn't be painted, so it's tried again another time.)
         painting.invokeOnCompletion {
@@ -152,22 +247,8 @@ private object Painted {
         painting
     }
 
-    private fun paint(show: PaintedFadeElement, size: IntSize, density: Density): ImageBitmap {
-        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
-        val paint = android.graphics.Paint().apply {
-            isDither = true
-            shader = android.graphics.LinearGradient(
-                0f, 0f, if (show.vertical) 0f else size.width.toFloat(), size.height.toFloat(),
-                show.colors.map { it.toArgb() }.toIntArray(), null,
-                android.graphics.Shader.TileMode.CLAMP,
-            )
-        }
-        android.graphics.Canvas(bitmap).drawRect(0f, 0f, size.width.toFloat(), size.height.toFloat(), paint)
-        if (show.extras != FadeExtras.NONE) {
-            CanvasDrawScope().draw(density, LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()), Size(size.width.toFloat(), size.height.toFloat())) { extras(show.extras) }
-        }
-        return onChip(bitmap).asImageBitmap()
-    }
+    private fun painted(what: Painting, size: IntSize, density: Density): Deferred<ImageBitmap?> =
+        scope.async { runCatching { onChip(what.paint(size, density)).asImageBitmap() }.getOrNull() }
 
     /** Handed to the graphics chip here and now, so the first frame to use it doesn't have to (and it isn't held in memory twice). */
     private fun onChip(bitmap: Bitmap): Bitmap {
@@ -212,6 +293,22 @@ fun Modifier.paintedScrim(from: Float, color: Color): Modifier = drawBehind {
 }
 
 private val strips = ConcurrentHashMap<Pair<Float, Color>, ImageBitmap>()
+
+/** A strip for [fadeIntoBackground]: nothing but strength, fully there from (or until) [solid], lying down or (if [vertical]) standing up. */
+internal fun fadeStrip(vertical: Boolean, solid: Float): ImageBitmap = fadeStrips.getOrPut(vertical to solid) {
+    val steps = 256
+    val strengths = IntArray(steps) { i ->
+        val at = i / (steps - 1f)
+        // Across: from nothing up to solid. Down: solid, then away to nothing.
+        val strength = if (vertical) (1f - at) / (1f - solid).coerceAtLeast(0.001f) else at / solid.coerceAtLeast(0.001f)
+        (strength.coerceIn(0f, 1f) * 255f).roundToInt() shl 24
+    }
+    // (Two thick, as one is stretched the other way.)
+    val pixels = IntArray(steps * 2) { i -> strengths[if (vertical) i / 2 else i % steps] }
+    Bitmap.createBitmap(pixels, if (vertical) 2 else steps, if (vertical) steps else 2, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+private val fadeStrips = ConcurrentHashMap<Pair<Boolean, Float>, ImageBitmap>()
 
 private fun strip(from: Float, color: Color): ImageBitmap {
     val rows = 256

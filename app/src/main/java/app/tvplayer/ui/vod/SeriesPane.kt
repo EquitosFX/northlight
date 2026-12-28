@@ -64,7 +64,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,6 +86,8 @@ import app.tvplayer.data.db.VodRow
 import app.tvplayer.data.peopleList
 import app.tvplayer.player.VodItem
 import app.tvplayer.ui.components.EntryPoint
+import app.tvplayer.ui.components.Fade
+import app.tvplayer.ui.components.paintedVeil
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.LocalAutoFocus
@@ -271,23 +272,25 @@ internal fun SeriesPane(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to colors.groundBottom.copy(alpha = 0.92f),
-                        0.38f to colors.groundBottom.copy(alpha = 0.55f),
-                        0.7f to Color.Transparent,
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to colors.groundBottom.copy(alpha = 0.35f),
-                        0.22f to Color.Transparent,
-                        0.55f to colors.groundBottom.copy(alpha = 0.55f),
-                        0.85f to colors.groundBottom,
+                .paintedVeil(
+                    listOf(
+                        Fade(
+                            vertical = false,
+                            listOf(
+                                0f to colors.groundBottom.copy(alpha = 0.92f),
+                                0.38f to colors.groundBottom.copy(alpha = 0.55f),
+                                0.7f to Color.Transparent,
+                            ),
+                        ),
+                        Fade(
+                            vertical = true,
+                            listOf(
+                                0f to colors.groundBottom.copy(alpha = 0.35f),
+                                0.22f to Color.Transparent,
+                                0.55f to colors.groundBottom.copy(alpha = 0.55f),
+                                0.85f to colors.groundBottom,
+                            ),
+                        ),
                     ),
                 ),
         )

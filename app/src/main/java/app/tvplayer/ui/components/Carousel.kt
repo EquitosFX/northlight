@@ -86,6 +86,8 @@ fun Modifier.carousel(carousel: Carousel, row: LazyListState, start: Int = 0): M
         // everything on the screen to find what's nearest: 10 ms and more a press on a Chromecast.)
         .onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown || (event.key != Key.DirectionLeft && event.key != Key.DirectionRight)) return@onPreviewKeyEvent false
+            // At the end of the row there's nowhere to go (see exit, above): no need to search the screen to find that out.
+            if (event.key == Key.DirectionRight && carousel.leftAt >= 0 && carousel.leftAt == row.layoutInfo.totalItemsCount - 1) return@onPreviewKeyEvent true
             val to = carousel.leftAt + if (event.key == Key.DirectionRight) 1 else -1
             if (carousel.leftAt < 0 || to < 0 || row.layoutInfo.visibleItemsInfo.none { it.index == to }) return@onPreviewKeyEvent false
             val tile = carousel.tiles[to] ?: return@onPreviewKeyEvent false

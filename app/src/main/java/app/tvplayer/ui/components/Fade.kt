@@ -3,10 +3,10 @@ package app.tvplayer.ui.components
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 
 /**
  * Fades artwork out to nothing on its left and bottom edges, so it melts into whatever is behind it
@@ -17,6 +17,9 @@ fun Modifier.fadeIntoBackground(solidFrom: Float = 0.45f, solidUntil: Float = 0.
     graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
-            drawRect(Brush.horizontalGradient(0f to Color.Transparent, solidFrom to Color.Black), blendMode = BlendMode.DstIn)
-            drawRect(Brush.verticalGradient(solidUntil to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+            // From ready strips, stretched, rather than two fades worked out again on every frame the picture
+            // changes (it crosses to the next one while the row below is still sliding).
+            val whole = IntSize(size.width.roundToInt(), size.height.roundToInt())
+            drawImage(fadeStrip(vertical = false, solidFrom), dstSize = whole, blendMode = BlendMode.DstIn)
+            drawImage(fadeStrip(vertical = true, solidUntil), dstSize = whole, blendMode = BlendMode.DstIn)
         }
