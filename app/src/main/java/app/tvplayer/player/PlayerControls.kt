@@ -209,8 +209,10 @@ fun PlayerControls(
                 behind = behind,
                 startClock = controller.vod?.catchupPlan?.startMs,
                 focusRequester = timelineFocus,
+                playFocus = playFocus,
                 speed = controller.speed,
                 onSeek = { controller.seekToMedia(it, settled = true) },
+                onPlayPause = { controller.togglePause() },
             )
             // Two rows: playing (rewind, pause, forward) and, one press down, everything else. Each scrolls
             // sideways if it doesn't fit, so nothing is ever off the edge.
@@ -480,9 +482,13 @@ private fun Timeline(
     /** For catch-up: the programme's start, so the marker can show the time of day. */
     startClock: Long?,
     focusRequester: FocusRequester,
+    /** Pause: where Down goes, not whichever button is under the middle of the bar. */
+    playFocus: FocusRequester,
     /** How fast it's playing, for when it will end. */
     speed: Float = 1f,
     onSeek: (Long) -> Unit,
+    /** OK, with no jump waiting to be made. */
+    onPlayPause: () -> Unit,
 ) {
     val colors = AppTheme.colors
     if (live && !seekable) {
@@ -511,6 +517,7 @@ private fun Timeline(
             .fillMaxWidth()
             .height(22.dp)
             .focusRequester(focusRequester)
+            .focusProperties { down = playFocus }
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || duration <= 0) return@onPreviewKeyEvent false
@@ -533,9 +540,12 @@ private fun Timeline(
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        pending?.takeIf { !jumped[0] }?.let {
+                        val target = pending
+                        if (target == null) {
+                            if (repeat == 0) onPlayPause()
+                        } else if (!jumped[0]) {
                             jumped[0] = true
-                            onSeek(it)
+                            onSeek(target)
                         }
                         true
                     }
