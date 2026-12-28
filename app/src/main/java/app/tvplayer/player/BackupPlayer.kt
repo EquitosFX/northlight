@@ -58,6 +58,21 @@ data class BackupStream(
     val subtitleDelayMs: Int = 0,
     /** Counts the times it's been opened again (after the network dropped). */
     val opened: Int = 0,
+    /** A past programme: like the normal player, its quick skips are a minute. */
+    val catchup: Boolean = false,
+    /** Subtitle files downloaded for this film or episode, the latest first. */
+    val subtitles: List<java.io.File> = emptyList(),
+    /** Show the first of [subtitles] (rather than the film's own, or none). */
+    val showDownloaded: Boolean = true,
+    /** The language wanted ("en"), and the name of the track chosen for this title before, if one was. */
+    val audioLanguage: String? = null,
+    val audioName: String? = null,
+    val subtitleLanguage: String? = null,
+    val subtitleName: String? = null,
+    /** Subtitles were turned off for this title. */
+    val subtitlesOff: Boolean = false,
+    /** Whole, zoomed or stretched, as chosen for this title. */
+    val fit: PictureFit = PictureFit.WHOLE,
 )
 
 /**
