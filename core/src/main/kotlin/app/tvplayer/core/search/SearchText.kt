@@ -88,6 +88,19 @@ object SearchText {
         return rank(condensedName, query)
     }
 
+    /** Whether [title] begins with the search, ending where a word does: "Spider-Man 2" does with "spiderman", "Fromage" not with "from". */
+    fun beginsWith(title: String, query: Query): Boolean {
+        val wanted = query.condensed
+        if (wanted.isEmpty()) return false
+        var at = 0
+        for (word in words(title)) {
+            if (!wanted.startsWith(word, at)) return false
+            at += word.length
+            if (at == wanted.length) return true
+        }
+        return false
+    }
+
     /**
      * How well a name (already [condense]d) matches: 3 if it starts with the search, 2 if it contains it
      * anywhere, 1 if it contains every word of the search in some order, 0 if not at all.

@@ -44,4 +44,28 @@ class SearchPickTest {
         assertEquals(all("the", 50).map { raw[it] }, picked.map { raw[it] })
         assertTrue("$scored of ${places.size}", scored < places.size / 4)
     }
+
+    private fun begins(name: String, said: String, live: Boolean = false) = SearchPick.begins(name, live, SearchText.Query(said))
+
+    @Test
+    fun whatWasSaidIsKnownBehindTheProvidersMarks() {
+        assertTrue(begins("EN - The Wire (2002)", "the wire"))
+        assertTrue(begins("The Wire", "The Wire"))
+        assertTrue(begins("4K-EN - Spider-Man: No Way Home (2021)", "spiderman"))
+        assertTrue(begins("Ghostbusters", "ghost busters"))
+        assertTrue(begins("Fast & Furious 7", "fast and furious"))
+        assertTrue(begins("Amélie", "amelie"))
+        assertTrue(begins("UK: BBC ONE HD", "bbc one", live = true))
+        assertTrue(begins("US| ESPN FHD", "ESPN", live = true))
+        assertTrue(begins("BBC ONE HD", "bbc one", live = true))
+    }
+
+    @Test
+    fun onlyWholeWordsAtTheStartCount() {
+        assertEquals(false, begins("EN - Fromage (2010)", "from"))
+        assertEquals(false, begins("Escape from L.A.", "from"))
+        assertEquals(false, begins("The Why Are", "the wire"))
+        assertEquals(false, begins("The", "the wire"))
+        assertEquals(false, begins("EN - The Wire (2002)", " - "))
+    }
 }

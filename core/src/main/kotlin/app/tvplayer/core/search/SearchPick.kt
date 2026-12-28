@@ -1,5 +1,7 @@
 package app.tvplayer.core.search
 
+import app.tvplayer.core.vod.VodVersions
+
 /**
  * Picks the best film and series titles for a search without scoring every one that contains it.
  *
@@ -9,6 +11,16 @@ package app.tvplayer.core.search
  * equally good ones are listed in, so once there are enough of a kind no later one of that kind can matter.
  */
 object SearchPick {
+    /** A country in front of a channel's name ("UK: ", "US| "), as the guide's matching reads it too. */
+    private val country = Regex("""^\s*[A-Za-z]{2,3}\s*[:|]\s*""")
+
+    /**
+     * Whether [name] begins with the search, in whole words but however they're spaced, once the provider's marks
+     * are off: "EN - The Wire (2002)" does with "the wire", and so does "UK: BBC ONE HD" with "bbc one".
+     */
+    fun begins(name: String, live: Boolean, query: SearchText.Query): Boolean =
+        SearchText.beginsWith(VodVersions.title(name), query) || (live && SearchText.beginsWith(name.replaceFirst(country, ""), query))
+
     /** Marks a provider puts before a title ("EN - ", "4K-FR - ") are no longer than this, condensed. */
     private const val LONGEST_MARK = 14
 

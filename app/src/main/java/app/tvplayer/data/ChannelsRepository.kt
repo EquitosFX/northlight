@@ -275,18 +275,33 @@ class ChannelsRepository(
         if (words.isEmpty()) return@withContext emptyList()
         val pattern = "%" + words.joinToString("%") { it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") } + "%"
         val now = System.currentTimeMillis()
-        val found = db.programmes().titled(pattern, now - 7 * 24 * HOUR, now + 8 * 24 * HOUR)
+        val from = now - 7 * 24 * HOUR
+        val until = now + 8 * 24 * HOUR
+        // On now and coming up first, then the latest of those over: a common word ("news") has more showings
+        // than are read, and it was last week's that used to be.
+        val found = db.programmes().titled(pattern, from, until, now, endedBy = Long.MAX_VALUE)
         if (found.isEmpty()) return@withContext emptyList()
         val byGuide = lineup().channels.filter { it.guideId != null }.groupBy { it.playlistId to it.guideId!! }
-        val shown = found.flatMap { p -> byGuide[p.playlistId to p.channelGuideId].orEmpty().map { it to p } }
+        val shown = showings(found, byGuide, now)
+        // So many to come that few already shown were read, if any, yet once channels showing the same are put
+        // together there's room for some.
+        val all = if (found.size == TITLED_MOST && found.first().stop > now && shown.size < limit) {
+            showings(found + db.programmes().titled(pattern, from, until, now, endedBy = now), byGuide, now)
+        } else {
+            shown
+        }
+        val (over, rest) = all.partition { it.programme.stop <= now }
+        val (on, later) = rest.partition { it.programme.start <= now }
+        (on + later.sortedBy { it.programme.start } + over.sortedByDescending { it.programme.start }).take(limit)
+    }
+
+    /** [found] on the channels showing them, leaving out those over that catch-up can't play. */
+    private fun showings(found: List<ProgrammeEntity>, byGuide: Map<Pair<Long, String>, List<LineupChannel>>, now: Long): List<FoundProgramme> =
+        found.flatMap { p -> byGuide[p.playlistId to p.channelGuideId].orEmpty().map { it to p } }
             .filter { (channel, p) -> p.stop > now || app.tvplayer.core.catchup.Catchup.available(channel.catchupDays, p.start, p.stop, now) }
             // The same showing on several channels (HD and +0 copies, other regions) is one result.
             .groupBy { (_, p) -> p.title.lowercase() to p.start }
             .map { (_, same) -> FoundProgramme(same.first().first, same.first().second, same.distinctBy { it.first.key }.size - 1) }
-        val (over, rest) = shown.partition { it.programme.stop <= now }
-        val (on, later) = rest.partition { it.programme.start <= now }
-        (on + later.sortedBy { it.programme.start } + over.sortedByDescending { it.programme.start }).take(limit)
-    }
 
     /** What's on now on several channels (each by its playlist and guide id), asked for in one go. */
     suspend fun nowOnAll(channels: List<Pair<Long, String?>>): Map<Pair<Long, String>, ProgrammeEntity> = withContext(Dispatchers.IO) {
@@ -647,6 +662,8 @@ class ChannelsRepository(
         private const val VERSIONS_KEPT = 2_000
         private const val VERSIONS_KEPT_SHORT = 300
 
+        /** As many as [app.tvplayer.data.db.ProgrammeDao.titled] gives. */
+        private const val TITLED_MOST = 500
         private const val HOUR = 3_600_000L
         private const val SPORT_FRESH_MILLIS = 15 * 60_000L
 
@@ -686,18 +703,49 @@ class ChannelsRepository(
 
     @Volatile private var recentPlaces: Map<String, ProgressEntity> = emptyMap()
 
-    /** Where a film or episode watched lately was left, without waiting (null: not lately, or not at all). */
-    fun knownPlace(url: String): ProgressEntity? = recentPlaces[url]
+    /**
+     * Places being saved (or cleared: no [place]) that the database hasn't taken yet. It takes one save at a
+     * time, and a playlist or guide being stored can keep the rest waiting: a film stopped and opened again
+     * meanwhile carries on from here, not from where it was before.
+     */
+    private class Saving(val place: ProgressEntity?)
 
-    suspend fun progressFor(url: String): ProgressEntity? = db.progress().get(url)
+    private val saving = java.util.concurrent.ConcurrentHashMap<String, Saving>()
+
+    /** Where a film or episode watched lately was left, without waiting (null: not lately, or not at all). */
+    fun knownPlace(url: String): ProgressEntity? {
+        val now = saving[url]
+        return if (now != null) now.place else recentPlaces[url]
+    }
+
+    suspend fun progressFor(url: String): ProgressEntity? {
+        val now = saving[url]
+        return if (now != null) now.place else db.progress().get(url)
+    }
 
     /** Saved positions for any of [urls] (a series' episodes). */
-    suspend fun progressFor(urls: List<String>): List<ProgressEntity> =
-        urls.chunked(500).flatMap { db.progress().getAll(it) }
+    suspend fun progressFor(urls: List<String>): List<ProgressEntity> {
+        // (Looked at before the database: one that gets there in between is then still found.)
+        val now = urls.distinct().mapNotNull { url -> saving[url]?.let { url to it } }.toMap()
+        val saved = urls.chunked(500).flatMap { db.progress().getAll(it) }
+        return if (now.isEmpty()) saved else saved.filter { it.url !in now } + now.values.mapNotNull { it.place }
+    }
 
-    suspend fun saveProgress(progress: ProgressEntity) = db.progress().save(progress)
+    suspend fun saveProgress(progress: ProgressEntity) = store(progress.url, progress) { db.progress().save(progress) }
 
-    suspend fun clearProgress(url: String) = db.progress().delete(url)
+    suspend fun clearProgress(url: String) = store(url, null) { db.progress().delete(url) }
+
+    private suspend fun store(url: String, place: ProgressEntity?, write: suspend () -> Unit) {
+        val mine = Saving(place)
+        saving[url] = mine
+        try {
+            // Seen through even if the screen that asked has gone, however long the database is busy.
+            withContext(NonCancellable) { write() }
+        } finally {
+            // (Unless a later place is waiting by now.)
+            saving.remove(url, mine)
+        }
+    }
 
     /** Takes a channel off Recent channels (it comes back next time it's watched). */
     suspend fun forgetWatched(key: String) = db.history().remove(key)
@@ -828,12 +876,13 @@ class ChannelsRepository(
     suspend fun bestHeard(heard: List<String>): String? {
         val choices = heard.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (choices.size <= 1) return choices.firstOrNull()
-        // The first with something starting with it, else the first with anything at all.
+        // The first that some name begins with, the provider's marks aside, else the first with anything at all.
         var anything: String? = null
         for (choice in choices) {
             val results = search(choice)
             if (results.isEmpty()) continue
-            if (results.any { SearchText.condense(it.name).startsWith(SearchText.condense(choice)) }) return choice
+            val query = SearchText.Query(choice)
+            if (results.any { SearchPick.begins(it.name, live = it.kind == ChannelEntity.KIND_LIVE, query) }) return choice
             if (anything == null) anything = choice
         }
         return anything ?: choices.first()

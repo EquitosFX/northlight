@@ -279,9 +279,15 @@ interface ProgrammeDao {
     )
     suspend fun inRange(playlistId: Long, guideId: String, from: Long, to: Long): List<ProgrammeEntity>
 
-    /** Programmes whose title matches [pattern] in a time range. */
-    @Query("SELECT * FROM programmes WHERE stop > :from AND start < :to AND title LIKE :pattern ESCAPE '\\' ORDER BY start LIMIT 500")
-    suspend fun titled(pattern: String, from: Long, to: Long): List<ProgrammeEntity>
+    /**
+     * Programmes whose title matches [pattern] in a time range: those on at [now] or to come, soonest first, then
+     * those over, latest first. Only ones that ended by [endedBy].
+     */
+    @Query(
+        "SELECT * FROM programmes WHERE stop > :from AND start < :to AND stop <= :endedBy AND title LIKE :pattern ESCAPE '\\' " +
+            "ORDER BY stop <= :now, CASE WHEN stop > :now THEN start ELSE -start END, id LIMIT 500",
+    )
+    suspend fun titled(pattern: String, from: Long, to: Long, now: Long, endedBy: Long): List<ProgrammeEntity>
 
     /** What's on at [now] on several of a playlist's guide channels, in one go. */
     @Query("SELECT * FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds) AND stop > :now AND start <= :now")
