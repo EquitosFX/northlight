@@ -2,6 +2,7 @@ package app.tvplayer.data
 
 import android.content.Context
 import app.tvplayer.core.subtitles.OpenSubtitles
+import app.tvplayer.core.subtitles.SubtitleFit
 import app.tvplayer.core.subtitles.SubtitleQuery
 import app.tvplayer.core.subtitles.SubtitleResult
 import app.tvplayer.core.subtitles.SubtitlesException
@@ -34,11 +35,18 @@ class SubtitlesRepository(
 
     suspend fun language(): String = settings.subtitleLanguage.first()
 
-    suspend fun search(item: VodItem): List<SubtitleResult> = withContext(Dispatchers.IO) {
+    /** Subtitles for [item], the likeliest to suit it first: [frameRate] is the picture's, if it's known. */
+    suspend fun search(item: VodItem, frameRate: Float? = null): List<SubtitleResult> = withContext(Dispatchers.IO) {
         val account = account()
         val query = queryFor(item)
-        val text = call(account, Request.Builder().url(OpenSubtitles.searchUrl(query, language())).get())
-        OpenSubtitles.parseSearch(text)
+        val language = language()
+        val fit = SubtitleFit(frameRate, names = item.title + " " + item.versionLabel.orEmpty())
+        fun find(query: SubtitleQuery): List<SubtitleResult> {
+            val byName = query.tmdbId == null && query.seriesTmdbId == null
+            val text = call(account, Request.Builder().url(OpenSubtitles.searchUrl(query, language)).get())
+            return OpenSubtitles.parseSearch(text, if (byName) fit.copy(title = query.title) else fit)
+        }
+        find(query).ifEmpty { OpenSubtitles.byName(query)?.let(::find).orEmpty() }
     }
 
     /** Downloads [result] and returns the subtitle file. */
