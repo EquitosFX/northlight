@@ -1301,6 +1301,8 @@ fun AppRoot(
     LaunchedEffect(progress, history, mode == PlayerMode.FULL) {
         if (mode == PlayerMode.FULL) return@LaunchedEffect
         delay(2_000)
+        // (Dozens of calls to the TV's own home screen: not under the first presses after opening.)
+        app.tvplayer.ui.components.Quiet.await()
         container.homeRows.update(progress, history)
     }
     DisposableEffect(lifecycleOwner) {
