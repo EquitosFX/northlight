@@ -6,6 +6,7 @@ import app.tvplayer.ui.components.ButtonStyle
 import app.tvplayer.ui.components.AppButton
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.entersAt
 import androidx.compose.ui.graphics.Color
 import app.tvplayer.ui.vod.PosterCard
@@ -154,7 +155,7 @@ fun SearchScreen(
             return@produceState
         }
         delay(700)
-        value = runCatching { channels.searchProgrammes(text) }.getOrDefault(emptyList())
+        value = attempt { channels.searchProgrammes(text) }.getOrDefault(emptyList())
     }
 
     // Only films, series, channels or people, when there's a lot found: beside the search box, so Down

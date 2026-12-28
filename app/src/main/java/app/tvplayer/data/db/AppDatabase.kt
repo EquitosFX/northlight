@@ -57,6 +57,7 @@ data class LiveRow(
     val number: Int?,
     val epgId: String?,
     val catchupDays: Int?,
+    val position: Int,
 )
 
 /** Changes whenever live channels are added, removed or re-imported. */
@@ -90,22 +91,8 @@ data class TitleName(val id: Long, val kind: String, val name: String, val remot
 /** A film or series' id and what its added date is kept under. */
 data class AddedKeyRow(val id: Long, val playlistId: Long, val kind: String, val remoteId: Long?, val url: String)
 
-/** A film or series with its group, for reading a whole section in one go. */
-data class GroupedVodRow(
-    val id: Long,
-    val playlistId: Long,
-    val kind: String,
-    val name: String,
-    val variantKey: String,
-    val logo: String?,
-    val url: String,
-    val remoteId: Long?,
-    val userAgent: String?,
-    val referrer: String?,
-    val groupName: String?,
-) {
-    fun toRow() = VodRow(id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer)
-}
+/** An episode an M3U playlist lists by itself, for counting shows. */
+data class EpisodeRow(val playlistId: Long, val name: String, val groupName: String?)
 
 /**
  * Every playlist, named. It changes nothing about what's found, but the tables' indexes begin with the
@@ -113,6 +100,19 @@ data class GroupedVodRow(
  * every film and series in every playlist was gone through first. (A category of a big library: 12 times quicker.)
  */
 private const val IN_PLAYLISTS = "playlistId IN (SELECT id FROM playlists) AND"
+
+/** As much of a programme as finding sport needs: descriptions are most of a guide's size. */
+data class SportRow(
+    val id: Long,
+    val playlistId: Long,
+    val channelGuideId: String,
+    val start: Long,
+    val stop: Long,
+    val title: String,
+    val category: String?,
+)
+
+data class ProgrammeDescription(val id: Long, val description: String?)
 
 /** One live channel (all its quality copies together), for matching against a guide. */
 data class MatchRow(val variantKey: String, val name: String, val guideId: String?)
@@ -129,11 +129,16 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE id IN (SELECT id FROM channels WHERE playlistId = :playlistId LIMIT :limit)")
     fun deleteBatchBlocking(playlistId: Long, limit: Int): Int
 
+    /** The numbers of every row of [kind], in no order: answered from the index alone. */
+    @Query("SELECT id FROM channels WHERE $IN_PLAYLISTS kind = :kind")
+    fun idsBlocking(kind: String): List<Long>
+
+    /** The live channels numbered from [first] to [last]. */
     @Query(
-        "SELECT id, playlistId, baseName, variantKey, quality, isBackup, logo, groupName, number, epgId, catchupDays " +
-            "FROM channels WHERE $IN_PLAYLISTS kind = 'live' ORDER BY playlistId, position",
+        "SELECT id, playlistId, baseName, variantKey, quality, isBackup, logo, groupName, number, epgId, catchupDays, position " +
+            "FROM channels WHERE id BETWEEN :first AND :last AND kind = 'live' ORDER BY id",
     )
-    fun liveRowsBlocking(): List<LiveRow>
+    fun liveRowsBlocking(first: Long, last: Long): List<LiveRow>
 
     @Query("SELECT * FROM channels WHERE id = :id")
     fun getBlocking(id: Long): ChannelEntity?
@@ -164,15 +169,22 @@ interface ChannelDao {
     )
     suspend fun inGroup(kind: String, group: String?): List<VodRow>
 
+    /** The start of the same, for a row of a few. */
+    @Query(
+        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
+            "WHERE $IN_PLAYLISTS kind = :kind AND groupName IS :group ORDER BY playlistId, position LIMIT :limit",
+    )
+    suspend fun firstInGroup(kind: String, group: String?, limit: Int): List<VodRow>
+
     /**
      * Just enough of every film or series to look up when it was added: the provider's id, or the address
-     * where there's no id. In the order they were stored (the playlist's), which needs no sorting.
+     * where there's no id. In the order they were stored (the playlist's), which needs no sorting, by the page.
      */
     @Query(
         "SELECT id, playlistId, kind, remoteId, CASE WHEN remoteId IS NULL THEN url ELSE '' END AS url FROM channels " +
-            "WHERE kind = :kind ORDER BY id",
+            "WHERE id > :after AND kind = :kind ORDER BY id LIMIT :limit",
     )
-    suspend fun addedKeys(kind: String): List<AddedKeyRow>
+    suspend fun addedKeys(kind: String, after: Long, limit: Int): List<AddedKeyRow>
 
     @Query("SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels WHERE id IN (:ids)")
     suspend fun vodRows(ids: List<Long>): List<VodRow>
@@ -184,19 +196,12 @@ interface ChannelDao {
     )
     suspend fun fourK(kind: String): List<VodRow>
 
-    /** Every film or series of [kind] with its group, in one read rather than one per group. */
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer, groupName FROM channels " +
-            "WHERE kind = :kind ORDER BY playlistId, position",
-    )
-    suspend fun allInSection(kind: String): List<GroupedVodRow>
-
-    /** Only the entries listed episode by episode (M3U), which need gathering into shows; Xtream series are whole. */
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer, groupName FROM channels " +
-            "WHERE $IN_PLAYLISTS kind = :kind AND remoteId IS NULL ORDER BY playlistId, position",
-    )
-    suspend fun episodeEntries(kind: String): List<GroupedVodRow>
+    /**
+     * The names of entries numbered from [first] to [last] that are listed episode by episode (M3U), which need
+     * gathering into shows to be counted; Xtream series are whole.
+     */
+    @Query("SELECT playlistId, name, groupName FROM channels WHERE id BETWEEN :first AND :last AND kind = :kind AND remoteId IS NULL")
+    fun episodeNamesBlocking(kind: String, first: Long, last: Long): List<EpisodeRow>
 
     /** Names containing the search text: live channels first, then films, then series; shorter names first. */
     @Query(
@@ -206,33 +211,29 @@ interface ChannelDao {
     )
     suspend fun search(pattern: String): List<VodRow>
 
-    /** Every name, for searching in memory (see ChannelsRepository.search). In the order they were stored. */
-    @Query("SELECT id, kind, name FROM channels ORDER BY id")
-    fun searchNamesBlocking(): List<SearchName>
+    /**
+     * Every name, for searching in memory (see ChannelsRepository.search), in the order they were stored. By the
+     * page: Android gives a long answer 2 MB at a time, and starts it from the beginning again for each.
+     */
+    @Query("SELECT id, kind, name FROM channels WHERE id > :after ORDER BY id LIMIT :limit")
+    fun searchNamesBlocking(after: Long, limit: Int): List<SearchName>
 
     @Query("SELECT id, kind, name, remoteId FROM channels WHERE id > :after AND kind IN ('movie', 'series') ORDER BY id LIMIT :limit")
     suspend fun titleNames(after: Long, limit: Int): List<TitleName>
 
-    /** A film or series by its stream address (to find a saved title again). */
+    /** Films or series by their stream addresses, to find saved titles again (reading through every title, once). */
     @Query(
         "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE url = :url LIMIT 1",
+            "WHERE url IN (:urls) ORDER BY id",
     )
-    suspend fun vodByUrl(url: String): VodRow?
+    suspend fun vodByUrls(urls: List<String>): List<VodRow>
 
-    /** The same by name, through the name's key ([app.tvplayer.core.channels.ChannelVariants.keyOf]), which finds it at once. */
+    /** A film or series by name, through the name's key ([app.tvplayer.core.channels.ChannelVariants.keyOf]), which finds it at once. */
     @Query(
         "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
             "WHERE $IN_PLAYLISTS variantKey = :key AND kind = :kind AND name = :name",
     )
     suspend fun vodByKey(kind: String, key: String, name: String): List<VodRow>
-
-    /** A film or series by kind and name (reading through every title). */
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE kind = :kind AND name = :name LIMIT 1",
-    )
-    suspend fun vodByName(kind: String, name: String): VodRow?
 
     /** Every series entry in a playlist; M3U playlists list one per episode. */
     @Query(
@@ -278,25 +279,38 @@ interface ProgrammeDao {
     )
     suspend fun inRange(playlistId: Long, guideId: String, from: Long, to: Long): List<ProgrammeEntity>
 
-    /** Programmes whose title matches [pattern] in a time range. */
-    @Query("SELECT * FROM programmes WHERE stop > :from AND start < :to AND title LIKE :pattern ESCAPE '\\' ORDER BY start LIMIT 500")
-    suspend fun titled(pattern: String, from: Long, to: Long): List<ProgrammeEntity>
+    /**
+     * Programmes whose title matches [pattern] in a time range: those on at [now] or to come, soonest first, then
+     * those over, latest first. Only ones that ended by [endedBy].
+     */
+    @Query(
+        "SELECT * FROM programmes WHERE stop > :from AND start < :to AND stop <= :endedBy AND title LIKE :pattern ESCAPE '\\' " +
+            "ORDER BY stop <= :now, CASE WHEN stop > :now THEN start ELSE -start END, id LIMIT 500",
+    )
+    suspend fun titled(pattern: String, from: Long, to: Long, now: Long, endedBy: Long): List<ProgrammeEntity>
 
     /** What's on at [now] on several of a playlist's guide channels, in one go. */
     @Query("SELECT * FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds) AND stop > :now AND start <= :now")
     suspend fun onNow(playlistId: Long, guideIds: List<String>, now: Long): List<ProgrammeEntity>
 
-    /** Programmes that may be sport: a sport genre, two sides ("v"), or marked live. */
+    /** Programmes that may be sport: a sport genre, two sides ("v"), or marked live. By the page, in the order stored. */
     @Query(
-        "SELECT * FROM programmes WHERE stop > :from AND start < :to AND (category LIKE '%sport%' " +
+        "SELECT id, playlistId, channelGuideId, start, stop, title, category FROM programmes " +
+            "WHERE id > :after AND stop > :from AND start < :to AND (category LIKE '%sport%' " +
             "OR title LIKE '% v %' OR title LIKE '% vs %' OR title LIKE 'live %' OR title LIKE 'live:%' OR title LIKE '%: live %') " +
-            "ORDER BY start LIMIT 6000",
+            "ORDER BY id LIMIT :limit",
     )
-    suspend fun sportCandidates(from: Long, to: Long): List<ProgrammeEntity>
+    suspend fun sportCandidates(from: Long, to: Long, after: Long, limit: Int): List<SportRow>
 
-    /** Everything on some guide channels in a time range. */
-    @Query("SELECT * FROM programmes WHERE $IN_PLAYLISTS channelGuideId IN (:guideIds) AND stop > :from AND start < :to ORDER BY start LIMIT 6000")
-    suspend fun onChannels(guideIds: List<String>, from: Long, to: Long): List<ProgrammeEntity>
+    /** Everything on some guide channels (a few at a time) in a time range. */
+    @Query(
+        "SELECT id, playlistId, channelGuideId, start, stop, title, category FROM programmes " +
+            "WHERE $IN_PLAYLISTS channelGuideId IN (:guideIds) AND stop > :from AND start < :to",
+    )
+    suspend fun onChannels(guideIds: List<String>, from: Long, to: Long): List<SportRow>
+
+    @Query("SELECT id, description FROM programmes WHERE id IN (:ids)")
+    suspend fun descriptions(ids: List<Long>): List<ProgrammeDescription>
 }
 
 @Dao

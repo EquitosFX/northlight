@@ -1,5 +1,6 @@
 package app.tvplayer.data
 
+import app.tvplayer.core.vod.OpenedLists
 import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.core.search.SearchPick
 import app.tvplayer.core.search.SearchText
@@ -11,19 +12,25 @@ import app.tvplayer.core.vod.EpisodeNames
 import app.tvplayer.core.live.Lineup
 import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.core.live.LineupRow
+import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.FavouriteEntity
 import app.tvplayer.data.db.GroupCount
 import app.tvplayer.data.db.HistoryEntity
+import app.tvplayer.data.db.LiveRow
 import app.tvplayer.data.db.LiveStamp
 import app.tvplayer.data.db.ProgressEntity
+import app.tvplayer.data.db.SportRow
 import app.tvplayer.data.db.VodRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import app.tvplayer.data.db.ProgrammeEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Read-only access to the live channels and their TV guide, for the player and the guide screen. */
@@ -32,6 +39,8 @@ class ChannelsRepository(
     private val added: AddedDatesStore? = null,
     /** Logos for channels the playlist gives none. */
     private val logoLibrary: LogoLibrary? = null,
+    /** How many titles, over all the categories opened, are kept in memory (fewer on a box with little of it). */
+    titlesKept: Int = 15_000,
 ) {
 
     @Volatile private var cached: Pair<LiveStamp, Lineup>? = null
@@ -64,7 +73,7 @@ class ChannelsRepository(
         val stamp = db.playlists().stampBlocking()
         if (stamp == logosCheckedFor && !library.isStale()) return@withContext
         val started = System.nanoTime()
-        val missing = db.channels().liveRowsBlocking().filter { it.logo.isNullOrBlank() }.map { it.baseName to it.epgId }.distinct()
+        val missing = liveRows().filter { it.logo.isNullOrBlank() }.map { it.baseName to it.epgId }.distinct()
         val found = library.update(missing)
         logosCheckedFor = stamp
         app.tvplayer.ui.components.Timing.note(
@@ -88,58 +97,125 @@ class ChannelsRepository(
     suspend fun sport(now: Long = System.currentTimeMillis(), days: Int = 3): List<SportEvent> = withContext(Dispatchers.IO) {
         checkStamp()
         cachedSport()?.let { return@withContext it }
-        findSport(now, days).also { listCache["sport"] = now to it }
+        val guide = db.programmes().stampBlocking()
+        val (stamp, events) = unbroken(::currentStamp) { findSport(now, days) }
+        // (Not kept if a TV guide was being saved meanwhile: some of it may have been missed.)
+        if (db.programmes().stampBlocking() == guide) sportFound = SportFound(stamp, now, events)
+        events
     }
 
-    private suspend fun findSport(now: Long, days: Int): List<SportEvent> = withContext(Dispatchers.IO) {
+    private class SportFound(val stamp: Long, val at: Long, val events: List<SportEvent>)
+
+    @Volatile private var sportFound: SportFound? = null
+
+    /** A programme that is sport, and which. */
+    private class SportShowing(val programme: SportRow, val kind: SportKind, val showing: List<LineupChannel>)
+
+    private suspend fun findSport(now: Long, days: Int): List<SportEvent> {
         val channels = lineup().channels.filter { it.guideId != null }
         val byGuide = channels.groupBy { it.playlistId to it.guideId!! }
-        val sportsGuideIds = channels.filter { SportFinder.isSportsChannel(it.name, it.group) }.mapNotNull { it.guideId }.distinct()
+        val sportsGuides = channels.filter { SportFinder.isSportsChannel(it.name, it.group) }.mapTo(LinkedHashSet()) { it.playlistId to it.guideId!! }
+        val sportsGuideIds = sportsGuides.map { it.second }.distinct()
         val until = now + days * 24 * HOUR
-        val found = LinkedHashMap<Long, ProgrammeEntity>()
-        db.programmes().sportCandidates(now, until).forEach { found[it.id] = it }
-        sportsGuideIds.chunked(400).forEach { ids -> db.programmes().onChannels(ids, now, until).forEach { found[it.id] = it } }
+        // The guide is gone through a page at a time and only the sport in it kept: a big one has tens of
+        // thousands of programmes that might be. (It used to stop at the first 6,000, by when they start, so
+        // with many sports channels the later days, or all but the next few hours, went missing.)
+        val seen = HashSet<Long>()
+        val found = ArrayList<SportShowing>()
+        fun take(p: SportRow, into: MutableList<SportShowing>) {
+            if (p.id in seen) return
+            val guide = p.playlistId to p.channelGuideId
+            val showing = byGuide[guide] ?: return
+            into += SportShowing(p, SportFinder.classify(p.title, p.category, guide in sportsGuides) ?: return, showing)
+            seen += p.id
+        }
+        var after = 0L
+        while (true) {
+            val page = db.programmes().sportCandidates(now, until, after, PROGRAMMES_AT_A_TIME)
+            page.forEach { take(it, found) }
+            if (page.size < PROGRAMMES_AT_A_TIME) break
+            after = page.last().id
+        }
+        for (batch in sportsGuideIds.chunked(400)) {
+            val onSports = ArrayList<SportShowing>()
+            batch.chunked(GUIDE_CHANNELS_AT_A_TIME).forEach { ids -> db.programmes().onChannels(ids, now, until).forEach { take(it, onSports) } }
+            found += onSports.sortedWith(compareBy({ it.programme.playlistId }, { it.programme.channelGuideId }))
+        }
         val events = LinkedHashMap<Pair<String, Long>, SportEvent>()
-        for (p in found.values.sortedBy { it.start }) {
-            val showing = byGuide[p.playlistId to p.channelGuideId] ?: continue
-            val onSports = showing.any { SportFinder.isSportsChannel(it.name, it.group) }
-            val kind = SportFinder.classify(p.title, p.category, onSports) ?: continue
+        val describedBy = HashMap<Pair<String, Long>, Long>()
+        for (sport in found.sortedBy { it.programme.start }) {
+            val p = sport.programme
             val title = SportFinder.cleanTitle(p.title)
             val key = title.lowercase() to p.start
             val existing = events[key]
             events[key] = if (existing == null) {
-                SportEvent(kind, title, p.start, p.stop, SportFinder.isLive(p.title), p.description, showing)
+                describedBy[key] = p.id
+                SportEvent(sport.kind, title, p.start, p.stop, SportFinder.isLive(p.title), null, sport.showing)
             } else {
-                existing.copy(channels = (existing.channels + showing).distinctBy { it.key }, live = existing.live || SportFinder.isLive(p.title))
+                existing.copy(channels = (existing.channels + sport.showing).distinctBy { it.key }, live = existing.live || SportFinder.isLive(p.title))
             }
         }
-        events.values.toList()
+        // What's said about each, read only for those.
+        val said = HashMap<Long, String?>()
+        describedBy.values.chunked(500).forEach { ids -> db.programmes().descriptions(ids).forEach { said[it.id] = it.description } }
+        return events.map { (key, event) -> event.copy(description = said[describedBy[key]]) }
     }
 
-    /** A saved film or series, found again by its address or else its name; series open as their show. */
     /** A film or series by its row id, if it's still in the playlists. */
     suspend fun vodRow(id: Long): VodRow? = withContext(Dispatchers.IO) {
         db.channels().vodRows(listOf(id)).firstOrNull()?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
     }
 
-    suspend fun findTitle(kind: String, name: String, url: String): VodRow? = withContext(Dispatchers.IO) {
-        val stored = if (kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
-        // By its name first, which is found at once. Only a title that's been renamed (or an episode, which
-        // goes by its show's name here) is looked for by its address, through the whole library.
-        val named = db.channels().vodByKey(stored, app.tvplayer.core.channels.ChannelVariants.keyOf(name), name)
-        val row = named.firstOrNull { it.url == url } ?: named.firstOrNull()
-            ?: (if (url.isNotEmpty()) db.channels().vodByUrl(url) else null)
-            ?: db.channels().vodByName(stored, name)
-        row?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
+    /** A saved film or series, found again by its name or else its address; series open as their show. */
+    suspend fun findTitle(kind: String, name: String, url: String): VodRow? =
+        findTitles(listOf(WatchItem(kind = kind, name = name, poster = null, url = url, addedAt = 0))).first()
+
+    /** Several of them at once, in the order asked for (null for one that isn't in the playlists any more). */
+    suspend fun findTitles(items: List<WatchItem>): List<VodRow?> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext emptyList()
+        val stamp = currentStamp()
+        val known = byAddress?.takeIf { it.stamp == stamp } ?: ByAddress(stamp).also { byAddress = it }
+        val found = arrayOfNulls<VodRow>(items.size)
+        // By name first, which is found at once. Only a title that's been renamed (or an episode, which goes by
+        // its show's name here) is looked for by its address, through the whole library: all of them in one go,
+        // and only once until a playlist changes.
+        val left = ArrayList<Int>()
+        for ((i, item) in items.withIndex()) {
+            val stored = if (item.kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
+            val named = db.channels().vodByKey(stored, app.tvplayer.core.channels.ChannelVariants.keyOf(item.name), item.name)
+            found[i] = named.firstOrNull { it.url == item.url } ?: named.firstOrNull()
+            if (found[i] == null && item.url.isNotEmpty()) left += i
+        }
+        if (left.isNotEmpty()) {
+            val at = HashMap<String, Long>()
+            left.forEach { i -> known.ids[items[i].url]?.let { at[items[i].url] = it } }
+            val unknown = left.map { items[it].url }.filter { it !in at }.distinct()
+            if (unknown.isNotEmpty()) {
+                // (Of several with one address, the first stored.)
+                for (some in unknown.chunked(500)) db.channels().vodByUrls(some).forEach { at.putIfAbsent(it.url, it.id) }
+                unknown.forEach { at.putIfAbsent(it, NOWHERE) }
+                // Not remembered if a playlist changed meanwhile.
+                if (currentStamp() == stamp) known.ids.putAll(at)
+            }
+            val rows = at.values.filter { it != NOWHERE }.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.url }
+            left.forEach { found[it] = rows[items[it].url] }
+        }
+        found.map { row -> row?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it } }
     }
+
+    /** Where saved titles' addresses were found, until a playlist changes ([NOWHERE] for those that weren't). */
+    private class ByAddress(val stamp: Long) {
+        val ids = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    }
+
+    @Volatile private var byAddress: ByAddress? = null
 
     /** Changes whenever a playlist or TV guide has been downloaded again (an instant check). */
     suspend fun changeStamp(): app.tvplayer.data.db.LiveStamp = withContext(Dispatchers.IO) { db.playlists().stampBlocking() }
 
     suspend fun lineup(): Lineup = withContext(Dispatchers.IO) {
-        val stamp = db.playlists().stampBlocking()
-        cached?.let { (seen, lineup) -> if (seen == stamp) return@withContext lineup }
-        val rows = db.channels().liveRowsBlocking()
+        cached?.let { (seen, lineup) -> if (seen == db.playlists().stampBlocking()) return@withContext lineup }
+        val (stamp, rows) = unbroken(db.playlists()::stampBlocking) { liveRows() }
         val built = Lineup.build(
             rows.map {
                 LineupRow(
@@ -199,18 +275,33 @@ class ChannelsRepository(
         if (words.isEmpty()) return@withContext emptyList()
         val pattern = "%" + words.joinToString("%") { it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") } + "%"
         val now = System.currentTimeMillis()
-        val found = db.programmes().titled(pattern, now - 7 * 24 * HOUR, now + 8 * 24 * HOUR)
+        val from = now - 7 * 24 * HOUR
+        val until = now + 8 * 24 * HOUR
+        // On now and coming up first, then the latest of those over: a common word ("news") has more showings
+        // than are read, and it was last week's that used to be.
+        val found = db.programmes().titled(pattern, from, until, now, endedBy = Long.MAX_VALUE)
         if (found.isEmpty()) return@withContext emptyList()
         val byGuide = lineup().channels.filter { it.guideId != null }.groupBy { it.playlistId to it.guideId!! }
-        val shown = found.flatMap { p -> byGuide[p.playlistId to p.channelGuideId].orEmpty().map { it to p } }
+        val shown = showings(found, byGuide, now)
+        // So many to come that few already shown were read, if any, yet once channels showing the same are put
+        // together there's room for some.
+        val all = if (found.size == TITLED_MOST && found.first().stop > now && shown.size < limit) {
+            showings(found + db.programmes().titled(pattern, from, until, now, endedBy = now), byGuide, now)
+        } else {
+            shown
+        }
+        val (over, rest) = all.partition { it.programme.stop <= now }
+        val (on, later) = rest.partition { it.programme.start <= now }
+        (on + later.sortedBy { it.programme.start } + over.sortedByDescending { it.programme.start }).take(limit)
+    }
+
+    /** [found] on the channels showing them, leaving out those over that catch-up can't play. */
+    private fun showings(found: List<ProgrammeEntity>, byGuide: Map<Pair<Long, String>, List<LineupChannel>>, now: Long): List<FoundProgramme> =
+        found.flatMap { p -> byGuide[p.playlistId to p.channelGuideId].orEmpty().map { it to p } }
             .filter { (channel, p) -> p.stop > now || app.tvplayer.core.catchup.Catchup.available(channel.catchupDays, p.start, p.stop, now) }
             // The same showing on several channels (HD and +0 copies, other regions) is one result.
             .groupBy { (_, p) -> p.title.lowercase() to p.start }
             .map { (_, same) -> FoundProgramme(same.first().first, same.first().second, same.distinctBy { it.first.key }.size - 1) }
-        val (over, rest) = shown.partition { it.programme.stop <= now }
-        val (on, later) = rest.partition { it.programme.start <= now }
-        (on + later.sortedBy { it.programme.start } + over.sortedByDescending { it.programme.start }).take(limit)
-    }
 
     /** What's on now on several channels (each by its playlist and guide id), asked for in one go. */
     suspend fun nowOnAll(channels: List<Pair<Long, String?>>): Map<Pair<Long, String>, ProgrammeEntity> = withContext(Dispatchers.IO) {
@@ -250,67 +341,110 @@ class ChannelsRepository(
         return programmes(channel, now, now + 12 * HOUR).take(2)
     }
 
-    // Films and series lists, and Sport, are kept in memory until a playlist changes, so the
-    // sections open straight away when you come back to them.
-    private val listCache = java.util.concurrent.ConcurrentHashMap<String, Any>()
-    @Volatile private var listStamp = Long.MIN_VALUE
+    // Films' and series' categories and the titles in those opened are kept in memory until a playlist
+    // changes, so the sections open straight away when you come back to them. After a change, a little of what
+    // was there before is still shown while the new is worked out.
+    private val lists = OpenedLists<Any>(titlesKept)
+
+    /** The titles of a list as shown, and the versions of those with several ([versionsKnown]). */
+    private class TitleList(val rows: List<VodRow>, val versions: Map<Long, List<VodRow>>, val order: Long)
 
     /** Changes whenever a playlist is added, removed or refreshed. */
-    private suspend fun currentStamp(): Long = withContext(Dispatchers.IO) {
+    private fun currentStamp(): Long {
         val playlists = db.playlists().getAllBlocking()
-        (playlists.sumOf { (it.refreshedAt ?: 0L) % 1_000_000_007L } * 31 + playlists.size) * 1_000_003L +
+        return (playlists.sumOf { (it.refreshedAt ?: 0L) % 1_000_000_007L } * 31 + playlists.size) * 1_000_003L +
             playlists.sumOf { it.id }
     }
 
-    // After a playlist changes, the lists from before are still shown while the new ones are worked out.
-    private val staleCache = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private fun checkStamp(): Long = currentStamp().also(lists::at)
 
-    private suspend fun checkStamp() {
-        val stamp = currentStamp()
-        if (stamp != listStamp) {
-            staleCache.putAll(listCache)
-            listCache.clear()
-            listStamp = stamp
+    /**
+     * What [read] finds, and the [stamp] it's good for. Something read in several goes can have a refresh land
+     * between them, and be half old and half new: it's read again then. (If that keeps happening, the stamp
+     * given is an old one, and whoever asks next has it read again.)
+     */
+    private suspend fun <S, T> unbroken(stamp: () -> S, read: suspend () -> T): Pair<S, T> {
+        var before = stamp()
+        var found = read()
+        repeat(2) {
+            val after = stamp()
+            if (after == before) return before to found
+            before = after
+            found = read()
         }
+        return before to found
     }
 
     /** What [groups] returned last time, for showing at once while it's checked. */
     @Suppress("UNCHECKED_CAST")
-    fun cachedGroups(kind: String): List<GroupCount>? = (listCache["g|$kind"] ?: staleCache["g|$kind"]) as? List<GroupCount>
+    fun cachedGroups(kind: String): List<GroupCount>? = lists.known("g|$kind") as? List<GroupCount>
 
-    @Suppress("UNCHECKED_CAST")
-    fun cachedInGroup(kind: String, group: String?): List<VodRow>? =
-        (listCache["i|$kind|$group"] ?: staleCache["i|$kind|$group"]) as? List<VodRow>
+    fun cachedInGroup(kind: String, group: String?): List<VodRow>? = (lists.known("i|$kind|$group") as? TitleList)?.rows
+
+    /** The first [count] of a category, if they or the whole of it have been read before: as they are now, or else were. */
+    fun cachedFirstInGroup(kind: String, group: String?, count: Int): List<VodRow>? {
+        val whole = "i|$kind|$group"
+        val start = "f|$kind|$group|$count"
+        val list = lists.fresh(whole) ?: lists.fresh(start) ?: lists.known(whole) ?: lists.known(start)
+        return (list as? TitleList)?.rows?.take(count)
+    }
 
     @Suppress("UNCHECKED_CAST")
     suspend fun groups(kind: String): List<GroupCount> = withContext(Dispatchers.IO) {
         checkStamp()
-        (listCache["g|$kind"] as? List<GroupCount>)?.let { return@withContext it }
+        (lists.fresh("g|$kind") as? List<GroupCount>)?.let { return@withContext it }
+        val (stamp, found) = unbroken(::currentStamp) { readGroups(kind) }
+        lists.put(stamp, "g|$kind", found, titles = null)
+        found
+    }
+
+    private suspend fun readGroups(kind: String): List<GroupCount> {
         val groups = joined(db.channels().groupsByPlaylist(kind))
         val result = if (kind != ChannelEntity.KIND_SERIES) {
             groups
         } else {
-            // Count shows, not the separate episodes an M3U playlist lists. Only those episode entries are
+            // Count shows, not the separate episodes an M3U playlist lists. Only those episodes' names are
             // read (Xtream series are already one entry per show, and the database counts them).
-            val episodes = db.channels().episodeEntries(kind)
-            if (episodes.isEmpty()) {
-                groups
-            } else {
-                val byGroup = episodes.groupBy({ it.groupName }, { it.toRow() })
-                groups.map { group ->
-                    val entries = byGroup[group.groupName] ?: return@map group
-                    group.copy(count = group.count - entries.size + showsIn(entries).size)
+            val episodes = HashMap<String?, Int>()
+            val shows = HashMap<String?, HashSet<String>>()
+            inRuns(kind) { first, last ->
+                for (episode in db.channels().episodeNamesBlocking(kind, first, last)) {
+                    episodes[episode.groupName] = (episodes[episode.groupName] ?: 0) + 1
+                    // (As [showsIn] tells them apart.)
+                    val show = EpisodeNames.parse(episode.name)?.show ?: episode.name
+                    shows.getOrPut(episode.groupName) { HashSet() } += "${episode.playlistId}|${EpisodeNames.showKey(show)}"
                 }
+            }
+            groups.map { group ->
+                val listed = episodes[group.groupName] ?: return@map group
+                group.copy(count = group.count - listed + shows.getValue(group.groupName).size)
             }
         }
         // "Recently added" first, when there are dates to go by.
-        val withRecent = if (result.isNotEmpty() && hasDates()) {
+        return if (result.isNotEmpty() && hasDates()) {
             listOf(GroupCount(RECENTLY_ADDED, result.sumOf { it.count }.coerceAtMost(RECENT_LIMIT))) + result
         } else {
             result
         }
-        listCache["g|$kind"] = withRecent
-        withRecent
+    }
+
+    /**
+     * Every row of [kind], a couple of thousand at a time: [read] is given the first and last number of each
+     * run. (Android gives a long answer 2 MB at a time, and works it out from the beginning again for each.) The
+     * numbers come from an index alone, so films aren't gone through to find the channels between them.
+     */
+    private inline fun inRuns(kind: String, read: (first: Long, last: Long) -> Unit) {
+        val ids = db.channels().idsBlocking(kind).toLongArray()
+        ids.sort()
+        for (from in ids.indices step ROWS_AT_A_TIME) read(ids[from], ids[minOf(from + ROWS_AT_A_TIME, ids.size) - 1])
+    }
+
+    /** Every live channel's row, in the playlists' order. */
+    private fun liveRows(): List<LiveRow> {
+        val rows = ArrayList<LiveRow>()
+        inRuns(ChannelEntity.KIND_LIVE) { first, last -> rows += db.channels().liveRowsBlocking(first, last) }
+        rows.sortWith(compareBy({ it.playlistId }, { it.position }))
+        return rows
     }
 
     /** The categories across every playlist, in the playlists' order; one several playlists have is counted once. */
@@ -320,7 +454,7 @@ class ChannelsRepository(
         return all.map { (name, count) -> GroupCount(name, count) }
     }
 
-    private suspend fun hasDates(): Boolean {
+    private fun hasDates(): Boolean {
         val store = added ?: return false
         return db.playlists().getAllBlocking().any { store.has(it.id) }
     }
@@ -333,9 +467,25 @@ class ChannelsRepository(
         val store = added ?: return emptyList()
         // Only ids and keys are read for every title (a hundred thousand full rows would take seconds
         // on a TV box); each date is looked up once and sorted as plain numbers, newest first.
-        val keys = db.channels().addedKeys(kind)
-        val dates = LongArray(keys.size) { i -> keys[i].let { store.dateOf(it.playlistId, it.kind, it.remoteId, it.url) } ?: 0L }
-        val order = LongArray(keys.size)
+        var titles = LongArray(KEYS_AT_A_TIME)
+        var dates = LongArray(KEYS_AT_A_TIME)
+        var count = 0
+        var after = 0L
+        while (true) {
+            val page = db.channels().addedKeys(kind, after, KEYS_AT_A_TIME)
+            if (count + page.size > titles.size) {
+                titles = titles.copyOf(titles.size * 2)
+                dates = dates.copyOf(dates.size * 2)
+            }
+            for (key in page) {
+                titles[count] = key.id
+                dates[count++] = store.dateOf(key.playlistId, key.kind, key.remoteId, key.url) ?: 0L
+            }
+            if (page.size < KEYS_AT_A_TIME) break
+            after = page.last().id
+        }
+        dates = dates.copyOf(count)
+        val order = LongArray(count)
         sortNewestFirst(order, dates)
         // Then the full rows of the newest, a batch at a time. M3U episodes are gathered under their
         // show (dated by its newest episode, which comes first), so a batch may give fewer shows.
@@ -343,7 +493,7 @@ class ChannelsRepository(
         val seenShows = HashSet<String>()
         var next = 0
         while (result.size < RECENT_LIMIT && next < order.size) {
-            val ids = (next until minOf(next + RECENT_BATCH, order.size)).map { keys[order[it].toInt()].id }
+            val ids = (next until minOf(next + RECENT_BATCH, order.size)).map { titles[order[it].toInt()] }
             next += ids.size
             val byId = db.channels().vodRows(ids).associateBy { it.id }
             for (id in ids) {
@@ -370,71 +520,127 @@ class ChannelsRepository(
         for (i in 0 until n) order[i] = 0x7FFFFFFFL - (packed[n - 1 - i] and 0x7FFFFFFFL)
     }
 
-    @Suppress("UNCHECKED_CAST")
     suspend fun inGroup(kind: String, group: String?): List<VodRow> = withContext(Dispatchers.IO) {
         checkStamp()
-        (listCache["i|$kind|$group"] as? List<VodRow>)?.let { return@withContext it }
-        if (group == RECENTLY_ADDED) {
-            return@withContext gatherVersions(recentlyAdded(kind)).also { listCache["i|$kind|$group"] = it }
+        val key = "i|$kind|$group"
+        (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        val (stamp, rows) = unbroken(::currentStamp) {
+            when {
+                group == RECENTLY_ADDED -> recentlyAdded(kind)
+                kind == ChannelEntity.KIND_SERIES -> showsIn(db.channels().inGroup(kind, group))
+                else -> db.channels().inGroup(kind, group)
+            }
         }
-        val rows = db.channels().inGroup(kind, group)
-        val result = gatherVersions(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows)
-        listCache["i|$kind|$group"] = result
-        result
+        val list = gathered(rows)
+        // (Recently added is short, and where the sections open: it's always kept.)
+        lists.put(stamp, key, list, titles = if (group == RECENTLY_ADDED) null else rows.size)
+        list.rows
     }
 
-    /** Every version of a title gathered by [gatherVersions], best first, by the id of the one shown. */
-    private val versions = java.util.concurrent.ConcurrentHashMap<Long, List<VodRow>>()
+    /**
+     * The first [count] titles of a category, for a row of them, without reading and keeping the whole of it.
+     * Copies are gathered from the start of the category only, so a better copy much further down isn't found.
+     */
+    suspend fun firstInGroup(kind: String, group: String?, count: Int): List<VodRow> = withContext(Dispatchers.IO) {
+        checkStamp()
+        if (group == RECENTLY_ADDED) return@withContext inGroup(kind, group).take(count)
+        (lists.fresh("i|$kind|$group") as? TitleList)?.let { return@withContext it.rows.take(count) }
+        val key = "f|$kind|$group|$count"
+        (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        // Enough that a title's copies, or a show's episodes one by one, still leave a row's worth.
+        val most = count * 10
+        val (stamp, rows) = unbroken(::currentStamp) { db.channels().firstInGroup(kind, group, most) }
+        val first = gathered(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows).rows.take(count)
+        if (first.size < count && rows.size == most) return@withContext inGroup(kind, group).take(count)
+        // Not every version may be among those read, so a title's page looks for them itself.
+        lists.put(stamp, key, TitleList(first, emptyMap(), order = 0), titles = first.size)
+        first
+    }
+
+    /** The versions of titles shown outside a category (search, the library's rows), by the id of the one shown. */
+    private class Versions(val rows: List<VodRow>, val order: Long)
+
+    private val versions = object : LinkedHashMap<Long, Versions>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Versions>?) = size > VERSIONS_KEPT
+    }
+    private val gatherings = java.util.concurrent.atomic.AtomicLong()
 
     /**
      * Films or series with copies of the same title in other qualities or languages shown once, as the
      * best version (English, best quality); the others are kept for its page ([versionsOf]).
      */
     fun gatherVersions(rows: List<VodRow>): List<VodRow> {
+        val list = gathered(rows)
+        synchronized(versions) { list.versions.forEach { (id, all) -> versions[id] = Versions(all, list.order) } }
+        return list.rows
+    }
+
+    private fun gathered(rows: List<VodRow>): TitleList {
         val started = android.os.SystemClock.uptimeMillis()
         // Films with films and series with series; live channels are left as they are.
         val shown = HashSet<Long>()
+        val several = HashMap<Long, List<VodRow>>()
         for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
             VodVersions.gather(rows.filter { it.kind == kind }) { it.name }.forEach { (best, all) ->
-                if (all.size > 1) versions[best.id] = all
+                if (all.size > 1) several[best.id] = all
                 shown += best.id
             }
         }
-        return rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }.also {
-            app.tvplayer.ui.components.Timing.note("Versions gathered", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
-        }
+        val titles = rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }
+        app.tvplayer.ui.components.Timing.note("Versions gathered", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        return TitleList(titles, several, gatherings.incrementAndGet())
     }
 
-    /** The versions known for [row] from a list it was shown in (empty when it has no others). */
-    fun versionsKnown(row: VodRow): List<VodRow> = versions[row.id].orEmpty()
+    /** The versions known for [row] from a list it was shown in, the latest (empty when it has no others). */
+    fun versionsKnown(row: VodRow): List<VodRow> {
+        var latest = synchronized(versions) { versions[row.id] }
+        lists.forEach { list ->
+            if (list is TitleList && list.order > (latest?.order ?: 0L)) {
+                list.versions[row.id]?.let { latest = Versions(it, list.order) }
+            }
+        }
+        return latest?.rows.orEmpty()
+    }
 
     /**
      * Every version of [row]'s title in the playlists, best first (English, best quality), [row] among
      * them: from the list it was shown in, else found by its name.
      */
     suspend fun versionsOf(row: VodRow): List<VodRow> = withContext(Dispatchers.IO) {
-        versions[row.id]?.let { return@withContext it }
-        val title = app.tvplayer.core.vod.DisplayName.of(row.name).title
+        versionsKnown(row).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        val name = VodVersions.shown(row.name)
         val key = VodVersions.key(row.name)
-        val found = runCatching { search(title, gather = false) }.getOrDefault(emptyList())
+        val found = runCatching { search(name.title, gather = false) }.getOrDefault(emptyList())
             .filter { it.kind == row.kind && VodVersions.key(it.name) == key }
-        val year = app.tvplayer.core.vod.DisplayName.of(row.name).year
         val same = found.filter { other ->
-            val otherYear = app.tvplayer.core.vod.DisplayName.of(other.name).year
-            year == null || otherYear == null || otherYear == year
+            val otherYear = VodVersions.shown(other.name).year
+            name.year == null || otherYear == null || otherYear == name.year
         }
-        val all = VodVersions.best((same + row).distinctBy { it.id }) { it.name }
-        if (all.size > 1) all.forEach { versions[it.id] = all }
+        // A row from before a playlist was refreshed (a suggestion kept since, say) has an old number: it's the
+        // same copy as one of these, not another one.
+        val all = VodVersions.best((same.filter { it.id == row.id || !sameCopy(it, row) } + row).distinctBy { it.id }) { it.name }
+        if (all.size > 1) {
+            val order = gatherings.incrementAndGet()
+            synchronized(versions) { all.forEach { versions[it.id] = Versions(all, order) } }
+        }
         all
     }
 
+    /** Whether two rows are one playlist's same film or series, stored at different times. */
+    private fun sameCopy(a: VodRow, b: VodRow): Boolean = a.playlistId == b.playlistId && when {
+        a.kind != ChannelEntity.KIND_SERIES -> a.url == b.url
+        a.remoteId != null || b.remoteId != null -> a.remoteId == b.remoteId
+        // Listed episode by episode: one show each ([showsIn]), whichever episode stands for it.
+        else -> EpisodeNames.showKey(a.name) == EpisodeNames.showKey(b.name)
+    }
+
     /** Sport found last time, if it's less than 15 minutes old. */
-    @Suppress("UNCHECKED_CAST")
     fun cachedSport(): List<SportEvent>? {
-        val (at, events) = (listCache["sport"] as? Pair<Long, List<SportEvent>>) ?: return null
+        // (Not from before a playlist changed: the channels in it have new numbers.)
+        val found = sportFound?.takeIf { lists.isAt(it.stamp) } ?: return null
         val now = System.currentTimeMillis()
         // Drop events that have finished since.
-        return if (now - at < SPORT_FRESH_MILLIS) events.filter { it.stop > now } else null
+        return if (now - found.at < SPORT_FRESH_MILLIS) found.events.filter { it.stop > now } else null
     }
 
     companion object {
@@ -447,7 +653,21 @@ class ChannelsRepository(
         /** How many matches are read before quality copies and episodes are gathered up. */
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
+        private const val NOWHERE = -1L
+        private const val NAMES_AT_A_TIME = 4_000
+        private const val KEYS_AT_A_TIME = 4_000
+        private const val ROWS_AT_A_TIME = 2_000
+        private const val PROGRAMMES_AT_A_TIME = 2_000
 
+        /** Three days of this many guide channels come to a couple of thousand programmes. */
+        private const val GUIDE_CHANNELS_AT_A_TIME = 25
+
+        /** How many titles' versions are remembered from outside the categories, and when memory is short. */
+        private const val VERSIONS_KEPT = 2_000
+        private const val VERSIONS_KEPT_SHORT = 300
+
+        /** As many as [app.tvplayer.data.db.ProgrammeDao.titled] gives. */
+        private const val TITLED_MOST = 500
         private const val HOUR = 3_600_000L
         private const val SPORT_FRESH_MILLIS = 15 * 60_000L
 
@@ -487,50 +707,121 @@ class ChannelsRepository(
 
     @Volatile private var recentPlaces: Map<String, ProgressEntity> = emptyMap()
 
-    /** Where a film or episode watched lately was left, without waiting (null: not lately, or not at all). */
-    fun knownPlace(url: String): ProgressEntity? = recentPlaces[url]
+    /**
+     * Places being saved (or cleared: no [place]) that the database hasn't taken yet. It takes one save at a
+     * time, and a playlist or guide being stored can keep the rest waiting: a film stopped and opened again
+     * meanwhile carries on from here, not from where it was before.
+     */
+    private class Saving(val place: ProgressEntity?)
 
-    suspend fun progressFor(url: String): ProgressEntity? = db.progress().get(url)
+    private val saving = java.util.concurrent.ConcurrentHashMap<String, Saving>()
+
+    /** Where a film or episode watched lately was left, without waiting (null: not lately, or not at all). */
+    fun knownPlace(url: String): ProgressEntity? {
+        val now = saving[url]
+        return if (now != null) now.place else recentPlaces[url]
+    }
+
+    suspend fun progressFor(url: String): ProgressEntity? {
+        val now = saving[url]
+        return if (now != null) now.place else db.progress().get(url)
+    }
 
     /** Saved positions for any of [urls] (a series' episodes). */
-    suspend fun progressFor(urls: List<String>): List<ProgressEntity> =
-        urls.chunked(500).flatMap { db.progress().getAll(it) }
+    suspend fun progressFor(urls: List<String>): List<ProgressEntity> {
+        // (Looked at before the database: one that gets there in between is then still found.)
+        val now = urls.distinct().mapNotNull { url -> saving[url]?.let { url to it } }.toMap()
+        val saved = urls.chunked(500).flatMap { db.progress().getAll(it) }
+        return if (now.isEmpty()) saved else saved.filter { it.url !in now } + now.values.mapNotNull { it.place }
+    }
 
-    suspend fun saveProgress(progress: ProgressEntity) = db.progress().save(progress)
+    suspend fun saveProgress(progress: ProgressEntity) = store(progress.url, progress) { db.progress().save(progress) }
 
-    suspend fun clearProgress(url: String) = db.progress().delete(url)
+    suspend fun clearProgress(url: String) = store(url, null) { db.progress().delete(url) }
+
+    private suspend fun store(url: String, place: ProgressEntity?, write: suspend () -> Unit) {
+        val mine = Saving(place)
+        saving[url] = mine
+        try {
+            // Seen through even if the screen that asked has gone, however long the database is busy.
+            withContext(NonCancellable) { write() }
+        } finally {
+            // (Unless a later place is waiting by now.)
+            saving.remove(url, mine)
+        }
+    }
 
     /** Takes a channel off Recent channels (it comes back next time it's watched). */
     suspend fun forgetWatched(key: String) = db.history().remove(key)
 
     /**
      * Lets go of what can be read again, as Skyfall is in the background and the box is short of memory:
-     * Android then has less reason to close it. (The channel list and Home's own rows are kept.)
+     * Android then has less reason to close it. (The channel list and Home's own rows are kept, and so is what
+     * the screen left open may be showing: the category looked at last, and the latest titles' versions.)
      */
     fun giveBack() {
         searchIndex = null
-        staleCache.clear()
+        lists.giveBack()
+        synchronized(versions) {
+            val oldest = versions.entries.iterator()
+            while (versions.size > VERSIONS_KEPT_SHORT && oldest.hasNext()) {
+                oldest.next()
+                oldest.remove()
+            }
+        }
+        VodVersions.giveBack()
     }
 
-    /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
-    private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
+    /**
+     * Every name, condensed for matching (see [SearchText]), kept until a playlist changes. (A TV guide
+     * downloaded again changes no names, so it isn't made again for that.)
+     */
+    private class SearchIndex(val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
 
-    @Volatile private var searchIndex: SearchIndex? = null
+    @Volatile private var searchIndex: Pair<Long, SearchIndex>? = null
+    private val searchIndexing = Mutex()
 
-    private fun searchIndex(): SearchIndex {
-        val stamp = db.playlists().stampBlocking()
-        searchIndex?.let { if (it.stamp == stamp) return it }
-        val rows = db.channels().searchNamesBlocking()
-        val built = SearchIndex(
-            stamp = stamp,
-            ids = LongArray(rows.size) { rows[it].id },
-            // Live channels first, then films, then series, as results are listed.
-            kinds = ByteArray(rows.size) { when (rows[it].kind) { ChannelEntity.KIND_LIVE -> 0; ChannelEntity.KIND_MOVIE -> 1; else -> 2 } },
-            names = Array(rows.size) { SearchText.condense(rows[it].name) },
-            raw = Array(rows.size) { rows[it].name },
-        )
-        searchIndex = built
-        return built
+    private suspend fun searchIndex(): SearchIndex {
+        val stamp = currentStamp()
+        searchIndex?.let { (at, index) -> if (at == stamp) return index }
+        // One at a time: whoever else asks waits for the one being made, rather than starting another.
+        return searchIndexing.withLock {
+            val now = currentStamp()
+            searchIndex?.let { (at, index) -> if (at == now) return index }
+            // Out of date (its numbers are gone), and as large as the new one: let go before that's made.
+            searchIndex = null
+            // Finished even if the search that asked has been typed over: the next letter's needs it just the
+            // same, and would only start again.
+            withContext(NonCancellable) {
+                unbroken(::currentStamp) { readNames() }.also { searchIndex = it }.second
+            }
+        }
+    }
+
+    /** Read a few thousand at a time, in the order they were stored, straight into the index's lists. */
+    private fun readNames(): SearchIndex {
+        var ids = LongArray(NAMES_AT_A_TIME)
+        var kinds = ByteArray(NAMES_AT_A_TIME)
+        val names = ArrayList<String>()
+        val raw = ArrayList<String>()
+        var after = 0L
+        while (true) {
+            val page = db.channels().searchNamesBlocking(after, NAMES_AT_A_TIME)
+            if (raw.size + page.size > ids.size) {
+                ids = ids.copyOf(ids.size * 2)
+                kinds = kinds.copyOf(kinds.size * 2)
+            }
+            for (row in page) {
+                ids[raw.size] = row.id
+                // Live channels first, then films, then series, as results are listed.
+                kinds[raw.size] = when (row.kind) { ChannelEntity.KIND_LIVE -> 0; ChannelEntity.KIND_MOVIE -> 1; else -> 2 }
+                names += SearchText.condense(row.name)
+                raw += row.name
+            }
+            if (page.size < NAMES_AT_A_TIME) break
+            after = page.last().id
+        }
+        return SearchIndex(ids.copyOf(raw.size), kinds.copyOf(raw.size), names.toTypedArray(), raw.toTypedArray())
     }
 
     /** Gets the names ready for searching in the background, so the first search is quick. */
@@ -589,12 +880,13 @@ class ChannelsRepository(
     suspend fun bestHeard(heard: List<String>): String? {
         val choices = heard.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (choices.size <= 1) return choices.firstOrNull()
-        // The first with something starting with it, else the first with anything at all.
+        // The first that some name begins with, the provider's marks aside, else the first with anything at all.
         var anything: String? = null
         for (choice in choices) {
             val results = search(choice)
             if (results.isEmpty()) continue
-            if (results.any { SearchText.condense(it.name).startsWith(SearchText.condense(choice)) }) return choice
+            val query = SearchText.Query(choice)
+            if (results.any { SearchPick.begins(it.name, live = it.kind == ChannelEntity.KIND_LIVE, query) }) return choice
             if (anything == null) anything = choice
         }
         return anything ?: choices.first()
