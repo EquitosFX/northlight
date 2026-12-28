@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1049,6 +1050,32 @@ private fun ChannelListOverlay(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (startIndex - 3).coerceAtLeast(0))
     val itemFocus = remember { FocusRequester() }
 
+    // What's on now: read for the rows showing and a few either side, all at once, and again each minute.
+    var onNow by remember { mutableStateOf(emptyMap<Pair<Long, String>, ProgrammeEntity>()) }
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(ON_NOW_MILLIS)
+            minute++
+        }
+    }
+    LaunchedEffect(channels, minute) {
+        val read = HashSet<Pair<Long, String>>()
+        fun unread(from: Int, to: Int) = channels.subList(from.coerceIn(0, channels.size), to.coerceIn(0, channels.size))
+            .filter { channel -> channel.guideId?.let { (channel.playlistId to it) !in read } == true }
+        snapshotFlow { listState.firstVisibleItemIndex to listState.layoutInfo.visibleItemsInfo.size }.collect { (first, shown) ->
+            // (Before it's been laid out, about a screenful.)
+            val last = first + if (shown > 0) shown else 12
+            if (unread(first - 3, last + 3).isEmpty()) return@collect
+            val wanted = unread(first - 12, last + 12)
+            val found = controller.nowOnAll(wanted)
+            val ids = wanted.mapTo(HashSet()) { it.playlistId to it.guideId!! }
+            read += ids
+            // (One that has finished with nothing after it goes too.)
+            onNow = onNow - ids + found
+        }
+    }
+
     BackHandler { if (showGroups) showGroups = false else onDismiss() }
 
     // Put focus on the channel that is playing (or the first in a newly chosen group).
@@ -1118,9 +1145,9 @@ private fun ChannelListOverlay(
                 itemsIndexed(channels, key = { _, channel -> channel.key }) { index, channel ->
                     ChannelRow(
                         channel = channel,
-                        controller = controller,
                         playing = channel.key == currentKey,
                         favourite = channel.key in controller.favourites,
+                        onNow = channel.guideId?.let { onNow[channel.playlistId to it] },
                         onClick = { onPick(channel) },
                         modifier = Modifier
                             .onPreviewKeyEvent { event ->
@@ -1139,16 +1166,13 @@ private fun ChannelListOverlay(
 @Composable
 private fun ChannelRow(
     channel: LineupChannel,
-    controller: LivePlayerController,
     playing: Boolean,
     favourite: Boolean,
+    onNow: ProgrammeEntity?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
-    val onNow by produceState<ProgrammeEntity?>(initialValue = null, channel.key) {
-        value = controller.nowOn(channel)
-    }
     FocusSurface(
         onClick = onClick,
         modifier = modifier
@@ -1175,10 +1199,9 @@ private fun ChannelRow(
             Column(modifier = Modifier.weight(1f)) {
                 Label(text = if (favourite) "★ ${channel.name}" else channel.name, style = AppType.title)
                 val group = channel.group
-                val programme = onNow
                 when {
-                    programme != null -> Label(
-                        text = programme.title,
+                    onNow != null -> Label(
+                        text = onNow.title,
                         style = AppType.caption,
                         color = if (playing) colors.accent else colors.textDim,
                     )
@@ -1260,6 +1283,8 @@ private const val NOTICE_MILLIS = 3_000L
 /** A second Right within this long of the first jumps back to the last channel. */
 private const val AGAIN_MILLIS = 4_000L
 private const val LOADING_DELAY_MILLIS = 600L
+/** How often the channel list looks again at what's on. */
+private const val ON_NOW_MILLIS = 60_000L
 private const val SKIP_MILLIS = 10_000L
 private const val CATCHUP_SKIP_MILLIS = 60_000L
 private const val LIVE_SKIP_MILLIS = 30_000L

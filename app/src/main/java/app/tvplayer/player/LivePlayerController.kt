@@ -2208,8 +2208,9 @@ class LivePlayerController(
         }
     }
 
-    /** What's on [channel] now, for the channel list. */
-    suspend fun nowOn(channel: LineupChannel): ProgrammeEntity? = channels.nowAndNext(channel).firstOrNull()
+    /** What's on now on several channels, for the channel list, by playlist and guide id. */
+    suspend fun nowOnAll(list: List<LineupChannel>): Map<Pair<Long, String>, ProgrammeEntity> =
+        app.tvplayer.ui.components.attempt { channels.nowOnAll(list.map { it.playlistId to it.guideId }) }.getOrDefault(emptyMap())
 
     /** Keeps [nowNext] up to date for as long as [channel] is playing. */
     private fun followGuide(channel: LineupChannel) {
