@@ -28,35 +28,67 @@ import app.tvplayer.core.player.PictureRescue
  * Profile 7 (4K films copied from disc) is the usual black screen: the player hands it to the box's
  * Dolby Vision decoder, which mostly can't show it, although the same file carries an ordinary HDR
  * picture every 4K box can. It's played as that unless both the box and the TV say they can show it.
- * Any other kind that turns out black is remembered and played that way from then on.
+ * Any other kind that turns out black is played that way from then on for that film; only when two films
+ * have been put right by it is it taken to be the box, and done for them all. (One damaged file used to
+ * turn that kind of Dolby Vision off for good.)
  */
 @OptIn(UnstableApi::class)
 class BoxPicture(private val context: Context) {
     private val saved = context.getSharedPreferences("box_picture", Context.MODE_PRIVATE)
 
-    fun playsPlain(profile: Int?): Boolean =
-        profile in PictureRescue.WITH_ORDINARY_PICTURE && (saved.getBoolean("plain$profile", false) || (profile == 7 && !showsSeven))
+    /** What's playing (its address): set before it's opened, as the choice is made for each film. */
+    @Volatile var film: String = ""
 
-    /** This kind came out black: from now on, its ordinary picture. */
-    fun usePlain(profile: Int) = saved.edit().putBoolean("plain$profile", true).apply()
+    fun playsPlain(profile: Int?): Boolean = profile in PictureRescue.WITH_ORDINARY_PICTURE &&
+        ((profile == 7 && !showsSeven) || cured(profile).size >= CURED_FOR_ALL || saved.contains(filmKey(profile)))
 
-    private val showsSeven: Boolean by lazy {
-        val tv = runCatching {
-            @Suppress("DEPRECATION")
-            context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.hdrCapabilities?.supportedHdrTypes
-                ?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION)
-        }.getOrNull() == true
-        tv && runCatching {
+    /** This film's kind came out black: from now on, its ordinary picture. */
+    fun usePlain(profile: Int) {
+        val edit = saved.edit().putLong(filmKey(profile), System.currentTimeMillis())
+        // Kept to a sensible number: the oldest go first.
+        val films = saved.all.filterKeys { it.startsWith(FILM) }
+        if (films.size >= MOST) films.entries.sortedBy { it.value as? Long ?: 0L }.take(films.size - MOST + 1).forEach { edit.remove(it.key) }
+        edit.apply()
+    }
+
+    /** Its ordinary picture showed, where its Dolby Vision had been black (not just stopping now and then). */
+    fun plainShowed(profile: Int) {
+        val before = cured(profile)
+        if (before.size < CURED_FOR_ALL) saved.edit().putStringSet("cured$profile", before + filmKey(profile)).apply()
+    }
+
+    private fun cured(profile: Int?): Set<String> = saved.getStringSet("cured$profile", null).orEmpty()
+
+    /** What's playing, and which kind: a short code rather than the address, which has the sign-in in it. */
+    private fun filmKey(profile: Int?): String =
+        FILM + profile + "-" + java.security.MessageDigest.getInstance("SHA-1").digest(film.toByteArray()).take(10).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        const val FILM = "film-"
+        const val MOST = 300
+        const val CURED_FOR_ALL = 2
+    }
+
+    private val decodesSeven: Boolean by lazy {
+        runCatching {
             MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
                 .any { decoder -> decoder.profileLevels.any { it.profile == CodecProfileLevel.DolbyVisionProfileDvheDtb } }
         }.getOrDefault(false)
     }
 
+    /** (The TV is asked each time: it may have been off, or changed, since Skyfall was opened.) */
+    private val showsSeven: Boolean get() = decodesSeven && runCatching {
+        @Suppress("DEPRECATION")
+        context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.hdrCapabilities?.supportedHdrTypes
+            ?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION)
+    }.getOrNull() == true
+
     /** Whether the box's own video chip can show 4K (if it won't say, it's given the benefit of the doubt). */
     val showsFourK: Boolean by lazy {
         runCatching {
-            MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
-                .any { it.hardwareAccelerated && it.isVideoSizeAndRateSupportedV21(3840, 2160, 24.0) }
+            // (None listed at all is the box not saying.)
+            val decoders = MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, false, false)
+            decoders.isEmpty() || decoders.any { it.hardwareAccelerated && it.isVideoSizeAndRateSupportedV21(3840, 2160, 24.0) }
         }.getOrDefault(true)
     }
 }

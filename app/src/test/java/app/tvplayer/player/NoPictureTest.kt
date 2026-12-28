@@ -49,6 +49,28 @@ class NoPictureTest {
         assertSame(plain, PlainDolby.ordinary(plain) { true })
     }
 
+    /** One damaged film doesn't switch Dolby Vision off for the rest; two put right by it do. */
+    @Test fun oneBadFilmDoesNotTurnDolbyVisionOff() {
+        val box = BoxPicture(context)
+        fun opened(film: String) = BoxPicture(context).also { it.film = film }
+        box.film = "http://example.test/1.mkv"
+        box.usePlain(8)
+        box.plainShowed(8)
+        box.plainShowed(8)
+        assertTrue(opened("http://example.test/1.mkv").playsPlain(8))
+        assertFalse(opened("http://example.test/2.mkv").playsPlain(8))
+        box.film = "http://example.test/2.mkv"
+        box.usePlain(8)
+        box.plainShowed(8)
+        assertTrue(opened("http://example.test/3.mkv").playsPlain(8))
+        assertFalse(opened("http://example.test/3.mkv").playsPlain(4))
+        // What an older version kept for the whole box, after one film, no longer counts.
+        context.getSharedPreferences("box_picture", android.content.Context.MODE_PRIVATE).edit().clear().putBoolean("plain8", true).commit()
+        assertFalse(opened("http://example.test/4.mkv").playsPlain(8))
+    }
+
+    @Test fun aBoxThatListsNoDecodersIsGivenTheBenefitOfTheDoubt() = assertTrue(BoxPicture(context).showsFourK)
+
     @Test fun filmsTheBackupPlayerShowedAreRemembered() {
         val url = "http://example.test/movie/a/b/1.mkv"
         val first = BackupFirst(context)
