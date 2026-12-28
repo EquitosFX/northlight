@@ -17,6 +17,9 @@ import androidx.compose.ui.draw.drawWithContent
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.platform.testTag
@@ -190,6 +193,9 @@ private fun canRestart(on: Focused): Boolean {
 
 /** Up or Down in the grid: the row to move to, and the time whose programme to land on there. */
 private data class Jump(val row: Int, val time: Long)
+
+/** Up or Down to [row]: the [count] rows beyond it are read before they're reached. */
+private class Ahead(val row: Int, val down: Boolean, val count: Int)
 
 /**
  * The TV guide: an information header for the focused programme, then channels down the side and
@@ -482,6 +488,32 @@ fun GuideScreen(
     // Opened straight onto the playing channel (from a shortcut rather than the menu): focus goes there.
     val autoFocusGuide = LocalAutoFocus.current
     LaunchedEffect(Unit) { if (listings && autoFocusGuide()) openAfterSwitch++ }
+    // The rows Up and Down are heading for are read before they're reached, so they show filled in and
+    // can take the highlight at once. Only the latest move counts: held presses don't pile up.
+    val ahead = remember { Channel<Ahead>(Channel.CONFLATED) }
+    val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
+    LaunchedEffect(Unit) {
+        for (move in ahead) {
+            val all = latestRows
+            val next = if (move.down) move.row + 1..move.row + move.count else move.row - 1 downTo move.row - move.count
+            programmeCache.prefetch(channels, next.mapNotNull { all.getOrNull(it) }, originFor(windowState.longValue))
+        }
+    }
+    // Once the highlight has rested: the hours either side and the days either side, for the channels
+    // showing, so moving along or changing day finds them ready too.
+    LaunchedEffect(earliest, liveStart) {
+        snapshotFlow { focusedState.value to originFor(windowState.longValue) }.collectLatest { (on, from) ->
+            if (on == null) return@collectLatest
+            delay(REST_MILLIS)
+            val all = latestRows
+            val showing = latestList.layoutInfo.visibleItemsInfo.mapNotNull { all.getOrNull(it.index) }
+            for (other in listOf(from + CHUNK, from - CHUNK, from + DAY, from - DAY)) {
+                // (Not where the guide can't go.)
+                if (other + SPAN <= earliest || other >= liveStart + 7 * DAY) continue
+                programmeCache.prefetch(channels, showing, other)
+            }
+        }
+    }
     val favouriteScope = rememberCoroutineScope()
     // What OK was held on, whose choices are showing.
     var heldOn by remember { mutableStateOf<Focused?>(null) }
@@ -707,6 +739,7 @@ fun GuideScreen(
                     val down = event.key == Key.DirectionDown
                     val to = (from + if (down) step else -step).coerceIn(0, rows.lastIndex)
                     if (to == from) return@onPreviewKeyEvent from != 0 || down
+                    ahead.trySend(Ahead(to, down, if (native.repeatCount > 0) HELD_AHEAD_ROWS else PREFETCH_ROWS))
                     movingVertically[0] = true
                     jumpState.value = Jump(to, jumpState.value?.time ?: anchor[0])
                     // A row off screen is scrolled in first (to the bottom going down, the top going up);
@@ -1777,6 +1810,12 @@ private const val CATEGORY_SETTLE_MILLIS = 130L
 /** How many rows' programmes are read before a category is shown: a screenful and a little more. */
 private const val PREFETCH_ROWS = 12
 
+/** How many rows are read ahead with Up or Down held, when they go by up to three at a time. */
+private const val HELD_AHEAD_ROWS = 24
+
+/** How long the highlight rests before the hours and days either side are read. */
+private const val REST_MILLIS = 300L
+
 /** How long the categories take to slide away or back. */
 private const val PANEL_MILLIS = 170
 
@@ -1825,14 +1864,21 @@ internal class ProgrammeCache {
         if (channel.guideId == null) emptyList() else synchronized(map) { map[key(channel, origin)] }
 
     suspend fun load(channels: ChannelsRepository, channel: LineupChannel, origin: Long): List<ProgrammeEntity> =
-        get(channel, origin) ?: channels.programmes(channel, origin, origin + SPAN).also { found ->
-            synchronized(map) { map[key(channel, origin)] = found }
+        get(channel, origin) ?: run {
+            val asOf = synchronized(map) { stamp }
+            channels.programmes(channel, origin, origin + SPAN).also { found ->
+                // (Not if a newer TV guide was noticed meanwhile: these are the old one's.)
+                synchronized(map) { if (stamp == asOf) map[key(channel, origin)] = found }
+            }
         }
 
     /** Reads the programmes for [rows] together; already-read ones cost nothing. */
     suspend fun prefetch(channels: ChannelsRepository, rows: List<LineupChannel>, origin: Long) {
+        val unread = rows.filter { get(it, origin) == null }
+        if (unread.isEmpty()) return
         attempt {
-            coroutineScope { rows.filter { get(it, origin) == null }.map { async { load(channels, it, origin) } }.awaitAll() }
+            // Off the screen's thread, which would otherwise be called on after every row.
+            withContext(Dispatchers.IO) { unread.map { async { load(channels, it, origin) } }.awaitAll() }
         }
     }
 }
