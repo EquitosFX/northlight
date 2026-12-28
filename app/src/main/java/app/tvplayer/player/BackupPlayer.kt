@@ -172,14 +172,19 @@ fun BackupPlayerLayer(
     var problem by remember(stream) { mutableStateOf<String?>(null) }
     var state by remember { mutableStateOf("Opening with the backup player…") }
     var playing by remember { mutableStateOf(false) }
-    var position by remember { mutableLongStateOf(0L) }
-    var length by remember { mutableLongStateOf(0L) }
+    // Where it is, which is also where it starts whenever it has to be opened again.
+    var position by remember(stream) { mutableLongStateOf(if (stream.live) 0L else stream.startMs) }
+    var length by remember(stream) { mutableLongStateOf(0L) }
+    // Paused by the viewer: it stays so when it's opened again (after Home, or the network dropping).
+    var paused by remember(stream.title) { mutableStateOf(false) }
     var bannerToken by remember { mutableIntStateOf(0) }
     var bannerVisible by remember { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
 
     // Sound but no picture from the box's video chip: the same again, decoded by the processor instead.
     var software by remember(stream) { mutableStateOf(false) }
+    // Goes up each time the same stream is opened afresh.
+    var round by remember(stream) { mutableIntStateOf(0) }
     val current = androidx.compose.runtime.rememberUpdatedState(onCouldNot)
     val shown = androidx.compose.runtime.rememberUpdatedState(onPictureShown)
 
@@ -188,7 +193,7 @@ fun BackupPlayerLayer(
     }
 
     // VLC's engine, player and view live as long as this layer, or until it's opened another way.
-    val engine = remember(stream, software) {
+    val engine = remember(stream, software, round) {
         runCatching {
             // (Its counts of pictures shown are kept on: they say whether there's anything on screen.)
             val basic = arrayListOf("--network-caching=2000", "--http-reconnect")
@@ -209,6 +214,8 @@ fun BackupPlayerLayer(
                     if (stream.subtitleDelayMs != 0) engine.ask { it.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
                     layout?.keepScreenOn = true
                     playing = true
+                    // Opened again after being left paused: its picture turns up, and it waits there.
+                    if (paused) engine.ask { it.pause() }
                     state = if (software) "Playing with the backup player (by the box's processor, which can be jerky in 4K)" else "Playing with the backup player"
                 }
                 // Paused, the TV may sleep as usual (no picture left burning in).
@@ -217,7 +224,8 @@ fun BackupPlayerLayer(
                     playing = false
                 }
                 MediaPlayer.Event.Buffering -> if (event.buffering < 100f) state = "Buffering… ${event.buffering.toInt()}%"
-                MediaPlayer.Event.TimeChanged -> position = event.timeChanged
+                // (Opened part-way in, it can say nought before it has got there.)
+                MediaPlayer.Event.TimeChanged -> if (event.timeChanged > 0) position = event.timeChanged
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
                 MediaPlayer.Event.EncounteredError -> couldNot()
                 MediaPlayer.Event.EndReached -> if (!stream.live) {
@@ -243,8 +251,7 @@ fun BackupPlayerLayer(
                     stream.userAgent?.let { addOption(":http-user-agent=$it") }
                     stream.referrer?.let { addOption(":http-referrer=$it") }
                     // (Opened a second time, it carries on from where the first got to.)
-                    val from = if (software && position > 0) position else stream.startMs
-                    if (from > 0 && !stream.live) addOption(":start-time=${from / 1000}")
+                    if (position > 0 && !stream.live) addOption(":start-time=${position / 1000}")
                     setHWDecoderEnabled(!software, false)
                 }
             }
@@ -291,13 +298,22 @@ fun BackupPlayerLayer(
         }
     }
 
-    // Pressing Home stops the backup player's sound too; it carries on when Skyfall comes back.
+    // Leaving Skyfall lets go of the stream, the decoder and VLC's memory, as the normal player does; coming
+    // back opens it again at the same place (live TV: at now), paused if it was paused. Nothing is redrawn
+    // while Skyfall is away, so letting go is done here and not by the effects above.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(engine, lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> engine?.ask { it.pause() }
-                androidx.lifecycle.Lifecycle.Event.ON_START -> engine?.ask { if (!it.isPlaying) it.play() }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> if (engine != null) {
+                    if (!stream.live && playing) onPlace(position, length)
+                    playing = false
+                    engine.letGo()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (engine?.gone == true) {
+                    problem = null
+                    round++
+                }
                 else -> Unit
             }
         }
@@ -324,7 +340,8 @@ fun BackupPlayerLayer(
                 bannerToken++
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        engine.ask { if (it.isPlaying) it.pause() else it.play() }
+                        paused = playing && !paused
+                        engine.ask { if (paused) it.pause() else it.play() }
                         true
                     }
                     Key.DirectionLeft, Key.MediaRewind -> {
