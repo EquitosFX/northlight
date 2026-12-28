@@ -3,25 +3,33 @@ package app.tvplayer.player
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.LoadingInfo
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.test.core.app.ApplicationProvider
 import app.tvplayer.NorthlightApp
-import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -62,9 +70,40 @@ class QuickSkipsTest {
 
     @Test fun aServerThatTurnsAwayASecondVisitIsLeftAlone() {
         val asked = ArrayList<String>()
-        val straight = StraightThere { Provider(asked) { throw IOException("403") } }
+        val straight = StraightThere { Provider(asked) { throw HttpDataSource.InvalidResponseCodeException(403, null, null, emptyMap(), film, ByteArray(0)) } }
         repeat(3) { straight.createDataSource().open(film) }
         assertEquals(listOf("provider", "edge", "provider", "provider"), asked)
+    }
+
+    @Test fun aDroppedConnectionIsntTakenForBeingTurnedAway() {
+        val asked = ArrayList<String>()
+        var down = true
+        val straight = StraightThere { Provider(asked) { if (down) throw SocketTimeoutException() } }
+        repeat(2) { straight.createDataSource().open(film) }
+        down = false
+        repeat(2) { straight.createDataSource().open(film) }
+        assertEquals(listOf("provider", "edge", "provider", "edge", "edge"), asked)
+    }
+
+    @Test fun aFilmIsKeptToppedUpAndLiveTvLeftAsItWas() {
+        val memory = DefaultAllocator(true, 1_000)
+        val loads = Loads(memory, 10_000, 15_000, 50_000, 1_000, 2_000, filmStartMs = 500)
+        val player = PlayerId.UNSET
+        loads.onPrepared(player)
+        fun loadsAt(seconds: Int) = loads.shouldContinueLoading(
+            LoadControl.Parameters(player, Timeline.EMPTY, MediaSource.MediaPeriodId(Any()), 0L, seconds * 1_000_000L, 1f, true, false, C.TIME_UNSET),
+        )
+        assertTrue(loadsAt(5))
+        assertFalse(loadsAt(50))
+        assertFalse(loadsAt(30))
+        loads.film = true
+        assertTrue(loadsAt(30))
+        assertFalse(loadsAt(50))
+        // Never past the memory it's allowed.
+        val held = List(10) { memory.allocate() }
+        assertFalse(loadsAt(30))
+        held.forEach(memory::release)
+        assertTrue(loadsAt(30))
     }
 
     @Test fun aSkipOvertakenByAnotherDoesntAskAgain() {

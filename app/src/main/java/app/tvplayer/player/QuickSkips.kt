@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
@@ -32,7 +33,7 @@ class Loads(
     private val memory: DefaultAllocator,
     private val targetBytes: Int,
     minMs: Int,
-    maxMs: Int,
+    private val maxMs: Int,
     startMs: Int,
     restartMs: Int,
     /** Loaded before a film (or a skip in one) plays; null for the same as a channel. */
@@ -47,9 +48,16 @@ class Loads(
     @Volatile private var aheadUs = 0L
     @Volatile private var keptUs = 0L
 
+    /**
+     * A film is kept topped up. Left alone, loading stops once there's enough and waits until only the
+     * least is left (15 of 50 seconds), so a drop in the Wi-Fi just then had little to ride it out on.
+     * The most that's loaded, and the memory for it, are the same as before.
+     */
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         aheadUs = parameters.bufferedDurationUs
-        return super.shouldContinueLoading(parameters)
+        // (Always asked, as it keeps count for itself.)
+        val more = super.shouldContinueLoading(parameters)
+        return more || (film && parameters.bufferedDurationUs < maxMs * 1_000L && memory.totalBytesAllocated < targetBytes)
     }
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
@@ -156,7 +164,7 @@ internal class RecentPeriod(val inner: MediaPeriod, private val film: Boolean, p
  * Goes straight to the server a provider handed a film over to. Most answer a film's address with "it's
  * over there" (a redirect), and the player asked again from the start for every skip, waiting for the same
  * answer each time. If the other server won't take it (a one-time address), the film's own address is used
- * as before, from then on.
+ * as before, from then on. If it only couldn't be reached, that's so just this once.
  */
 @OptIn(UnstableApi::class)
 class StraightThere(private val base: DataSource.Factory) : DataSource.Factory {
@@ -176,7 +184,7 @@ class StraightThere(private val base: DataSource.Factory) : DataSource.Factory {
                     runCatching { inner.close() }
                     // (Stopped because of another skip: nothing to try again.)
                     if (generateSequence<Throwable>(e) { it.cause }.any { it is InterruptedIOException && it !is SocketTimeoutException }) throw e
-                    refused = true
+                    if (e is HttpDataSource.InvalidResponseCodeException) refused = true
                 }
             }
             val length = inner.open(dataSpec)
