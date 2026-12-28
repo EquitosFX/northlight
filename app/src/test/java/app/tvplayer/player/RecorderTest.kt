@@ -72,7 +72,7 @@ class RecorderTest {
     }
 
     @Test fun aCopyThatIsntThereGivesWayAtOnce() = runBlocking {
-        answer("404 Not Found\r\nContent-Length: 0")
+        answer("404 Not Found\r\nContent-Length: 0\r\nConnection: close")
         val session = record(another = true)
         assertTrue(withTimeout(20_000) { runCatching { session.ready.await() } }.isFailure)
         assertEquals(2, asked.size)
