@@ -1520,6 +1520,7 @@ class LivePlayerController(
         // connection, which many providers refuse.
         catchupExact = null
         catchupAskedAt = System.currentTimeMillis()
+        begun = false
         status = PlaybackStatus.Loading
         player.setMediaSource(catchupSource(url, item, plan, from))
         player.prepare()
@@ -1799,6 +1800,7 @@ class LivePlayerController(
 
     /** Hands [item] to the player. */
     private fun load(item: VodItem, from: Long) {
+        begun = false
         normalHadNoPicture = false
         if (item.catchupPlan == null && backupAllowed && backupTriedFor != item.url && backupFirst.has(item.url)) {
             // The normal player couldn't show this one last time.
@@ -2955,10 +2957,16 @@ class LivePlayerController(
         // (A live channel played directly is one long request: there's nothing to go straight back to.)
         val straight = if (vod == null) data else StraightThere(data)
         val factory = if (subtitles.isEmpty()) straight else DefaultDataSource.Factory(context, straight)
-        val opened = if (catchupLength == null) plainDolby else QuickCatchup(extractors, catchupLength) { catchupSized = it }
+        val past = if (catchupLength != null) StreamErrors.Catchup() else null
+        val opened = if (catchupLength == null) plainDolby else QuickCatchup(extractors, catchupLength) { sized ->
+            past?.sized = sized
+            catchupSized = sized
+        }
         val sources = DefaultMediaSourceFactory(factory, opened)
         // A live copy that won't start is asked for again (or not) by [recover], not by the player quietly first.
         if (vod == null && (anotherCopy || url.toHttpUrlOrNull() == null)) sources.setLoadErrorHandlingPolicy(NoQuietRetries { !begun })
+        // A film or recording that isn't there isn't quietly asked for again and again.
+        if (vod != null) sources.setLoadErrorHandlingPolicy(past ?: StreamErrors.Film())
         return KeepsRecent(sources.createMediaSource(item.build()), loads)
     }
 
@@ -3137,7 +3145,11 @@ class LivePlayerController(
                 return
             }
             noteTrouble(error)
-            recover(Retry.kindOf(lastHttp))
+            // Not there at all; or not video, twice running (a busy provider can answer with a page of text once).
+            // Part-way through something that was playing, it's asked for again first.
+            val dead = vod != null && !begun &&
+                (StreamErrors.isMissing(error) || StreamErrors.isUnreadable(error) && (attempt > 0 || quietRetries > 1))
+            recover(Retry.kindOf(lastHttp), dead)
         }
 
         override fun onTracksChanged(tracks: Tracks) {
