@@ -168,6 +168,9 @@ private class TitleShown(state: VodBrowseState) {
 /** An actor's page a title was opened from, and the page that was under it: Back from the title returns there. */
 private class PersonLeft(val person: TmdbPerson, val dest: Dest, val films: TitleShown, val series: TitleShown)
 
+/** How many times (20 a second) a page chosen from the menu is tried while it loads. */
+private const val ENTER_TRIES = 200
+
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
@@ -643,7 +646,26 @@ fun AppRoot(
     val autoFocusAllowed = remember { { !(menuFocused || pictureFocused || startupPending) } }
     val onMenuNow = remember { { menuFocused || pictureFocused } }
 
+    // OK or Right on a menu item whose page is still loading: gone into once there's something there to go to,
+    // unless something else is pressed first. (The press was lost, and had to be made again.)
+    var enterAsked by remember { mutableIntStateOf(0) }
+    val enterWanted = remember { booleanArrayOf(false) }
+    LaunchedEffect(enterAsked) {
+        if (!enterWanted[0]) return@LaunchedEffect
+        val into = dest
+        // (The page just chosen is in place after this, rather than the one before it.)
+        withFrameNanos { }
+        withFrameNanos { }
+        var tries = 0
+        while (tries++ < ENTER_TRIES && enterWanted[0] && dest == into && mode != PlayerMode.FULL && !contentFocused) {
+            runCatching { contentFocus.requestFocus() }
+            delay(50)
+        }
+        enterWanted[0] = false
+    }
+
     fun focusMenu() {
+        enterWanted[0] = false
         scope.launch {
             withFrameNanos { }
             runCatching { menuFocus.getValue(if (dest in SidebarSections) dest else Dest.HOME).requestFocus() }
@@ -1461,6 +1483,8 @@ fun AppRoot(
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount >= 2) android.os.SystemClock.uptimeMillis() else 0L
                 if (event.type == KeyEventType.KeyDown) {
                     app.tvplayer.ui.components.KeyTrace.reachedScreen()
+                    // (Any other key: he's not waiting to go into the page any more.)
+                    enterWanted[0] = false
                     screenWatch.poke()
                     // Background work holds off while keys are pressed.
                     app.tvplayer.ui.components.Quiet.lastKeyAt = android.os.SystemClock.uptimeMillis()
@@ -1864,6 +1888,10 @@ fun AppRoot(
                     }
                 },
                 onEnter = { runCatching { contentFocus.requestFocus() } },
+                onWantIn = {
+                    enterWanted[0] = true
+                    enterAsked++
+                },
                 appName = stringResource(R.string.app_name),
                 badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
                 showingPicture = mode == PlayerMode.MINI,

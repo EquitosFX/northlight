@@ -66,6 +66,8 @@ fun Sidebar(
     selected: Dest,
     onSelect: (Dest) -> Unit,
     onEnter: () -> Unit,
+    /** OK or Right was pressed on an item: into its page as soon as there's something there to go to. */
+    onWantIn: () -> Unit,
     appName: String,
     showingPicture: Boolean,
     /** Menu items that show a dot, such as Settings when an update is ready. */
@@ -144,6 +146,8 @@ fun Sidebar(
             val lastKeyMove = remember { longArrayOf(Long.MIN_VALUE / 2) }
             val holding = remember { booleanArrayOf(false) }
             val focusedItem = remember { arrayOfNulls<Dest>(1) }
+            // The item with the highlight this very moment (the one above is told a frame later).
+            val highlighted = remember { arrayOfNulls<Dest>(1) }
             // Held down, the sections aren't each opened on the way past: only where it stops.
             var pending by remember { mutableStateOf<Dest?>(null) }
             LaunchedEffect(pending) {
@@ -157,12 +161,28 @@ fun Sidebar(
                 onSelect(dest)
                 pending = null
             }
+            // An item whose page isn't the one showing yet (it's being passed quickly): shown now, then gone into.
+            fun openAndEnter(dest: Dest) {
+                pending = null
+                onSelect(dest)
+                onWantIn()
+            }
             Column(
                 modifier = Modifier
                     .entersAt(menuEntry, unless = { it.isUpOrDown() && inScreen() })
                     .onPreviewKeyEvent { event ->
                         val upDown = event.key == Key.DirectionUp || event.key == Key.DirectionDown
                         if (upDown && event.type == KeyEventType.KeyUp) holding[0] = false
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Back) pending = null
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                            val on = highlighted[0]
+                            if (on != null && on != selected && android.os.SystemClock.uptimeMillis() - lastKeyMove[0] < KEY_MOVE_MILLIS) {
+                                openAndEnter(on)
+                                return@onPreviewKeyEvent true
+                            }
+                            // (Compose moves the highlight in as ever; this is for when there's nothing there yet.)
+                            onWantIn()
+                        }
                         if (event.type == KeyEventType.KeyDown && upDown) {
                             lastKeyMove[0] = android.os.SystemClock.uptimeMillis()
                             holding[0] = event.nativeKeyEvent.repeatCount > 0
@@ -203,7 +223,16 @@ fun Sidebar(
                                 else -> runCatching { itemFocus[selected]?.requestFocus() }
                             }
                         },
-                        onClick = onEnter,
+                        onHighlighted = { highlighted[0] = dest },
+                        onClick = {
+                            if (dest != selected) {
+                                openAndEnter(dest)
+                            } else {
+                                pending = null
+                                onEnter()
+                                onWantIn()
+                            }
+                        },
                     )
                 }
             }
@@ -257,11 +286,14 @@ private fun MenuItem(
     badged: Boolean,
     focusRequester: FocusRequester,
     onFocus: () -> Unit,
+    /** Called as it takes the highlight, at once ([onFocus] is once it's drawn so). */
+    onHighlighted: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = AppTheme.colors
     FocusSurface(
         onClick = onClick,
+        onFocused = onHighlighted,
         modifier = Modifier
             .fillMaxWidth()
             .height(29.dp)
