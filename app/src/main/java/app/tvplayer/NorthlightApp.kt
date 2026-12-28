@@ -119,7 +119,7 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_BACKGROUND && ::container.isInitialized) container.giveBack()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && ::container.isInitialized) container.giveBack()
     }
 }
 
@@ -133,8 +133,14 @@ class AppContainer(context: Context) {
 
     private val appContext = context.applicationContext
 
-    /** Work started here carries on when the user moves between screens. */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * Work started here carries on when the user moves between screens. A job that fails in a way it didn't
+     * expect is noted (see [CrashLog]) and stops there, rather than closing Skyfall.
+     */
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, error -> CrashLog.noteBackground(appContext, error) },
+    )
 
     val settings = SettingsRepository(appContext)
 
