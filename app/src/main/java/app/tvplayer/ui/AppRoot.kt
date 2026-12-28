@@ -1779,6 +1779,7 @@ fun AppRoot(
                             },
                             onWatchChannel = { key -> playKey(key) },
                             onBrowse = { goTo(Dest.FILMS) },
+                            places = myListPlaces,
                         )
                     }
                     Dest.SPORT -> TopInset {

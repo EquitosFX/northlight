@@ -20,14 +20,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import app.tvplayer.ui.components.carousel
 import app.tvplayer.ui.components.carouselTile
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -36,6 +33,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tvplayer.core.home.TilePick
+import app.tvplayer.core.home.TileRow
 import app.tvplayer.core.mylist.Reminder
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.MyListRepository
@@ -43,17 +42,22 @@ import app.tvplayer.data.db.VodRow
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
-import app.tvplayer.ui.components.LocalAutoFocus
-import app.tvplayer.ui.components.LocalHoldFocus
 import app.tvplayer.ui.components.Logo
 import app.tvplayer.ui.components.clockTime
 import app.tvplayer.ui.theme.AppTheme
+import app.tvplayer.ui.home.KeepPlace
+import app.tvplayer.ui.home.TilePlaces
+import app.tvplayer.ui.home.rememberComingBack
+import app.tvplayer.ui.home.tileOf
 import app.tvplayer.ui.theme.AppType
 import app.tvplayer.ui.vod.PosterCard
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private const val SAVED_ROW = "saved"
+private const val REMINDERS_ROW = "reminders"
 
 /** My list: films and series saved for later, and the programmes with reminders set. */
 @Composable
@@ -63,23 +67,30 @@ fun MyListScreen(
     onWatchChannel: (String) -> Unit,
     /** From an empty list: off to Films to find something. */
     onBrowse: (() -> Unit)? = null,
+    /** Where it had got to, for coming back to. */
+    places: TilePlaces = remember { TilePlaces() },
 ) {
     val colors = AppTheme.colors
     val watchlist by myList.watchlist.collectAsStateWithLifecycle()
     val newEpisodes = LocalNewEpisodes.current.keys
     val reminders by myList.reminders.collectAsStateWithLifecycle()
-    val holdFocus = LocalHoldFocus.current
+    val back = rememberComingBack(places)
     val first = remember { FocusRequester() }
     EntryPoint(first)
-    val autoFocus = LocalAutoFocus.current
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        if (autoFocus()) runCatching { first.requestFocus() }
-    }
     val now = System.currentTimeMillis()
     val upcoming = reminders.filter { it.stop > now }
+    KeepPlace(
+        places,
+        rows = remember(watchlist, upcoming) { listOf(TileRow(SAVED_ROW, watchlist.map { it.key }), TileRow(REMINDERS_ROW, upcoming.map { it.id })) },
+        back = back,
+        top = first,
+        // (Counting the headings: the saved titles are the page's third item, the reminders follow the fourth.)
+        itemAt = { if (it.rowAt == 0) 2 else 4 + it.tileAt },
+        slides = { it.rowAt == 0 },
+    )
 
     LazyColumn(
+        state = places.list,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 48.dp, end = 32.dp, top = 22.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -99,18 +110,19 @@ fun MyListScreen(
                     actionModifier = Modifier.then(if (upcoming.isEmpty()) Modifier.focusRequester(first) else Modifier),
                 )
             } else {
-                val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
-                val carousel = app.tvplayer.ui.components.rememberCarousel()
+                val rowState = places.row(SAVED_ROW)
+                val carousel = places.carousel(SAVED_ROW)
                 LazyRow(state = rowState, modifier = Modifier.carousel(carousel, rowState), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 2.dp)) {
                     itemsIndexed(watchlist, key = { _, w -> w.key }) { index, item ->
+                        val pick = TilePick(SAVED_ROW, item.key, rowAt = 0, tileAt = index)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             PosterCard(
                                 row = VodRow(0, 0, item.kind, item.name, "", item.poster, item.url, null, null, null),
                                 onClick = {
-                                    holdFocus()
+                                    places.open(pick)
                                     onOpenTitle(item)
                                 },
-                                modifier = Modifier.width(118.dp).carouselTile(carousel, index).then(if (index == 0) Modifier.focusRequester(first) else Modifier),
+                                modifier = Modifier.width(118.dp).tileOf(places, pick).carouselTile(carousel, index).then(if (index == 0) Modifier.focusRequester(first) else Modifier),
                                 newEpisodes = item.key in newEpisodes,
                             )
                             Label(text = if (item.kind == "series") "Series" else "Film", style = AppType.caption, color = colors.textFaint)
@@ -131,26 +143,24 @@ fun MyListScreen(
                 )
             }
         }
-        items(upcoming, key = { it.id }) { reminder ->
+        itemsIndexed(upcoming, key = { _, r -> r.id }) { index, reminder ->
             ReminderRow(
+                place = Modifier.tileOf(places, TilePick(REMINDERS_ROW, reminder.id, rowAt = 1, tileAt = index)).carouselTile(places.carousel(REMINDERS_ROW), index),
                 reminder = reminder,
                 now = now,
                 modifier = if (watchlist.isEmpty() && reminder == upcoming.first()) Modifier.focusRequester(first) else Modifier,
                 onWatch = { onWatchChannel(reminder.channelKey) },
-                onRemove = {
-                    holdFocus()
-                    myList.removeReminder(reminder.id)
-                },
+                onRemove = { myList.removeReminder(reminder.id) },
             )
         }
     }
 }
 
 @Composable
-private fun ReminderRow(reminder: Reminder, now: Long, modifier: Modifier, onWatch: () -> Unit, onRemove: () -> Unit) {
+private fun ReminderRow(reminder: Reminder, now: Long, place: Modifier, modifier: Modifier, onWatch: () -> Unit, onRemove: () -> Unit) {
     val colors = AppTheme.colors
     val onNow = now in reminder.start until reminder.stop
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier = place, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         FocusSurface(
             onClick = { if (onNow) onWatch() },
             modifier = modifier.width(620.dp).height(62.dp),
