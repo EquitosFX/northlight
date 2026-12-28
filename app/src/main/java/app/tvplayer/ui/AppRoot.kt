@@ -672,6 +672,8 @@ fun AppRoot(
 
     // Favourites, or the first channels when there are none yet, with what's on each.
     val favouriteOrder by app.tvplayer.data.FavouriteOrder.order.collectAsStateWithLifecycle()
+    // (Set once they've been worked out from the playlists as they are, not only remembered.)
+    val channelsRead = remember { booleanArrayOf(false) }
     val channelTiles by produceState(initialValue = (last?.favourites ?: false) to last?.channels.orEmpty(), favouriteKeysRead, playlistList, linkProvidersOn, favouriteOrder, homeMinute) {
         if (playlistList == null || favouriteKeysRead == null) return@produceState
         val started = android.os.SystemClock.uptimeMillis()
@@ -693,6 +695,7 @@ fun AppRoot(
         }
         val list = if (favourites.isNotEmpty()) app.tvplayer.player.FAVOURITES_GROUP else null
         value = favourites.isNotEmpty() to shown.map { tileFor(it).copy(list = list) }
+        channelsRead[0] = true
         app.tvplayer.ui.components.Timing.note("Home: channel row", "${shown.size} channels in ${android.os.SystemClock.uptimeMillis() - started} ms")
     }
 
@@ -1221,7 +1224,10 @@ fun AppRoot(
     /** Home as it is now, for [app.tvplayer.ui.home.LastHome]; null before it's been read (or with no playlists). */
     fun homeNow(): app.tvplayer.ui.home.LastHome? {
         val listed = playlistList?.takeIf { it.isNotEmpty() } ?: return null
-        if (favouriteKeysRead == null || channelTiles.second.isEmpty()) return null
+        // (No channels is an answer too, once they've been read: kept as it was, Home would open on channels
+        // from a playlist that has been removed.)
+        if (favouriteKeysRead == null || !channelsRead[0]) return null
+        if (channelTiles.second.isEmpty() && listed.all { it.liveCount + it.movieCount + it.seriesCount == 0 }) return null
         return app.tvplayer.ui.home.LastHome(
             day = java.time.LocalDate.now().toString(),
             hasTitles = listed.any { it.movieCount + it.seriesCount > 0 },

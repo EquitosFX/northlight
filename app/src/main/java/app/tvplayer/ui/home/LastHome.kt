@@ -32,10 +32,13 @@ class LastHome(
     val airing: List<Tile>,
     val christmas: List<Tile>,
     val suggestions: List<HomeRail>,
+    /** When it was kept (to the half hour), for the row about this time of day. */
+    val at: Long = System.currentTimeMillis().let { it - it % (30 * 60_000L) },
 ) {
     fun write(): String = JSONObject().apply {
         put("v", VERSION)
         put("day", day)
+        put("at", at)
         put("hasTitles", hasTitles)
         put("progress", list(progress) { p ->
             JSONObject().put("url", p.url).put("title", p.title).putOpt("poster", p.poster).putOpt("ua", p.userAgent).putOpt("ref", p.referrer)
@@ -91,10 +94,12 @@ class LastHome(
                 recent = tiles("recent"),
                 favourites = o.getBoolean("favourites"),
                 channels = tiles("channels"),
-                usual = tiles("usual"),
+                // "Usually on around now" is about the time of day: last night's isn't shown the next morning.
+                usual = if (sameTimeOfDay(o.number("at"), now)) tiles("usual") else emptyList(),
                 myList = tiles("myList"),
                 airing = tiles("airing"),
                 christmas = tiles("christmas"),
+                at = o.number("at") ?: 0L,
                 suggestions = o.getJSONArray("suggestions").all { r ->
                     val title = r.getString("title")
                     // (Kept by a build before rows had an id: the title was it.)
@@ -102,6 +107,14 @@ class LastHome(
                 },
             )
         }.getOrNull()
+
+        /** Whether [then] was within two hours of the time of day it is [now] (or isn't known, in a file kept by an older build). */
+        internal fun sameTimeOfDay(then: Long?, now: Long): Boolean {
+            if (then == null) return true
+            val day = 24 * 3_600_000L
+            val apart = Math.floorMod(now - then, day)
+            return minOf(apart, day - apart) <= 2 * 3_600_000L
+        }
 
         private fun tile(t: Tile): JSONObject = JSONObject().put("title", t.title).put("caption", t.caption).put("color", t.color).putOpt("badge", t.badge)
             .putOpt("key", t.channelKey).putOpt("logo", t.logo).putOpt("list", t.list).putOpt("until", t.until)
