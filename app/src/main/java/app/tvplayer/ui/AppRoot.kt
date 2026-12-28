@@ -508,11 +508,14 @@ fun AppRoot(
         runCatching { holder.requestFocus() }
     }
 
-    /** Switches section from a button on a screen, keeping focus in the content while the screen changes. */
-    fun goTo(section: Dest) {
+    /**
+     * Leaving for another section, whichever way: any page over this one goes, and so do the notes of where
+     * Back would have gone.
+     */
+    fun leavePages() {
         giveUpCatchup()
-        holdFocus()
         person = null
+        myListFrom = null
         // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
         // there no longer jumps to that other screen.
@@ -524,11 +527,17 @@ fun AppRoot(
                 state.film = null
             }
         }
+    }
+
+    /** Switches section from a button on a screen, keeping focus in the content while the screen changes. */
+    fun goTo(section: Dest) {
+        holdFocus()
+        leavePages()
         dest = section
-        myListFrom = null
     }
 
     fun openTitle(row: VodRow) {
+        giveUpCatchup()
         holdFocus()
         person = null
         filmsState.returnTo = null
@@ -586,6 +595,7 @@ fun AppRoot(
     var settingsStart by remember { mutableStateOf<app.tvplayer.ui.settings.SettingsSection?>(null) }
     val entryFocus = remember { EntryFocus() }
     val autoFocusAllowed = remember { { !(menuFocused || pictureFocused || startupPending) } }
+    val onMenuNow = remember { { menuFocused || pictureFocused } }
 
     fun focusMenu() {
         scope.launch {
@@ -655,6 +665,7 @@ fun AppRoot(
 
     // From the menu, Back goes Home, then stops playback, then leaves the app.
     BackHandler(enabled = onMenuSide && dest != Dest.HOME) {
+        leavePages()
         dest = Dest.HOME
         // The menu's highlight follows to Home.
         runCatching { menuFocus.getValue(Dest.HOME).requestFocus() }
@@ -665,7 +676,7 @@ fun AppRoot(
     }
     // From the content, Back returns to the menu.
     BackHandler(enabled = !onMenuSide && mode != PlayerMode.FULL) { focusMenu() }
-    BackHandler(enabled = person != null && mode != PlayerMode.FULL) {
+    BackHandler(enabled = person != null && !onMenuSide && mode != PlayerMode.FULL) {
         holdFocus()
         person = null
     }
@@ -1409,7 +1420,7 @@ fun AppRoot(
                 // The remote's search or voice key opens Search and starts listening.
                 if ((event.key == Key.Search || event.key == Key.VoiceAssist) && mode != PlayerMode.FULL) {
                     if (event.type == KeyEventType.KeyDown) {
-                        person = null
+                        leavePages()
                         dest = Dest.SEARCH
                         voiceToken++
                     }
@@ -1496,6 +1507,7 @@ fun AppRoot(
                     LocalPosterLookup provides posterLookup,
                     LocalNewEpisodes provides newEpisodeMarks,
                     LocalAutoFocus provides autoFocusAllowed,
+                    app.tvplayer.ui.components.LocalOnMenu provides onMenuNow,
                     LocalHoldFocus provides { holdFocus() },
                     LocalEntryFocus provides entryFocus,
                     app.tvplayer.ui.vod.LocalPlayTrailer provides { id, closed -> afterTrailer = closed; trailerId = id },
@@ -1795,7 +1807,7 @@ fun AppRoot(
                 selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
                 onSelect = { chosen ->
                     if (dest != chosen) {
-                        person = null
+                        leavePages()
                         dest = chosen
                     }
                 },
@@ -1843,6 +1855,7 @@ fun AppRoot(
                     onUpdate = {
                         updateOffered = update.build
                         settingsStart = app.tvplayer.ui.settings.SettingsSection.UPDATES
+                        leavePages()
                         dest = Dest.SETTINGS
                         container.updates.downloadAndInstall()
                     },
