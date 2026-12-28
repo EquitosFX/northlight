@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # With a big library already saved: start-up until Home has settled, and screens opening and moving, for the
-# version published now ("before") and this branch ("after"), taking turns.
+# version published now ("before") and this branch ("after"), taking turns. Then the extras, below: coming back
+# to Skyfall, memory, the guide, the menu and a long show's page, with the numbers side by side at the end.
 set -u
 PKG=app.tvplayer
 ACT=app.tvplayer/.MainActivity
 ROUNDS=${ROUNDS:-2}
+# A round's extras are cut down if they'd take the whole past this many seconds (for both versions alike).
+LIMIT=${LIMIT:-2300}
 DATA=/data/data/$PKG
+# (Nothing asked of the emulator can hold everything else up.)
+adb() { timeout -k 5 180 adb "$@"; }
 repeat_key() { local all=""; for i in $(seq 1 "$2"); do all="$all $1"; done; adb shell input keyevent $all; }
 median() { grep -E '^[0-9]+$' | sort -n | awk '{a[NR]=$1} END {if (NR) print a[int((NR+1)/2)]; else print "-"}'; }
 curl -sL -o before.apk https://github.com/EquitosFX/northlight/releases/latest/download/northlight.apk
@@ -14,7 +19,12 @@ adb wait-for-device
 adb root; sleep 3; adb wait-for-device
 adb shell setprop dalvik.vm.dex2oat-minidebuginfo true
 adb push seed.db /data/local/tmp/seed.db >/dev/null
-rm -f lib.*
+rm -rf lib.* extras
+# (Kept away from this shell's own jobs: "wait", further down, would wait for it for ever.)
+python3 .github/speed-extras.py seed seed.db extras && for f in extras/*; do adb push "$f" /data/local/tmp/ >/dev/null; done
+( python3 .github/speed-extras.py pictures 8099 lib.pictures >/dev/null 2>&1 & echo $! > pictures.pid )
+adb reverse tcp:8099 tcp:8099 >/dev/null
+adb push .github/speed-keys.sh /data/local/tmp/speed-keys.sh >/dev/null
 # Compiled from its startup profile, as the in-app updater has Android do on the TV boxes. (The profile has to
 # be put in place first: asking for the compiling alone finds none, and Skyfall then runs interpreted.)
 compiled() {
@@ -24,10 +34,16 @@ compiled() {
   adb shell cmd package compile -f -m speed-profile $PKG >/dev/null 2>&1
   echo "$variant: $(adb shell dumpsys package dexopt | tr -d '\r' | grep -A3 "\[$PKG\]" | grep status | tr -s ' '), compiled code $(adb shell "du -k \$(dirname \$(pm path $PKG | head -1 | cut -d: -f2))/oat/*/base.odex" | cut -f1) KB"
 }
+# One of Skyfall's own files put in its place: from (in /data/local/tmp), to (in Skyfall's folder). Skyfall must be closed.
+give() {
+  adb shell "[ -f /data/local/tmp/$1 ] && { d=\$(dirname $DATA/$2); own=\$(stat -c %U:%G $DATA/files); mkdir -p \$d; cp /data/local/tmp/$1 $DATA/$2; chown \$own \$d $DATA/$2; chmod 771 \$d; chmod 660 $DATA/$2; restorecon -R \$d; }"
+}
 put_library() {
   adb shell am start -W -n $ACT >/dev/null; sleep 4
   adb shell am force-stop $PKG; sleep 1
   adb shell "rm -f $DATA/databases/northlight.db*; cp /data/local/tmp/seed.db $DATA/databases/northlight.db; chown \$(stat -c %U:%G $DATA/files) $DATA/databases/northlight.db; restorecon -R $DATA/databases"
+  # As after months of use: channels usually watched, and channels that failed their last check.
+  for f in viewing_habits channel_check updates; do give $f.xml shared_prefs/$f.xml; done
   adb shell am start -W -n $ACT >/dev/null; sleep 35
   # Leaving it, as a person does (Home is kept for next time).
   adb shell input keyevent 3; sleep 4
@@ -39,6 +55,7 @@ measure() {
   adb install -r "$variant.apk" >/dev/null || { echo "$variant: install failed"; return; }
   compiled
   put_library
+  [ "${2:-}" = settling ] && return
   adb logcat -c
   for i in $(seq 1 5); do
     adb shell am force-stop $PKG; sleep 2
@@ -86,6 +103,142 @@ measure() {
     echo "$variant: CRASHED"; adb logcat -d | grep -A25 "FATAL EXCEPTION" | head -50
   fi
 }
+# A number noted for the table at the end.
+rec() { case $2 in ''|*[!0-9.]*) ;; *) echo "$1|$2" >> "lib.numbers.$variant";; esac; }
+# The keyboard inside the emulator that takes our presses, if there is one: "-" if not.
+find_keys() {
+  KEYS=-
+  local d
+  for d in $(adb shell getevent -lp 2>/dev/null | tr -d '\r' | awk '
+      function done_with() { if (dev != "" && down && up && left && right) print dev }
+      /^add device/ {done_with(); dev=$NF; down=up=left=right=0}
+      {for (i=1; i<=NF; i++) {if ($i=="KEY_DOWN") down=1; if ($i=="KEY_UP") up=1; if ($i=="KEY_LEFT") left=1; if ($i=="KEY_RIGHT") right=1}}
+      END {done_with()}'); do
+    adb shell sh /data/local/tmp/speed-keys.sh "$d" tap 20 1 100 >/dev/null
+    # (Its number on the keyboard, 108, shows only on a press that came this way.)
+    if adb shell dumpsys input | grep -q "scanCode=108"; then KEYS=$d; break; fi
+  done
+  echo "extras: buttons are pressed through ${KEYS/#-/input keyevent (slower, and never held)}"
+}
+keys() { adb shell sh /data/local/tmp/speed-keys.sh "$KEYS" "$@" | tr -d '\r' | sed "s/^/$variant: /"; }
+in_front() { adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -q "$PKG/"; }
+# The processor time the screen's own thread has used so far, in ms.
+thread_ms() { adb shell "cat /proc/\$(pidof $PKG)/schedstat" 2>/dev/null | awk 'NR==1 {printf "%d", $1/1e6}'; }
+# Does something and says how smoothly the screen moved meanwhile: name, then what to do.
+moving() {
+  local name=$1 from to all; shift
+  adb shell dumpsys gfxinfo $PKG reset >/dev/null
+  from=$(thread_ms)
+  "$@"
+  sleep 1
+  to=$(thread_ms); all=$(frames)
+  if ! in_front || [ -z "$from" ] || [ -z "$to" ]; then echo "$variant: $name: not measured (Skyfall wasn't on screen)"; return 1; fi
+  echo "$variant: $name: frames, late, 50/90/95/99th: $all screen's own thread $((to - from)) ms"
+  set -- $all
+  rec "$name: frames drawn" "${1:-}"
+  rec "$name: late frames, %" "$(echo "${3:-}" | tr -d '()%')"
+  rec "$name: 95% of frames within, ms" "$(echo "${6:-}" | tr -d 'ms')"
+  rec "$name: screen's own thread, ms" "$((to - from))"
+}
+# Memory in MB, after having Skyfall clear up what it has finished with (or it's mostly chance).
+memory() {
+  local now
+  adb shell "kill -10 \$(pidof $PKG)" >/dev/null 2>&1; sleep 3
+  now=$(adb shell dumpsys meminfo $PKG | tr -d '\r' | awk '
+    /TOTAL PSS:/ && !t {t=$3} /^ *TOTAL:/ && !t {t=$2} /Java Heap:/ && !j {j=$3} /Native Heap:/ && !n {n=$3}
+    END {if (t) printf "%d %d %d", t/1024, j/1024, n/1024}')
+  if [ -z "$now" ]; then echo "$variant: memory $1: not measured (Skyfall isn't running)"; return; fi
+  set -- "$1" $now
+  echo "$variant: memory $1: $2 MB in all, Java heap $3 MB, native heap $4 MB"
+  rec "memory $1: in all, MB" "$2"; rec "memory $1: Java heap, MB" "$3"; rec "memory $1: native heap, MB" "$4"
+}
+open_fresh() { adb shell am force-stop $PKG; sleep 2; adb shell am start -W -n $ACT >/dev/null; sleep "$1"; }
+# Leaves by the Home button and comes back some seconds later; moves down the menu straight away.
+come_back() {
+  local name=$1 t
+  adb shell input keyevent 3; sleep "$2"
+  [ -n "${3:-}" ] && memory "$3"
+  if ! adb shell pidof $PKG >/dev/null; then echo "$variant: $name: Android had closed Skyfall"; fi
+  returning() {
+    t=$(adb shell am start -W -n $ACT | tr -d '\r' | awk -F': ' '/^TotalTime/ {t=$2} /^WaitTime/ {w=$2} END {print t ? t : w}')
+    keys tap 20 5 150 >/dev/null
+  }
+  moving "$name, then 5 down the menu" returning
+  echo "$variant: $name: ${t:-?} ms"; rec "$name, ms" "${t:-}"
+  keys tap 19 5 150 >/dev/null; sleep 2
+}
+crashed() {
+  if adb logcat -d | grep -q "FATAL EXCEPTION"; then
+    echo "$variant: CRASHED in the extras"; adb logcat -d | grep -A25 "FATAL EXCEPTION" | head -50
+  fi
+}
+# What the original measurements leave out. The same presses for both versions; whatever one of them lacks, or
+# fails at, is said and passed over. First: coming back, the menu, the guide.
+extras() {
+  variant=$1
+  adb logcat -c
+  # Coming back, and the menu one press at a time.
+  open_fresh 8
+  for i in 1 2 3; do come_back "coming back after 6 s" 6; done
+  sleep 2
+  moving "menu, 10 down 150 ms apart" keys tap 20 10 150
+  moving "menu, 10 up 150 ms apart" keys tap 19 10 150
+  # The guide: into All channels. (On from Home, where that left it.)
+  sleep 1
+  repeat_key 20 1; sleep 3; repeat_key 22 1; repeat_key 23 1; sleep 3
+  moving "guide, 30 down one at a time" keys tap 20 30 300
+  sleep 2
+  moving "guide, down held 5 s" keys hold 20 5
+  sleep 2
+  moving "guide, 8 right" keys tap 22 8 400
+  moving "guide, 8 left" keys tap 21 8 400
+  adb logcat -d -s SkyfallTiming | tr -d '\r' | grep -o "TV guide moving: .*" | sed "s/^/$variant: guide, Skyfall's own count: /"
+  crashed
+}
+# Second: memory, a tour of the categories, and a long show's page.
+extras_library() {
+  variant=$1
+  adb logcat -c
+  # The library with posters to fetch, a long show, and Films and Series as lists of categories.
+  adb shell am force-stop $PKG; sleep 1
+  adb shell "rm -f $DATA/databases/northlight.db*"
+  give show.db databases/northlight.db
+  give settings.preferences_pb files/datastore/settings.preferences_pb
+  : > lib.pictures
+  open_fresh 22
+  memory "after opening"
+  # Twelve categories of Films, then of Series, each looked at for just over a second.
+  tour() {
+    repeat_key 20 3; sleep 4; repeat_key 22 1; sleep 1; keys tap 20 12 1200
+    repeat_key 4 1; sleep 1; repeat_key 20 1; sleep 4; repeat_key 22 1; sleep 1; keys tap 20 12 1200
+  }
+  moving "tour of 12 categories in Films and in Series" tour
+  echo "$variant: tour: $(wc -l < lib.pictures) posters fetched"; rec "tour: posters fetched" "$(wc -l < lib.pictures | tr -d ' ')"
+  memory "after the tour"
+  repeat_key 4 1
+  come_back "coming back after 30 s, following the tour" 30 "after the tour, in the background"
+  # The long show: first category in Series, its only poster.
+  open_fresh 8
+  repeat_key 20 4; sleep 4; repeat_key 22 1; sleep 2; repeat_key 22 1; sleep 2
+  open_show() { repeat_key 23 1; sleep 4; }
+  moving "25-season show, opening its page" open_show
+  local t=$(adb logcat -d -s SkyfallTiming | tr -d '\r' | sed -n 's/.*Series page \([0-9]*\) ms.*/\1/p' | tail -1)
+  if [ -n "$t" ]; then
+    echo "$variant: 25-season show: page ready in $t ms"; rec "25-season show, page ready, ms" "$t"
+    repeat_key 20 1; sleep 2
+    moving "25-season show, 9 along the episodes" keys tap 22 9 300
+    moving "25-season show, 24 down the seasons" keys tap 20 24 300
+  else
+    echo "$variant: 25-season show: its page didn't open, so not measured"
+  fi
+  # A picture of where that ended, to check by eye.
+  adb exec-out screencap -p > "lib.screen.$variant.png"
+  # Everything as it was.
+  adb shell am force-stop $PKG; sleep 1
+  adb shell "rm -f $DATA/files/datastore/settings.preferences_pb $DATA/databases/northlight.db*"
+  give seed.db databases/northlight.db
+  crashed
+}
 # Where the processor's time goes in the first few seconds.
 where() {
   variant=$1
@@ -114,18 +267,43 @@ used() {
   # (Packed small enough for the log: base64 -d | gunzip.)
   echo "=== used begins"; gzip -9 < used.txt | base64 -w 200; echo "=== used ends"
 }
-measure before >/dev/null; rm -f lib.*
+# The results so far, however the measuring ended.
+finish() {
+  trap - TERM
+  for variant in before after; do
+    echo "$variant: cold starts (ms): $(sort -n "lib.starts.$variant" | tr '\n' ' ') median $(median < "lib.starts.$variant")"
+    for c in 1 2 3 4; do echo "$variant: opening, $(echo "main-thread waiting drawing everything-else" | cut -d' ' -f$c) ms: median $(cut -d' ' -f$c "lib.cpu.$variant" | median) of $(cut -d' ' -f$c "lib.cpu.$variant" | sort -n | tr '\n' ' ')"; done
+    for name in "Start-up" "TV guide" "Films" "Series"; do
+      echo "$variant: $name: $(sed -n "s/.*SkyfallTiming: $name \([0-9]*\) ms.*/\1/p" "lib.timings.$variant" | tr '\n' ' ') median $(sed -n "s/.*SkyfallTiming: $name \([0-9]*\) ms.*/\1/p" "lib.timings.$variant" | median)"
+    done
+    grep -o "SkyfallTiming: .*: .*" "lib.timings.$variant" | sort | uniq -c | sort -rn | head -40 | sed "s/^/$variant: /"
+  done
+  python3 .github/speed-extras.py compare lib.numbers.before lib.numbers.after
+  kill "$(cat pictures.pid)" 2>/dev/null
+  echo "=== finished after $((SECONDS / 60)) minutes"
+}
+# (To the log itself: the first go, below, is silent.)
+exec 3>&1
+trap 'exec >&3; echo "=== out of time: what was measured"; finish; exit 0' TERM
+find_keys
+# (A first go to settle the emulator down, not counted.)
+measure before settling >/dev/null
+echo "sizes: before $(du -k before.apk | cut -f1) KB, after $(du -k after.apk | cut -f1) KB; before is Skyfall $(adb shell dumpsys package $PKG | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1)"
+rm -f lib.starts.* lib.cpu.* lib.timings.*
 for round in $(seq 1 $ROUNDS); do
   if [ $((round % 2)) -eq 1 ]; then order="before after"; else order="after before"; fi
-  for v in $order; do measure $v; [ "$round" -eq "$ROUNDS" ] && where $v; done
-done
-for variant in before after; do
-  echo "$variant: cold starts (ms): $(sort -n "lib.starts.$variant" | tr '\n' ' ') median $(median < "lib.starts.$variant")"
-  for c in 1 2 3 4; do echo "$variant: opening, $(echo "main-thread waiting drawing everything-else" | cut -d' ' -f$c) ms: median $(cut -d' ' -f$c "lib.cpu.$variant" | median) of $(cut -d' ' -f$c "lib.cpu.$variant" | sort -n | tr '\n' ' ')"; done
-  for name in "Start-up" "TV guide" "Films" "Series"; do
-    echo "$variant: $name: $(sed -n "s/.*SkyfallTiming: $name \([0-9]*\) ms.*/\1/p" "lib.timings.$variant" | tr '\n' ' ') median $(sed -n "s/.*SkyfallTiming: $name \([0-9]*\) ms.*/\1/p" "lib.timings.$variant" | median)"
+  # What this round has time for, going by the last: all the extras, the first half (7 minutes less), or none.
+  began=$SECONDS; spare=$((LIMIT - SECONDS - ${took:-0})); half=yes; all=yes
+  if [ $spare -lt 0 ]; then all=no; echo "=== round $round: no time for memory and the long show"; fi
+  if [ $spare -lt -420 ]; then half=no; echo "=== round $round: no time for the other extras either"; fi
+  for v in $order; do
+    measure $v
+    [ "$round" -eq "$ROUNDS" ] && where $v
+    [ $half = yes ] && extras $v
+    [ $all = yes ] && extras_library $v
   done
-  grep -o "SkyfallTiming: .*: .*" "lib.timings.$variant" | sort | uniq -c | sort -rn | head -40 | sed "s/^/$variant: /"
+  took=$((SECONDS - began))
 done
+finish
 [ "${USED:-no}" = yes ] && { adb install -r after.apk >/dev/null; used; }
 exit 0
