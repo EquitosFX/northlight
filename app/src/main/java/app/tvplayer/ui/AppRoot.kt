@@ -524,6 +524,11 @@ fun AppRoot(
     // The actors' pages gone through to the title that's open, newest last.
     val peopleLeft = remember { ArrayList<PersonLeft>() }
 
+    // Where Home, Recents and My list had got to, for coming back to after something opened from them.
+    val homePlaces = remember { app.tvplayer.ui.home.TilePlaces() }
+    val recentsPlaces = remember { app.tvplayer.ui.home.TilePlaces() }
+    val myListPlaces = remember { app.tvplayer.ui.home.TilePlaces() }
+
     // An invisible spot in the content that holds focus while one view replaces another.
     val holder = remember { FocusRequester() }
     var holding by remember { mutableStateOf(false) }
@@ -541,6 +546,7 @@ fun AppRoot(
         person = null
         peopleLeft.clear()
         myListFrom = null
+        for (places in listOf(homePlaces, recentsPlaces, myListPlaces)) places.returning = false
         // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
         // there no longer jumps to that other screen.
@@ -596,7 +602,18 @@ fun AppRoot(
 
     /** Back from a title opened somewhere other than its own section: to the actor it was opened from, or to [section]. */
     fun returnTo(section: Dest) {
-        val left = peopleLeft.removeLastOrNull() ?: return goTo(section)
+        val left = peopleLeft.removeLastOrNull()
+        if (left == null) {
+            goTo(section)
+            // On the tile it was opened from.
+            when (section) {
+                Dest.HOME -> homePlaces.returning = true
+                Dest.RECENTS -> recentsPlaces.returning = true
+                Dest.MY_LIST -> myListPlaces.returning = true
+                else -> Unit
+            }
+            return
+        }
         holdFocus()
         left.films.putBack(filmsState)
         left.series.putBack(seriesState)
@@ -1617,6 +1634,7 @@ fun AppRoot(
                         // Live TV / TV guide / Films / Series / Search buttons were the menu's items again.)
                         onChristmas = onChristmas,
                         onTile = onHomeTile,
+                        places = homePlaces,
                     )
                     Dest.RECENTS -> TopInset {
                         // The big carry-on tiles use the film's or show's wide picture where TMDB has one.
@@ -1636,6 +1654,7 @@ fun AppRoot(
                             channels = recentTiles,
                             resume = continueWatching.map { tile -> tile.vod?.url?.let(wide::get)?.let { tile.copy(logo = it) } ?: tile },
                             onTile = { tile -> openRecent(tile) },
+                            places = recentsPlaces,
                         )
                     }
                     Dest.FILMS -> if (libraryChosen != null) VodScreen(
