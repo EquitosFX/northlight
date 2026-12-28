@@ -101,6 +101,19 @@ data class EpisodeRow(val playlistId: Long, val name: String, val groupName: Str
  */
 private const val IN_PLAYLISTS = "playlistId IN (SELECT id FROM playlists) AND"
 
+/** As much of a programme as finding sport needs: descriptions are most of a guide's size. */
+data class SportRow(
+    val id: Long,
+    val playlistId: Long,
+    val channelGuideId: String,
+    val start: Long,
+    val stop: Long,
+    val title: String,
+    val category: String?,
+)
+
+data class ProgrammeDescription(val id: Long, val description: String?)
+
 /** One live channel (all its quality copies together), for matching against a guide. */
 data class MatchRow(val variantKey: String, val name: String, val guideId: String?)
 
@@ -281,17 +294,24 @@ interface ProgrammeDao {
     @Query("SELECT * FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds) AND stop > :now AND start <= :now")
     suspend fun onNow(playlistId: Long, guideIds: List<String>, now: Long): List<ProgrammeEntity>
 
-    /** Programmes that may be sport: a sport genre, two sides ("v"), or marked live. */
+    /** Programmes that may be sport: a sport genre, two sides ("v"), or marked live. By the page, in the order stored. */
     @Query(
-        "SELECT * FROM programmes WHERE stop > :from AND start < :to AND (category LIKE '%sport%' " +
+        "SELECT id, playlistId, channelGuideId, start, stop, title, category FROM programmes " +
+            "WHERE id > :after AND stop > :from AND start < :to AND (category LIKE '%sport%' " +
             "OR title LIKE '% v %' OR title LIKE '% vs %' OR title LIKE 'live %' OR title LIKE 'live:%' OR title LIKE '%: live %') " +
-            "ORDER BY start LIMIT 6000",
+            "ORDER BY id LIMIT :limit",
     )
-    suspend fun sportCandidates(from: Long, to: Long): List<ProgrammeEntity>
+    suspend fun sportCandidates(from: Long, to: Long, after: Long, limit: Int): List<SportRow>
 
-    /** Everything on some guide channels in a time range. */
-    @Query("SELECT * FROM programmes WHERE $IN_PLAYLISTS channelGuideId IN (:guideIds) AND stop > :from AND start < :to ORDER BY start LIMIT 6000")
-    suspend fun onChannels(guideIds: List<String>, from: Long, to: Long): List<ProgrammeEntity>
+    /** Everything on some guide channels (a few at a time) in a time range. */
+    @Query(
+        "SELECT id, playlistId, channelGuideId, start, stop, title, category FROM programmes " +
+            "WHERE $IN_PLAYLISTS channelGuideId IN (:guideIds) AND stop > :from AND start < :to",
+    )
+    suspend fun onChannels(guideIds: List<String>, from: Long, to: Long): List<SportRow>
+
+    @Query("SELECT id, description FROM programmes WHERE id IN (:ids)")
+    suspend fun descriptions(ids: List<Long>): List<ProgrammeDescription>
 }
 
 @Dao

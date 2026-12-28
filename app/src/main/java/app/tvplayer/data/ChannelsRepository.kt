@@ -20,6 +20,7 @@ import app.tvplayer.data.db.HistoryEntity
 import app.tvplayer.data.db.LiveRow
 import app.tvplayer.data.db.LiveStamp
 import app.tvplayer.data.db.ProgressEntity
+import app.tvplayer.data.db.SportRow
 import app.tvplayer.data.db.VodRow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -95,8 +96,10 @@ class ChannelsRepository(
     suspend fun sport(now: Long = System.currentTimeMillis(), days: Int = 3): List<SportEvent> = withContext(Dispatchers.IO) {
         checkStamp()
         cachedSport()?.let { return@withContext it }
+        val guide = db.programmes().stampBlocking()
         val (stamp, events) = unbroken(::currentStamp) { findSport(now, days) }
-        sportFound = SportFound(stamp, now, events)
+        // (Not kept if a TV guide was being saved meanwhile: some of it may have been missed.)
+        if (db.programmes().stampBlocking() == guide) sportFound = SportFound(stamp, now, events)
         events
     }
 
@@ -104,29 +107,57 @@ class ChannelsRepository(
 
     @Volatile private var sportFound: SportFound? = null
 
-    private suspend fun findSport(now: Long, days: Int): List<SportEvent> = withContext(Dispatchers.IO) {
+    /** A programme that is sport, and which. */
+    private class SportShowing(val programme: SportRow, val kind: SportKind, val showing: List<LineupChannel>)
+
+    private suspend fun findSport(now: Long, days: Int): List<SportEvent> {
         val channels = lineup().channels.filter { it.guideId != null }
         val byGuide = channels.groupBy { it.playlistId to it.guideId!! }
-        val sportsGuideIds = channels.filter { SportFinder.isSportsChannel(it.name, it.group) }.mapNotNull { it.guideId }.distinct()
+        val sportsGuides = channels.filter { SportFinder.isSportsChannel(it.name, it.group) }.mapTo(LinkedHashSet()) { it.playlistId to it.guideId!! }
+        val sportsGuideIds = sportsGuides.map { it.second }.distinct()
         val until = now + days * 24 * HOUR
-        val found = LinkedHashMap<Long, ProgrammeEntity>()
-        db.programmes().sportCandidates(now, until).forEach { found[it.id] = it }
-        sportsGuideIds.chunked(400).forEach { ids -> db.programmes().onChannels(ids, now, until).forEach { found[it.id] = it } }
+        // The guide is gone through a page at a time and only the sport in it kept: a big one has tens of
+        // thousands of programmes that might be. (It used to stop at the first 6,000, by when they start, so
+        // with many sports channels the later days, or all but the next few hours, went missing.)
+        val seen = HashSet<Long>()
+        val found = ArrayList<SportShowing>()
+        fun take(p: SportRow, into: MutableList<SportShowing>) {
+            if (p.id in seen) return
+            val guide = p.playlistId to p.channelGuideId
+            val showing = byGuide[guide] ?: return
+            into += SportShowing(p, SportFinder.classify(p.title, p.category, guide in sportsGuides) ?: return, showing)
+            seen += p.id
+        }
+        var after = 0L
+        while (true) {
+            val page = db.programmes().sportCandidates(now, until, after, PROGRAMMES_AT_A_TIME)
+            page.forEach { take(it, found) }
+            if (page.size < PROGRAMMES_AT_A_TIME) break
+            after = page.last().id
+        }
+        for (batch in sportsGuideIds.chunked(400)) {
+            val onSports = ArrayList<SportShowing>()
+            batch.chunked(GUIDE_CHANNELS_AT_A_TIME).forEach { ids -> db.programmes().onChannels(ids, now, until).forEach { take(it, onSports) } }
+            found += onSports.sortedWith(compareBy({ it.programme.playlistId }, { it.programme.channelGuideId }))
+        }
         val events = LinkedHashMap<Pair<String, Long>, SportEvent>()
-        for (p in found.values.sortedBy { it.start }) {
-            val showing = byGuide[p.playlistId to p.channelGuideId] ?: continue
-            val onSports = showing.any { SportFinder.isSportsChannel(it.name, it.group) }
-            val kind = SportFinder.classify(p.title, p.category, onSports) ?: continue
+        val describedBy = HashMap<Pair<String, Long>, Long>()
+        for (sport in found.sortedBy { it.programme.start }) {
+            val p = sport.programme
             val title = SportFinder.cleanTitle(p.title)
             val key = title.lowercase() to p.start
             val existing = events[key]
             events[key] = if (existing == null) {
-                SportEvent(kind, title, p.start, p.stop, SportFinder.isLive(p.title), p.description, showing)
+                describedBy[key] = p.id
+                SportEvent(sport.kind, title, p.start, p.stop, SportFinder.isLive(p.title), null, sport.showing)
             } else {
-                existing.copy(channels = (existing.channels + showing).distinctBy { it.key }, live = existing.live || SportFinder.isLive(p.title))
+                existing.copy(channels = (existing.channels + sport.showing).distinctBy { it.key }, live = existing.live || SportFinder.isLive(p.title))
             }
         }
-        events.values.toList()
+        // What's said about each, read only for those.
+        val said = HashMap<Long, String?>()
+        describedBy.values.chunked(500).forEach { ids -> db.programmes().descriptions(ids).forEach { said[it.id] = it.description } }
+        return events.map { (key, event) -> event.copy(description = said[describedBy[key]]) }
     }
 
     /** A saved film or series, found again by its address or else its name; series open as their show. */
@@ -573,6 +604,10 @@ class ChannelsRepository(
         private const val NAMES_AT_A_TIME = 4_000
         private const val KEYS_AT_A_TIME = 4_000
         private const val ROWS_AT_A_TIME = 2_000
+        private const val PROGRAMMES_AT_A_TIME = 2_000
+
+        /** Three days of this many guide channels come to a couple of thousand programmes. */
+        private const val GUIDE_CHANNELS_AT_A_TIME = 25
 
         /** How many titles' versions are remembered from outside the categories, and when memory is short. */
         private const val VERSIONS_KEPT = 2_000
