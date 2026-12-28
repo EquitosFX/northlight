@@ -297,7 +297,7 @@ class LivePlayerController(
     /** The copy playing has got as far as playing (read by the player's loading threads too). */
     @Volatile private var begun = false
 
-    /** Live TV was paused by the viewer: a channel started again by itself stays paused. */
+    /** What's playing was paused by the viewer: started again by itself, it stays paused. */
     private var wantsPause = false
 
     /** An address to play directly rather than record, for now: it couldn't be recorded, or showed no picture that way. */
@@ -317,7 +317,11 @@ class LivePlayerController(
     private var stallJob: Job? = null
     private var guideJob: Job? = null
     private var progressJob: Job? = null
-    private var resumeAt = 0L
+    /** Where what's been chosen is to start, until the player has it; null while that's still being looked up. */
+    private var openAt: Long? = null
+
+    /** The film, episode or past programme the player (or the backup player) really has: its place is that one's. */
+    private var loadedUrl: String? = null
     private var queue: List<VodItem> = emptyList()
 
     /**
@@ -510,7 +514,7 @@ class LivePlayerController(
         // so the film picks up from the same point. (Left so until the next title, as the boost is.)
         if (value != 1f && !audioDelay.decodeForSpeed) {
             audioDelay.decodeForSpeed = true
-            if (soundPassedThrough) retry()
+            if (soundPassedThrough) startOver()
         }
         player.setPlaybackSpeed(value)
         controlsToken++
@@ -584,7 +588,7 @@ class LivePlayerController(
         val wantDecode = boostDb > 0
         if (wantDecode != audioDelay.decodeForBoost) {
             audioDelay.decodeForBoost = wantDecode
-            if (wantDecode && soundPassedThrough) retry()
+            if (wantDecode && soundPassedThrough) startOver()
         }
     }
 
@@ -1008,12 +1012,17 @@ class LivePlayerController(
         savedPlace = null
         status = PlaybackStatus.Loading
         controlsToken++
+        openAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else null
+        openVod(item)
+    }
+
+    /** Opens [item] where it was chosen to start, or else where it was left. */
+    private fun openVod(item: VodItem) {
+        tuneJob?.cancel()
         tuneJob = scope.launch {
-            val saved = if (item.catchup) null else channels.progressFor(item.url)
-            resumeAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else saved?.positionMs?.takeIf { position ->
-                position > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(position, saved.durationMs)
-            } ?: 0L
-            startVod(item, resumeAt)
+            startVod(item, openAt ?: channels.progressFor(item.url)?.takeIf {
+                !item.catchup && it.positionMs > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(it.positionMs, it.durationMs)
+            }?.positionMs ?: 0L)
         }
     }
 
@@ -1122,6 +1131,7 @@ class LivePlayerController(
         val index = queue.indexOfFirst { it.url == vod?.url }
         val target = queue.getOrNull(index + 1) ?: return
         if (askStillWatching && idleMillis() > STILL_WATCHING_MS) {
+            wantsPause = true
             player.pause()
             status = PlaybackStatus.StillWatching(target.title)
         } else {
@@ -1147,6 +1157,12 @@ class LivePlayerController(
         playVod(target, queue)
     }
 
+    /** What was chosen hasn't reached the player yet, which still has the last thing. */
+    private val coming: Boolean get() = handingOver || (vod != null && loadedUrl != vod?.url)
+
+    /** Whether it's paused (what was just chosen, not the last thing still on the screen). */
+    val paused: Boolean get() = if (coming) wantsPause else !player.playWhenReady
+
     fun togglePause() {
         // By what it's meant to be doing, not whether a picture is moving this instant, so a press
         // while it's loading still pauses.
@@ -1154,10 +1170,9 @@ class LivePlayerController(
             retry()
             return
         }
-        // While a channel is being fetched it's that one that's meant, not the last one still on the screen.
-        val pause = if (handingOver) !wantsPause else player.playWhenReady
+        val pause = !paused
         wantsPause = pause
-        if (pause) player.pause() else if (!handingOver) player.play()
+        if (pause) player.pause() else if (!coming) player.play()
         if (pause && vod != null) placeLeft()
         // Carrying on with this one after being asked whether anyone's still watching.
         if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
@@ -1217,12 +1232,7 @@ class LivePlayerController(
             when (status) {
                 PlaybackStatus.Failed, PlaybackStatus.Loading, PlaybackStatus.TryingBackup, is PlaybackStatus.Reconnecting -> {
                     app.tvplayer.ui.components.Timing.note("Network", "came back; started again")
-                    val paused = if (vod != null) !player.playWhenReady else wantsPause
-                    retry()
-                    if (paused) {
-                        wantsPause = true
-                        player.pause()
-                    }
+                    startOver()
                 }
                 else -> Unit
             }
@@ -1256,8 +1266,11 @@ class LivePlayerController(
     private var catchupExact: Long? = null
 
     /** How far into the film, episode or past programme playback is. */
-    fun mediaPosition(): Long =
-        pendingCatchup ?: pendingSkip ?: ((if (vod?.catchupPlan != null) catchupOffset else 0L) + player.currentPosition.coerceAtLeast(0))
+    fun mediaPosition(): Long = when {
+        // (The player still has the last thing, whose place it isn't.)
+        vod != null && loadedUrl != vod?.url -> openAt ?: 0L
+        else -> pendingCatchup ?: pendingSkip ?: ((if (vod?.catchupPlan != null) catchupOffset else 0L) + player.currentPosition.coerceAtLeast(0))
+    }
 
     /** The film's, episode's or past programme's length (0 while unknown). */
     fun mediaDuration(): Long = vod?.catchupPlan?.lengthMs ?: player.duration.coerceAtLeast(0)
@@ -1427,6 +1440,7 @@ class LivePlayerController(
             return
         }
         catchupOffset = from
+        loadedUrl = item.url
         // Catch-up plays from the whole minute: moving on to the exact second means a second
         // connection, which many providers refuse.
         catchupExact = null
@@ -1434,7 +1448,7 @@ class LivePlayerController(
         status = PlaybackStatus.Loading
         player.setMediaSource(catchupSource(url, item, plan, from))
         player.prepare()
-        player.play()
+        player.playWhenReady = !wantsPause
         watchForStall()
     }
 
@@ -1481,6 +1495,7 @@ class LivePlayerController(
     /** A film, episode or past programme from its beginning again. */
     fun startAgain() {
         if (vod == null) return restartProgramme()
+        wantsPause = false
         seekToMedia(0, settled = true)
         player.play()
     }
@@ -1682,6 +1697,7 @@ class LivePlayerController(
     }
 
     private fun startVod(item: VodItem, from: Long) {
+        openAt = from
         newStream()
         pictureJob?.cancel()
         firstFrameSeen = false
@@ -1698,6 +1714,7 @@ class LivePlayerController(
             // (From here on the place kept is the backup player's, not this one's nought.)
             backupActive = true
             backupPosition = -1L
+            loadedUrl = item.url
             keepPlace()
             tryBackupPlayer()
             return
@@ -1708,17 +1725,19 @@ class LivePlayerController(
             if (from > 0) restartCatchup(from - from % MINUTE, exact = from) else {
                 catchupOffset = 0
                 catchupExact = null
+                loadedUrl = item.url
                 player.setMediaSource(catchupSource(item.url, item, item.catchupPlan, 0))
                 player.prepare()
-                player.play()
+                player.playWhenReady = !wantsPause
                 watchForStall()
             }
             return
         }
+        loadedUrl = item.url
         // Straight to where it was left, starting on the whole picture just before it (see [KeepsRecent]).
         player.setMediaSource(sourceFor(item.url, item.userAgent, item.referrer, subtitleSources()), from.coerceAtLeast(0))
         player.prepare()
-        player.play()
+        player.playWhenReady = !wantsPause
         watchForStall()
         keepPlace()
     }
@@ -1826,6 +1845,7 @@ class LivePlayerController(
         progressJob?.cancel()
         creditsAt = null
         vod = null
+        loadedUrl = null
     }
 
     private fun recoverVod() {
@@ -1922,33 +1942,36 @@ class LivePlayerController(
         bannerToken++
     }
 
-    /** Starts the current channel again from its best copy. */
+    /** The viewer wants it tried again: the current channel from its best copy, or a film from where it was. */
     fun retry() {
+        wantsPause = false
+        startOver()
+    }
+
+    /** The same, but by itself: something paused stays paused. */
+    private fun startOver() {
         clearTrouble()
         vod?.let { item ->
             cancelRecovery()
             attempt = 0
             status = PlaybackStatus.Loading
-            startVod(item, mediaPosition())
+            if (loadedUrl == item.url) startVod(item, mediaPosition()) else openVod(item)
             return
         }
         if (current == null) return
         cancelRecovery()
         variantIndex = 0
         attempt = 0
-        wantsPause = false
         startAfresh()
         playVariant(PlaybackStatus.Loading)
     }
 
-    private var pausedAway = false
-
     /** The app went into the background: let go of the stream. */
     fun onStop() {
-        pausedAway = vod != null && made.isInitialized() && !player.playWhenReady
         if (vod != null) {
             placeLeft()
-            resumeAt = mediaPosition()
+            // (Left before it had even been opened: opened then as it was going to be.)
+            if (loadedUrl == vod?.url) openAt = mediaPosition()
             progressJob?.cancel()
         }
         stopped = true
@@ -1984,9 +2007,8 @@ class LivePlayerController(
         if (item != null) {
             attempt = 0
             status = PlaybackStatus.Loading
-            startVod(item, resumeAt)
-            // Left paused: still paused on coming back, at the same place.
-            if (pausedAway) player.pause()
+            // (Left paused, it's still paused on coming back, at the same place.)
+            openVod(item)
         } else if (current != null) {
             attempt = 0
             // (At the live point, playing: what was recorded before went with the app.)
@@ -2611,8 +2633,8 @@ class LivePlayerController(
         val wait = StallWait.saved(context).millis
         stallJob = scope.launch {
             delay(wait)
-            // Live TV paused before it had loaded: there's nobody waiting for it yet.
-            while (vod == null && !player.playWhenReady) delay(1_000)
+            // Paused before it had loaded: there's nobody waiting for it yet.
+            while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
             if (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) recover(CopyFailure.SILENT)
         }
@@ -2733,7 +2755,7 @@ class LivePlayerController(
                         noFilmPicture("the picture kept stopping")
                     } else {
                         how = "started again"
-                        retry()
+                        startOver()
                     }
                 }
                 app.tvplayer.ui.components.Timing.note(
@@ -2924,6 +2946,11 @@ class LivePlayerController(
                 }
                 else -> Unit
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Another app took the sound for good: starting again by itself mustn't take it back.
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) wantsPause = true
         }
 
         override fun onPlayerError(error: PlaybackException) {
