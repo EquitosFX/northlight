@@ -48,6 +48,27 @@ object Quiet {
         while (watching && SystemClock.uptimeMillis() < until) delay(5_000)
     }
 
+    /**
+     * Waits for a good time for the heaviest jobs (loading a playlist or a TV guide again): when the TV is off
+     * ([tvOff]), or when Skyfall is on screen with nothing playing and no keys being pressed. Not while another
+     * app is on screen, and not over what's being watched, unless that has gone on for three hours (a box left on
+     * one channel still has to be brought up to date) or the job can't wait ([evenWatching]).
+     */
+    suspend fun awaitUnhurried(evenWatching: Boolean, tvOff: () -> Boolean) {
+        val watchedLongEnough = SystemClock.uptimeMillis() + MOST_WATCHING_MILLIS
+        var pressedLongEnough = 0L
+        while (!tvOff()) {
+            val now = SystemClock.uptimeMillis()
+            if (showing && (evenWatching || !watching || now > watchedLongEnough)) {
+                if (pressedLongEnough == 0L) pressedLongEnough = now + 60_000
+                if (!busy() || now > pressedLongEnough) return
+            }
+            delay(1_000)
+        }
+    }
+
+    private const val MOST_WATCHING_MILLIS = 3 * 3_600_000L
+
     private const val QUIET_AFTER_MILLIS = 1_500L
 
     /** After coming back to Skyfall: whatever came due meanwhile doesn't all start under the first presses. */

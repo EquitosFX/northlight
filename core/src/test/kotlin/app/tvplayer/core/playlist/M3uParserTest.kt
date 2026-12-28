@@ -185,4 +185,42 @@ class M3uParserTest {
         ) { }
         assertEquals(2, count)
     }
+
+    @Test
+    fun anErrorPageIsNotAPlaylist() {
+        val page = """
+            <!DOCTYPE html>
+            <html><head><title>403 Forbidden</title></head>
+            <body>
+            <p>Your account has expired. See
+            <a href="http://host.example/renew">http://host.example/renew</a></p>
+            </body></html>
+        """.trimIndent()
+        assertEquals(0, parse(page).entries.size)
+        assertEquals(0, parse("""{"user_info":{"auth":0},"url":"http://host.example"}""").entries.size)
+        assertEquals(0, parse("Too many connections").entries.size)
+    }
+
+    @Test
+    fun aStrayLineDoesNotTakeTheNextAddressesName() {
+        val entry = parse("#EXTINF:-1,North One\nsomething odd\nHTTP://host.example/n1.ts").entries.single()
+        assertEquals("North One", entry.name)
+        assertEquals("HTTP://host.example/n1.ts", entry.url)
+    }
+
+    @Test
+    fun aBadlyWrittenHeaderDoesNotStopTheImport() {
+        val result = parse(
+            """
+            #EXTINF:-1,Odd Header
+            #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=50%off&Referer=http%3A%2F%2Fk.example%2F
+            http://host.example/odd.m3u8
+            #EXTINF:-1,Next One
+            http://host.example/next.ts
+            """.trimIndent(),
+        )
+        assertEquals(listOf("Odd Header", "Next One"), result.entries.map { it.name })
+        assertEquals("50%off", result.entries[0].userAgent)
+        assertEquals("http://k.example/", result.entries[0].referrer)
+    }
 }

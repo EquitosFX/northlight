@@ -7,6 +7,7 @@ import app.tvplayer.data.db.AppDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -84,8 +85,8 @@ class GuideSkipTest {
             db.playlists().updateBlocking(p.copy(guideRefreshedAt = 0L))
         }
         makeDue()
-        repo.refreshStaleGuides()
-        waitIdle(repo)
+        runBlocking { repo.upkeep(maxAgeHours = 24) }
+        assertEquals(ImportState.Idle, repo.importState.value)
         assertEquals("The guide was downloaded again", 2, guideRequests)
         assertEquals("An unchanged guide isn't stored again", first, db.programmes().stampBlocking())
 
@@ -97,11 +98,13 @@ class GuideSkipTest {
         }
         val again = PlaylistRepository(db, http, scope, guideDir = dir)
         makeDue()
-        again.refreshStaleGuides()
-        waitIdle(again)
+        runBlocking { again.upkeep(maxAgeHours = 24) }
         assertEquals(3, guideRequests)
         assertNotEquals("A changed guide is stored again", first, db.programmes().stampBlocking())
         assertTrue("No downloaded guides are left behind", dir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+        // Nothing more is due.
+        runBlocking { again.upkeep(maxAgeHours = 24) }
+        assertEquals(3, guideRequests)
         println("  guide stored first ${first}, unchanged skip kept it, changed guide stored as ${db.programmes().stampBlocking()}")
     }
 }

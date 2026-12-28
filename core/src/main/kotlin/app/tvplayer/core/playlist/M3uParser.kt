@@ -67,6 +67,9 @@ object M3uParser {
                 line.startsWith("#KODIPROP:") -> pending?.applyKodiProperty(line.substring("#KODIPROP:".length))
                 line.startsWith("#EXTHTTP:") -> pending?.applyHttpJson(line.substring("#EXTHTTP:".length))
                 line.startsWith("#") -> Unit // comments and directives we do not use
+                // Not an address at all: a web page saying "account expired", say, sent in place of the playlist.
+                // (Each of its lines was once taken for a channel, and the page for the whole playlist.)
+                !isAddress(line) -> Unit
                 else -> {
                     // A plain line is a stream address. Without an #EXTINF before it, name it after the address.
                     val info = pending ?: Pending(name = "", attrs = emptyMap())
@@ -77,6 +80,12 @@ object M3uParser {
             }
         }
         return count
+    }
+
+    /** Whether [line] begins the way an address does ("http://", "rtmp://"…). */
+    private fun isAddress(line: String): Boolean {
+        val scheme = line.substringBefore("://", "")
+        return scheme.isNotEmpty() && scheme.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }
     }
 
     private class Pending(val name: String, val attrs: Map<String, String>) {
@@ -100,7 +109,9 @@ object M3uParser {
             if (!key.endsWith("stream_headers") && !key.endsWith("manifest_headers")) return
             for (pair in property.substringAfter('=', "").split('&')) {
                 val name = pair.substringBefore('=').trim().lowercase()
-                val value = java.net.URLDecoder.decode(pair.substringAfter('=', "").trim(), "UTF-8")
+                val written = pair.substringAfter('=', "").trim()
+                // (A stray "%" can't be decoded: taken as it's written, rather than the whole playlist failing.)
+                val value = runCatching { java.net.URLDecoder.decode(written, "UTF-8") }.getOrDefault(written)
                 if (value.isEmpty()) continue
                 when (name) {
                     "user-agent" -> if (userAgent == null) userAgent = value
