@@ -258,7 +258,12 @@ fun AppRoot(
 
     // Sync with the viewer's other boxes (Settings › Backup) while Skyfall is on screen.
     LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { container.sync.run() }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // (Once the first screen is up: it opens a port and reads the database.)
+            opened.await()
+            delay(2_000)
+            container.sync.run()
+        }
     }
 
     // A trailer playing inside Skyfall (full screen, over everything), and what to do when it closes.
