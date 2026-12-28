@@ -139,6 +139,16 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 /** "Name · S1 E2" at the end of a saved title marks an episode. */
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
 
+/** The section a "Start on" setting opens; null for "home" (and when it isn't known), which leaves it as it is. */
+private fun startSection(setting: String?): Dest? = when (setting) {
+    "guide" -> Dest.GUIDE
+    "films" -> Dest.FILMS
+    "series" -> Dest.SERIES
+    // (Its picture fills the screen; Home is behind it.)
+    "last" -> Dest.HOME
+    else -> null
+}
+
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
@@ -256,7 +266,15 @@ fun AppRoot(
     var afterTrailer by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Where the TV guide was, and what it has read, kept while Skyfall is open.
     val guideMemory = remember { app.tvplayer.ui.guide.GuideMemory() }
+    // Where Settings › Appearance › Start on opens Skyfall (null: Home, or nothing to do because Skyfall is
+    // already open and only its screen was made again). Android clearing Skyfall from memory keeps what the
+    // screen had saved, so that alone can't say whether this is a fresh start: the container can.
+    var startHandled by rememberSaveable { mutableStateOf(false) }
+    val startNow = remember { startAt == Dest.HOME && !(startHandled && container.startHandled) }
+    // As last known, without waiting for the setting: the first screen drawn is the right one.
+    val startKnown = remember { if (startNow) container.settings.lastStart else null }
     var dest by rememberSaveable { mutableStateOf(startAt) }
+    remember { startSection(startKnown)?.let { dest = it } }
     var mode by remember { mutableStateOf(PlayerMode.NONE) }
     var backHeld by remember { mutableStateOf(false) }
 
@@ -581,20 +599,17 @@ fun AppRoot(
     // The app opens with the menu focused on Home, or where Settings › Appearance › Start on says:
     // the TV guide, Films or Series, or the last channel playing. (Only when Skyfall starts, not each
     // time the screen is rebuilt.)
-    var startHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        var opening = if (startAt in SidebarSections) startAt else Dest.HOME
-        if (!startHandled && startAt == Dest.HOME) {
+        if (startNow) {
             startHandled = true
-            when (runCatching { container.settings.startScreen.first() }.getOrDefault("home")) {
-                "guide" -> opening = Dest.GUIDE
-                "films" -> opening = Dest.FILMS
-                "series" -> opening = Dest.SERIES
-                "last" -> container.settings.lastChannel.first()?.let { key -> playKey(key) }
-            }
-            if (opening != dest) dest = opening
+            container.startHandled = true
+            val start = runCatching { container.settings.startScreen.first() }.getOrDefault("home")
+            // (Already open there, unless the setting wasn't known.)
+            if (start != startKnown) startSection(start)?.let { dest = it }
+            if (start == "last") container.settings.lastChannel.first()?.let { key -> playKey(key) }
         }
+        val opening = if (dest in SidebarSections) dest else Dest.HOME
         // Back on the main thread (reading the settings may have finished on another): only it can move focus.
         withContext(Dispatchers.Main) {
             runCatching { menuFocus.getValue(opening).requestFocus() }
