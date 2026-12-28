@@ -749,6 +749,8 @@ class ScreenshotTest {
         if (most > maxOf(before, after)) problems += "Changing day: $most channels briefly said they had no programmes ($before before, $after after)"
     }
 
+    private fun savedFavourites() = runBlocking(Dispatchers.IO) { app.container.channels.favouriteKeys.first() }
+
     /** One press of a key the walkthrough's own list doesn't have (Play, Pause...). */
     private fun remoteKey(code: Int) {
         rule.runOnUiThread {
