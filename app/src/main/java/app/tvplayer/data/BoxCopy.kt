@@ -16,8 +16,8 @@ import okhttp3.Request
 
 /**
  * Setting up a new box from one that's already set up. The old box, with Settings › Backup and restore
- * open, offers its backup at an address that ends in a six-letter code; the new one looks for it on the
- * home network and asks with the code, so nobody types a playlist's details again.
+ * open, offers its backup at an address that ends in a six-letter code (or its sync code); the new one looks
+ * for it on the home network and asks with the code, so nobody types a playlist's details again.
  */
 class BoxCopy(private val http: OkHttpClient) {
     class NotFound(message: String) : Exception(message)
@@ -37,7 +37,7 @@ class BoxCopy(private val http: OkHttpClient) {
             }.getOrNull()
             if (text != null) return@withContext text
         }
-        throw NotFound("Found another box, but it has a different code. Check the code on its screen.")
+        throw NotFound("Found another box, but that isn't its code. Use the one beside \"This box's code\" on its screen, further down the page.")
     }
 
     /** Every address on this network with a box offering its backup. */
