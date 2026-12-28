@@ -2341,6 +2341,7 @@ class LivePlayerController(
         val item = vod
         if (item != null) {
             attempt = 0
+            decoderFailedFor = null
             status = PlaybackStatus.Loading
             // (Left paused, it's still paused on coming back, at the same place.)
             openVod(item)
@@ -2923,10 +2924,13 @@ class LivePlayerController(
         )
         val at = mediaPosition()
         player.stop()
+        // (A decoder that was only busy says nothing about the film, the box, or which copy is good: none of it's kept.)
+        val busy = why == DECODER_BUSY
+        if (busy) severalCopies = false
         when (step) {
             PictureRescue.Step.PLAIN_DOLBY -> {
                 val kind = profile ?: return
-                boxPicture.usePlain(kind)
+                boxPicture.usePlain(kind, keep = !busy)
                 // (One that only kept stopping may just be damaged: it says nothing about the box.)
                 if (why == NOTHING_SHOWN) plainFor = item.url to kind
                 status = PlaybackStatus.Loading
@@ -2934,7 +2938,7 @@ class LivePlayerController(
                 scope.launch { if (vod?.url == item.url) startVod(item, at) }
             }
             PictureRescue.Step.BACKUP_PLAYER -> {
-                normalHadNoPicture = true
+                normalHadNoPicture = !busy
                 oddColours = PictureRescue.oddColoursInBackup(profile)
                 giveUp(app.tvplayer.core.player.Trouble.NO_PICTURE, name)
             }
@@ -3003,7 +3007,10 @@ class LivePlayerController(
             if (player.playWhenReady) {
                 // Plenty has come and none of it shows: it's the decoder that's stuck, not the connection.
                 if (state == Player.STATE_BUFFERING && pictureWaiting()) dark += TICK_MILLIS
-                if (dark >= FILM_STUCK_MILLIS) return noFilmPicture("loaded, but the decoder gave nothing")
+                if (dark >= FILM_STUCK_MILLIS) {
+                    val item = vod ?: return
+                    return if (decoderFailedFor == item.url) noFilmPicture(DECODER_BUSY) else onceMore(item)
+                }
                 if (waited - lookedAt >= wait) {
                     lookedAt = waited
                     val now = come()
@@ -3021,24 +3028,38 @@ class LivePlayerController(
     private fun pictureWaiting(): Boolean = !firstFrameSeen && player.bufferedPosition - player.currentPosition >= 3_000 &&
         player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected && it.isSupported }
 
-    /** The film whose decoder has failed once part-way: it's given one more go. */
+    /** The film whose decoder has failed once: it's given one more go. */
     private var decoderFailedFor: String? = null
 
     /**
      * The box's decoder gave up on a film's picture: asking the provider for it again won't help, so the next
-     * way of showing it is tried at once. (Once per film, if it had been showing, it's simply started again.)
+     * way of showing it is tried. But first, once, it's simply started again: the decoder may only have been busy.
      */
     private fun decoderGaveUp(error: PlaybackException): Boolean {
         val item = vod ?: return false
         if (error.errorCode !in DECODER_ERRORS || error !is androidx.media3.exoplayer.ExoPlaybackException) return false
         if (!MimeTypes.isVideo(error.rendererFormat?.sampleMimeType) || player.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return false
-        if (firstFrameSeen && decoderFailedFor != item.url) {
-            decoderFailedFor = item.url
-            return false
+        if (decoderFailedFor != item.url) {
+            onceMore(item)
+            return true
         }
         cancelRecovery()
-        noFilmPicture("the decoder failed")
+        noFilmPicture(if (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) DECODER_BUSY else "the decoder failed")
         return true
+    }
+
+    /** Opens a film again after a moment: another app, a trailer or the last film may only just be letting go of the decoder. */
+    private fun onceMore(item: VodItem) {
+        decoderFailedFor = item.url
+        val at = mediaPosition()
+        cancelRecovery()
+        pictureJob?.cancel()
+        player.stop()
+        status = PlaybackStatus.Loading
+        retryJob = scope.launch {
+            delay(DECODER_WAIT_MILLIS)
+            startVod(item, at)
+        }
     }
 
     private var idleJob: Job? = null
@@ -3467,6 +3488,10 @@ class LivePlayerController(
 
         /** How long a film's picture can be loaded without any of it showing, and how soon and often that's looked at. */
         const val FILM_STUCK_MILLIS = 6_000L
+
+        /** How long before a decoder that failed is tried again, and what's said when it may only have been busy. */
+        const val DECODER_WAIT_MILLIS = 1_500L
+        const val DECODER_BUSY = "the decoder couldn't be had"
         const val FIRST_LOOK_MILLIS = 4_000L
         const val TICK_MILLIS = 500L
 

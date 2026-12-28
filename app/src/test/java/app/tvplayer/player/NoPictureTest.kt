@@ -71,6 +71,17 @@ class NoPictureTest {
 
     @Test fun aBoxThatListsNoDecodersIsGivenTheBenefitOfTheDoubt() = assertTrue(BoxPicture(context).showsFourK)
 
+    @Test fun aDecoderThatMayOnlyHaveBeenBusyIsntRemembered() {
+        val box = BoxPicture(context)
+        box.film = "http://example.test/movie/a/b/busy.mkv"
+        box.usePlain(8, keep = false)
+        assertTrue(box.playsPlain(8))
+        // Only that film, and not the next time Skyfall opens.
+        box.film = "http://example.test/movie/a/b/other.mkv"
+        assertFalse(box.playsPlain(8))
+        assertFalse(BoxPicture(context).also { it.film = "http://example.test/movie/a/b/busy.mkv" }.playsPlain(8))
+    }
+
     @Test fun filmsTheBackupPlayerShowedAreRemembered() {
         val url = "http://example.test/movie/a/b/1.mkv"
         val first = BackupFirst(context)

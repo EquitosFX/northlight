@@ -40,10 +40,15 @@ class BoxPicture(private val context: Context) {
     @Volatile var film: String = ""
 
     fun playsPlain(profile: Int?): Boolean = profile in PictureRescue.WITH_ORDINARY_PICTURE &&
-        ((profile == 7 && !showsSeven) || cured(profile).size >= CURED_FOR_ALL || saved.contains(filmKey(profile)))
+        ((profile == 7 && !showsSeven) || cured(profile).size >= CURED_FOR_ALL || filmKey(profile).let { it == plainNow || saved.contains(it) })
 
-    /** This film's kind came out black: from now on, its ordinary picture. */
-    fun usePlain(profile: Int) {
+    /** The film being played this way just this once. */
+    @Volatile private var plainNow: String? = null
+
+    /** This film's kind came out black: from now on, its ordinary picture. Not [keep]: only while Skyfall's open. */
+    fun usePlain(profile: Int, keep: Boolean = true) {
+        plainNow = filmKey(profile)
+        if (!keep) return
         val edit = saved.edit().putLong(filmKey(profile), System.currentTimeMillis())
         // Kept to a sensible number: the oldest go first.
         val films = saved.all.filterKeys { it.startsWith(FILM) }
