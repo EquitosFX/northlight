@@ -278,12 +278,22 @@ fun AppRoot(
     }
     // The guide's category, kept while Skyfall is open.
 
+    // The catch-up programme being got ready. Its address can take a minute to come the first time, so it's
+    // given up on if something else is chosen meanwhile: it used to open over whatever that was.
+    val catchupComing = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    fun giveUpCatchup() {
+        catchupComing[0]?.cancel()
+        catchupComing[0] = null
+    }
+
     fun play(channelId: Long?, list: String? = null) {
+        giveUpCatchup()
         controller.open(channelId, list = list)
         mode = PlayerMode.FULL
     }
 
     fun playKey(key: String, list: String? = null) {
+        giveUpCatchup()
         controller.open(null, key, list)
         mode = PlayerMode.FULL
     }
@@ -342,6 +352,7 @@ fun AppRoot(
     }
 
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
+        giveUpCatchup()
         if (!item.catchup) container.watched.record(item.title, item.url)
         controller.playVod(item, episodes, startAt)
         mode = PlayerMode.FULL
@@ -363,16 +374,22 @@ fun AppRoot(
 
     /** A programme already shown (or on now) from its beginning, from the channel's catch-up. */
     fun openCatchup(channel: LineupChannel, programme: ProgrammeEntity) {
-        catchupChannel = channel
+        giveUpCatchup()
         controller.catchupAsked()
-        scope.launch {
+        catchupComing[0] = scope.launch {
             try {
                 val shift = container.settings.catchupOffsetMinutes.first()
                 // The copy of the channel playing now goes first: it's the one known to work.
                 val playing = controller.playingRow?.id?.takeIf { controller.current?.key == channel.key }
                 val item = container.playlists.catchupItem(channel, programme, shift, preferId = playing)
                 // The player must be driven from the main thread.
-                withContext(Dispatchers.Main) { playVod(item) }
+                withContext(Dispatchers.Main) {
+                    catchupComing[0] = null
+                    catchupChannel = channel
+                    playVod(item)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 notice = container.playlists.explainError(e)
             }
@@ -432,6 +449,8 @@ fun AppRoot(
             val item = try {
                 val shift = container.settings.catchupOffsetMinutes.first()
                 container.playlists.catchupItem(channel, programme, shift, preferId = controller.playingRow?.id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { notice = container.playlists.explainError(e) }
                 return@into false
@@ -465,6 +484,7 @@ fun AppRoot(
 
     /** Switches section from a button on a screen, keeping focus in the content while the screen changes. */
     fun goTo(section: Dest) {
+        giveUpCatchup()
         holdFocus()
         person = null
         // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
@@ -1371,6 +1391,8 @@ fun AppRoot(
                 }
                 // Holding Back while the small picture shows returns it to full screen.
                 if (event.key != Key.Back) return@onPreviewKeyEvent false
+                // Back while a catch-up programme is still being got ready: he's changed his mind.
+                if (event.type == KeyEventType.KeyDown) giveUpCatchup()
                 when {
                     backHeld -> {
                         // Swallow the rest of the held press so it isn't also treated as a normal Back.
@@ -1811,6 +1833,7 @@ fun AppRoot(
 
         SideEffect {
             controller.onSleep = {
+                giveUpCatchup()
                 controller.close()
                 mode = PlayerMode.NONE
             }
@@ -1832,6 +1855,7 @@ fun AppRoot(
                 onMinimise = { mode = PlayerMode.MINI },
                 onExpand = { mode = PlayerMode.FULL },
                 onClose = {
+                    giveUpCatchup()
                     controller.close()
                     mode = PlayerMode.NONE
                 },
