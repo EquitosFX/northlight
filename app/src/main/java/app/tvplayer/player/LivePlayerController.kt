@@ -1023,6 +1023,7 @@ class LivePlayerController(
         backupTriedFor = null
         savedPlace = null
         playedUrl = null
+        decoderFailedFor = null
         quietRetries = 0
         shortEnds = 0
         askedForRest = false
@@ -2924,21 +2925,54 @@ class LivePlayerController(
      */
     private suspend fun waitForFilm(wait: Long) {
         fun come() = maxOf(player.bufferedPosition, 0L) to (loads.allocator.totalBytesAllocated)
-        var waited = 0L
         var before = come()
+        var waited = minOf(wait, FIRST_LOOK_MILLIS)
+        var lookedAt = 0L
+        var dark = 0L
+        delay(waited)
         while (true) {
-            delay(wait)
-            // (Paused, there's nobody waiting for it.)
-            while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
             if (state != Player.STATE_BUFFERING && state != Player.STATE_IDLE) return
-            waited += wait
-            val now = come()
-            val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
-            before = now
-            if (coming && waited < SLOW_FILM_MILLIS) continue
-            return recover(CopyFailure.SILENT)
+            // (Paused, there's nobody waiting for it.)
+            if (player.playWhenReady) {
+                // Plenty has come and none of it shows: it's the decoder that's stuck, not the connection.
+                if (state == Player.STATE_BUFFERING && pictureWaiting()) dark += TICK_MILLIS
+                if (dark >= FILM_STUCK_MILLIS) return noFilmPicture("loaded, but the decoder gave nothing")
+                if (waited - lookedAt >= wait) {
+                    lookedAt = waited
+                    val now = come()
+                    val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
+                    before = now
+                    if (!coming || waited >= SLOW_FILM_MILLIS) return recover(CopyFailure.SILENT)
+                }
+                waited += TICK_MILLIS
+            }
+            delay(TICK_MILLIS)
         }
+    }
+
+    /** Whether a film has a picture this box should be able to show, and some of it loaded, but none has been seen. */
+    private fun pictureWaiting(): Boolean = !firstFrameSeen && player.bufferedPosition - player.currentPosition >= 3_000 &&
+        player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected && it.isSupported }
+
+    /** The film whose decoder has failed once part-way: it's given one more go. */
+    private var decoderFailedFor: String? = null
+
+    /**
+     * The box's decoder gave up on a film's picture: asking the provider for it again won't help, so the next
+     * way of showing it is tried at once. (Once per film, if it had been showing, it's simply started again.)
+     */
+    private fun decoderGaveUp(error: PlaybackException): Boolean {
+        val item = vod ?: return false
+        if (error.errorCode !in DECODER_ERRORS || error !is androidx.media3.exoplayer.ExoPlaybackException) return false
+        if (!MimeTypes.isVideo(error.rendererFormat?.sampleMimeType) || player.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return false
+        if (firstFrameSeen && decoderFailedFor != item.url) {
+            decoderFailedFor = item.url
+            return false
+        }
+        cancelRecovery()
+        noFilmPicture("the decoder failed")
+        return true
     }
 
     private var idleJob: Job? = null
@@ -3268,6 +3302,7 @@ class LivePlayerController(
                 return
             }
             noteTrouble(error)
+            if (decoderGaveUp(error)) return
             // Not there at all; or not video, twice running (a busy provider can answer with a page of text once).
             // Part-way through something that was playing, it's asked for again first.
             val dead = vod != null && !begun &&
@@ -3362,6 +3397,19 @@ class LivePlayerController(
         /** The longest a film that's still coming in is waited for before it's asked for again. */
         const val SLOW_FILM_MILLIS = 45_000L
         const val FILM_SILENCE_SECONDS = 12
+
+        /** How long a film's picture can be loaded without any of it showing, and how soon and often that's looked at. */
+        const val FILM_STUCK_MILLIS = 6_000L
+        const val FIRST_LOOK_MILLIS = 4_000L
+        const val TICK_MILLIS = 500L
+
+        /** (Not a decoder taken by another app: that one comes back.) */
+        val DECODER_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        )
 
         /** The same for a picture the box says it can't decode: just long enough to be sure. */
         const val FILM_HOPELESS_MILLIS = 1_000L
