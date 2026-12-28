@@ -76,6 +76,8 @@ fun Sidebar(
     lastChannel: String? = null,
     /** Whether the highlight is in the open screen: only Left goes from there to the menu, never Up or Down. */
     inScreen: () -> Boolean = { false },
+    /** How many times Skyfall has been come back to: the time shown is brought up to date at once then. */
+    returns: Int = 0,
 ) {
     val colors = AppTheme.colors
     Box(
@@ -100,7 +102,7 @@ fun Sidebar(
                 // items are sized so they do, with a little to spare.)
                 .padding(start = SidebarPictureSide, end = SidebarPictureSide, top = 18.dp, bottom = 12.dp),
         ) {
-            Label(text = rememberClock(), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Label(text = rememberClock(returns), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(SidebarPictureTop - 18.dp - 24.dp))
             Box(
                 modifier = Modifier
@@ -296,14 +298,14 @@ private fun MenuItem(
 }
 
 @Composable
-private fun rememberClock(): String {
+private fun rememberClock(returns: Int): String {
     // The same way of writing the time as the guide and everywhere else ("21:30").
     fun now() = clockTime(System.currentTimeMillis())
     var text by remember { mutableStateOf(now()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(returns) {
         while (true) {
-            delay(10_000)
             text = now()
+            delay(10_000)
         }
     }
     return text

@@ -668,7 +668,8 @@ fun AppRoot(
     // stay as it was when the channel was last changed, hours out of date on a box left on).
     var homeMinute by remember { mutableStateOf(System.currentTimeMillis() / 60_000L) }
     val captionsShowing = mode != PlayerMode.FULL && (dest == Dest.HOME || dest == Dest.RECENTS)
-    LaunchedEffect(captionsShowing) {
+    // (Looked at at once on coming back too: the wait below stands still while the box sleeps.)
+    LaunchedEffect(captionsShowing, returns) {
         while (captionsShowing) {
             homeMinute = System.currentTimeMillis() / 60_000L
             delay(60_000L - System.currentTimeMillis() % 60_000L + 500L)
@@ -723,7 +724,7 @@ fun AppRoot(
     // what's on each now. Looked at again every quarter of an hour and whenever something new is learnt.
     val habitsChanged by app.tvplayer.data.ViewingHabits.changed.collectAsStateWithLifecycle()
     var habitClock by remember { mutableStateOf(System.currentTimeMillis() / (15 * 60_000L)) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(returns) {
         while (true) {
             habitClock = System.currentTimeMillis() / (15 * 60_000L)
             delay(60_000)
@@ -1780,6 +1781,7 @@ fun AppRoot(
                 itemFocus = menuFocus,
                 lastChannel = lastWatched?.name,
                 inScreen = { contentFocused },
+                returns = returns,
                 modifier = Modifier
                     .offset { IntOffset(panelSlide.value.roundToPx(), 0) }
                     .onFocusChanged { menuFocused = it.hasFocus },
