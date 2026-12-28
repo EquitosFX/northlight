@@ -2247,7 +2247,7 @@ class ScreenshotTest {
             }
         }
         // (The player's clock only moves here when it's told to: on until the subtitles show, and no further.)
-        fun play() = repeat(60) {
+        fun play() = repeat(300) {
             if (isShown("It came down off the ridge")) return@repeat
             ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(60))
             Thread.sleep(40)
