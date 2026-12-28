@@ -38,9 +38,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +78,7 @@ import app.tvplayer.data.db.VodRow
 import app.tvplayer.player.VodItem
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.LocalAutoFocus
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
@@ -114,7 +115,22 @@ class VodBrowseState {
     internal val libraryCarousels = HashMap<String, app.tvplayer.ui.components.Carousel>()
     val libraryList = androidx.compose.foundation.lazy.LazyListState()
     internal val libraryRows = HashMap<String, androidx.compose.foundation.lazy.LazyListState>()
+
+    /** How far down the posters each is, for the category showing: kept, so Back returns to exactly the same view. */
+    private var grid: Pair<String?, LazyGridState>? = null
+
+    /** The place in [group]'s posters: where it was left, or the top for a category that wasn't the last one showing. */
+    internal fun gridOf(group: String?): LazyGridState =
+        grid?.takeIf { it.first == group }?.second ?: LazyGridState(0, 0).also { grid = group to it }
+
+    /** The posters start at the top next time, whichever category they're for. */
+    internal fun forgetGrid() {
+        grid = null
+    }
 }
+
+/** A category's posters, and which category that is (they stay on screen until the next one's have been read). */
+private class Listed(val group: String?, val rows: List<VodRow>)
 
 private val SideMargin = 48.dp
 
@@ -243,12 +259,9 @@ fun VodScreen(
         state.group = list.first().groupName
         state.groupChosen = true
     }
-    // A series the highlight has rested on: its episodes fetched, so its page opens with them there.
-    LaunchedEffect(state.resting?.id) {
-        val row = state.resting ?: return@LaunchedEffect
-        delay(REST_MILLIS)
-        playlists.readySeries(row)
-    }
+    ReadyRestingSeries(state, playlists)
+    // Worked out before a film's page is opened, whose copies are put in order by it.
+    LaunchedEffect(Unit) { TallestPicture.find(context) }
     if (libraryView && !state.showGrid) {
         LibraryView(
             kind = kind,
@@ -265,6 +278,7 @@ fun VodScreen(
                 if (group != null || intoPosters) {
                     state.group = group
                     state.lastIndex = 0
+                    state.forgetGrid()
                 }
                 state.returnToGrid = intoPosters
                 state.showGrid = true
@@ -292,21 +306,27 @@ fun VodScreen(
     }
     var choosingLabel by remember { mutableStateOf(false) }
 
-    val items by produceState(initialValue = channels.cachedInGroup(kind, state.group), kind, state.group) {
-        if (state.group == TRENDING) {
+    val listed by produceState(initialValue = channels.cachedInGroup(kind, state.group)?.let { Listed(state.group, it) }, kind, state.group) {
+        val group = state.group
+        if (group == TRENDING) {
             value = null
-            value = channels.gatherVersions(metadata.trending(kind))
+            value = Listed(group, channels.gatherVersions(metadata.trending(kind)))
             return@produceState
         }
         // Straight from memory when it's been opened before, so nothing flashes.
-        channels.cachedInGroup(kind, state.group)?.let { value = it }
-        value = channels.inGroup(kind, state.group)
+        channels.cachedInGroup(kind, group)?.let { value = Listed(group, it) }
+        value = Listed(group, channels.inGroup(kind, group))
     }
+    val items = listed?.rows
     val groupFocus = remember { FocusRequester() }
     val groupEntry = remember { EntryFocus() }
     val gridFocus = remember { FocusRequester() }
     val autoFocus = LocalAutoFocus.current
-    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = state.lastIndex)
+    // Each category's posters start at the first one. (By the category they belong to, not the one just chosen:
+    // the old posters stay where they are until the new ones take their place. With none yet, a spare is used,
+    // as an empty list would lose the place Back is about to return to.)
+    val noPosters = remember { LazyGridState(0, 0) }
+    val gridState = listed?.let { state.gridOf(it.group) } ?: noPosters
     val steps = remember(kind, state.group) { app.tvplayer.ui.components.GridSteps() }
     // The header shows the highlighted poster's details, looked up once the highlight settles.
     // Until a poster is highlighted, the header shows the group's first title.
@@ -326,8 +346,16 @@ fun VodScreen(
     LaunchedEffect(items != null) {
         if (items == null) return@LaunchedEffect
         withFrameNanos { }
-        val target = if (state.returnToGrid) gridFocus else groupFocus
-        if (autoFocus()) runCatching { target.requestFocus() }
+        if (autoFocus()) {
+            var there = state.returnToGrid && runCatching { gridFocus.requestFocus() }.isSuccess
+            if (state.returnToGrid && !there && state.lastIndex < items.size) {
+                // The posters have changed since, and the one picked isn't among those showing: down to it first.
+                runCatching { gridState.scrollToItem(state.lastIndex) }
+                withFrameNanos { }
+                there = runCatching { gridFocus.requestFocus() }.isSuccess
+            }
+            if (!there) runCatching { groupFocus.requestFocus() }
+        }
         state.returnToGrid = false
     }
 
@@ -431,7 +459,12 @@ fun VodScreen(
                     EntryPoint(groupFocus, groupEntry)
                 }
                 FocusSurface(
-                    onClick = { state.group = group.groupName },
+                    onClick = {
+                        if (state.group != group.groupName) {
+                            state.group = group.groupName
+                            state.lastIndex = 0
+                        }
+                    },
                     onLongClick = if (group.groupName == TRENDING || group.groupName == ChannelsRepository.RECENTLY_ADDED) null else ({ hiding = group }),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -588,6 +621,19 @@ fun VodScreen(
     }
 }
 
+/**
+ * A series the highlight has rested on: its episodes fetched, so its page opens with them there. (On its own,
+ * so that a step along a row runs this again and not the whole screen.)
+ */
+@Composable
+private fun ReadyRestingSeries(state: VodBrowseState, playlists: PlaylistRepository) {
+    LaunchedEffect(state.resting?.id) {
+        val row = state.resting ?: return@LaunchedEffect
+        delay(REST_MILLIS)
+        playlists.readySeries(row)
+    }
+}
+
 /** "Added today", "Added yesterday", "Added 3 days ago", then "Added 12 Nov". */
 private fun addedText(seconds: Long): String {
     val zone = java.time.ZoneId.systemDefault()
@@ -698,7 +744,7 @@ private fun posterFromTmdb(row: VodRow): String? {
     val lookup = LocalPosterLookup.current
     val found by produceState<String?>(initialValue = null, row.id) {
         app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
-        value = runCatching { lookup(row) }.getOrNull()
+        value = attempt { lookup(row) }.getOrNull()
     }
     return found
 }

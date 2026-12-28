@@ -78,6 +78,8 @@ import app.tvplayer.ui.components.LocalAutoFocus
 import app.tvplayer.ui.components.LocalHoldFocus
 import app.tvplayer.ui.components.LocalWatched
 import app.tvplayer.ui.components.Names
+import app.tvplayer.ui.components.Quiet
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.WatchedTick
 import app.tvplayer.ui.components.fadeIntoBackground
 import app.tvplayer.ui.components.paintedScrim
@@ -213,7 +215,7 @@ internal fun LibraryView(
     val saved by savedFlow.collectAsState()
     val mine by produceState<List<VodRow>>(initialValue = state.libraryMine, saved, kind) {
         val wanted = saved.filter { (it.kind == "series") == series }.sortedByDescending { it.addedAt }.take(30)
-        value = wanted.mapNotNull { runCatching { channels.findTitle(it.kind, it.name, it.url) }.getOrNull() }
+        value = wanted.mapNotNull { attempt { channels.findTitle(it.kind, it.name, it.url) }.getOrNull() }
             .also { state.libraryMine = it }
     }
 
@@ -223,14 +225,16 @@ internal fun LibraryView(
         } else shelf.title
 
     // The rows, in order: Continue watching, the curated rows that have titles, then the categories as tiles.
-    val filled = shelfList.filter { !shelves?.get(it.id).isNullOrEmpty() }
-    val rowKeys = buildList {
-        if (resume.isNotEmpty()) add("resume")
+    // (Kept until something in them changes: a new list each time would have every row looked at again.)
+    val filled = remember(shelfList, shelves) { shelfList.filter { !shelves?.get(it.id).isNullOrEmpty() } }
+    val resuming = resume.isNotEmpty()
+    val rowKeys = remember(filled, resuming, hasKey, documentaries, groups) { buildList {
+        if (resuming) add("resume")
         filled.forEach { add("s:" + it.id) }
         // Without TMDB (no key), a few of the playlist's own categories fill in.
         if (hasKey == false && !documentaries) groups.filter { it.groupName != ChannelsRepository.RECENTLY_ADDED }.take(6).forEach { add("g:" + (it.groupName ?: "")) }
         if (groups.size > 1) add("categories")
-    }
+    } }
     val firstContent = rowKeys.firstOrNull()
     // Holding OK on a Continue watching tile asks whether to take it off the row.
     var removing by remember { mutableStateOf<Tile?>(null) }
@@ -246,19 +250,10 @@ internal fun LibraryView(
         CategoryFilter.keep(groups, label) { it.groupName }.filter { it.groupName !in hiddenOnes }.withIndex().sortedWith(compareByDescending<IndexedValue<GroupCount>> { scores[it.value.groupName] ?: 0.0 }.thenBy { it.index }).map { it.value }
     }
 
-    var highlighted by remember(kind) { mutableStateOf(state.libraryHero) }
-    val shown = highlighted
-        ?: resume.firstOrNull()?.pick()
+    // The title highlighted is only read by [Featured]: each step along a row redraws that, not the whole library.
+    val highlighted = remember(kind) { mutableStateOf(state.libraryHero) }
+    val firstPick = resume.firstOrNull()?.pick()
         ?: filled.firstOrNull()?.let { shelf -> shelves?.get(shelf.id)?.firstOrNull()?.pick(shelfTitle(shelf)) }
-    val info by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown) {
-        val pick = shown ?: return@produceState
-        val known = metadata.peek(pick.name, pick.kind)
-        value = known
-        // (Known already: shown at once, with nothing to ask for. Otherwise once the highlight has rested.)
-        if (known != null) return@produceState
-        if (highlighted != null) delay(250)
-        value = runCatching { metadata.lookup(pick.name, pick.kind) }.getOrNull()
-    }
     // The title art for what's on screen is fetched ahead, a little at a time while the remote is quiet, so
     // highlighting a film shows its artwork straight away rather than its name first and then the artwork.
     val logoContext = androidx.compose.ui.platform.LocalContext.current
@@ -269,27 +264,14 @@ internal fun LibraryView(
             .take(LOGOS_AHEAD)
         for (pick in ahead) {
             app.tvplayer.ui.components.Quiet.await()
-            val found = runCatching { metadata.lookup(pick.name, pick.kind) }.getOrNull() ?: continue
+            val found = attempt { metadata.lookup(pick.name, pick.kind) }.getOrNull() ?: continue
             val id = found.tmdbId ?: continue
-            val url = runCatching { metadata.titleLogo(id, pick.kind == ChannelEntity.KIND_SERIES) }.getOrNull() ?: continue
+            val url = attempt { metadata.titleLogo(id, pick.kind == ChannelEntity.KIND_SERIES) }.getOrNull() ?: continue
             coil.Coil.imageLoader(logoContext).enqueue(coil.request.ImageRequest.Builder(logoContext).data(url).build())
         }
     }
-    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId, shown?.kind == ChannelEntity.KIND_SERIES), info?.tmdbId) {
-        val id = info?.tmdbId
-        value = metadata.peekLogo(id, shown?.kind == ChannelEntity.KIND_SERIES)
-        if (id != null) value = runCatching { metadata.titleLogo(id, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
-    }
-
-    // IMDb and Rotten Tomatoes scores (with an OMDb key), once the highlight has rested on a title.
-    val scores by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) {
-        val known = info ?: return@produceState
-        delay(700)
-        value = runCatching { metadata.ratings(known, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
-    }
-
     fun highlight(pick: HeroPick) {
-        highlighted = pick
+        highlighted.value = pick
         state.libraryHero = pick
     }
 
@@ -345,62 +327,13 @@ internal fun LibraryView(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // The featured artwork, across the top right, melting into the page on the left and below.
-        val backdrop = info?.backdrop?.takeIf { GpuProbe.hide != GpuProbe.Part.BACKDROP }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .fillMaxWidth(0.80f)
-                .height(340.dp)
-                .fadeIntoBackground(solidFrom = 0.42f, solidUntil = 0.42f),
-        ) {
-            Crossfade(targetState = backdrop, animationSpec = tween(280), label = "backdrop") { picture ->
-                if (picture != null) DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
-            }
-            // The Christmas theme: soft snow falling close in front of the featured picture.
-            if (app.tvplayer.ui.theme.LocalFestive.current.on) app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize())
-        }
-        // …and fairy lights strung across the top of the page.
-        if (app.tvplayer.ui.theme.LocalFestive.current.on) {
-            app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
-        }
-
-        // The featured title's logo (or name), details and description.
-        Column(
-            modifier = Modifier
-                .padding(start = SideMargin, top = 34.dp)
-                .width(450.dp)
-                .height(RowsTop - 40.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val pick = shown ?: return@Column
-            Label(
-                text = (pick.from ?: if (holiday) "Holiday collection" else if (documentaries) "Documentary" else if (series) "Series" else "Film").uppercase(),
-                style = AppType.overline,
-                color = colors.accent,
-            )
-            TitleArt(logo = logo, title = info?.title ?: Names.shown(pick.name).title)
-            val shownName = Names.shown(pick.name)
-            val meta = listOfNotNull(
-                (info?.year ?: shownName.year)?.toString(),
-                info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
-                info?.runtimeMinutes?.takeIf { it > 0 && pick.kind != ChannelEntity.KIND_SERIES }?.let {
-                    // (From where it was left, when part-watched.)
-                    val left = (it * (1f - (pick.progress ?: 0f))).toLong().coerceAtLeast(1)
-                    "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + left * 60_000L)
-                },
-                info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
-                scores?.imdb?.let { "IMDb $it" } ?: info?.rating?.let(::tmdbRating),
-                scores?.rottenTomatoes?.let { "Rotten Tomatoes $it" },
-                info?.genres?.takeIf { it.isNotEmpty() },
-            ).joinToString("  ·  ")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                shownName.tagLine.takeIf { it.isNotEmpty() }?.let { QualityBadge(it) }
-                if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.textDim)
-            }
-            pick.note?.let { Label(text = it, style = AppType.label, color = colors.accent) }
-            info?.overview?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 3) }
-        }
+        Featured(
+            highlighted = highlighted,
+            otherwise = firstPick,
+            section = if (holiday) "Holiday collection" else if (documentaries) "Documentary" else if (series) "Series" else "Film",
+            metadata = metadata,
+            moving = moving,
+        )
 
         // My list and All categories, at the top right, so the rows start straight away underneath.
         // Down from them goes to the start of the first row (not whichever tile happens to be below).
@@ -645,6 +578,107 @@ internal fun LibraryView(
     }
 }
 
+/**
+ * The title highlighted in the rows (or [otherwise], until one has been), large at the top of the library: its
+ * artwork across the page, its title art, details and description. On its own so that moving along a row
+ * redraws this and not the rows too.
+ */
+@Composable
+private fun BoxScope.Featured(
+    highlighted: androidx.compose.runtime.State<HeroPick?>,
+    otherwise: HeroPick?,
+    /** What it's called when it isn't in one of the rows ("Film", "Series"). */
+    section: String,
+    metadata: MetadataRepository,
+    moving: Boolean,
+) {
+    val colors = AppTheme.colors
+    val shown = highlighted.value ?: otherwise
+    val info by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown) {
+        val pick = shown ?: return@produceState
+        val known = metadata.peek(pick.name, pick.kind)
+        value = known
+        // (Known already: shown at once, with nothing to ask for. Otherwise once the highlight has rested.)
+        if (known != null) return@produceState
+        if (highlighted.value != null) delay(250)
+        value = attempt { metadata.lookup(pick.name, pick.kind) }.getOrNull()
+    }
+    val logo by produceState(initialValue = metadata.peekLogo(info?.tmdbId, shown?.kind == ChannelEntity.KIND_SERIES), info?.tmdbId) {
+        val id = info?.tmdbId
+        value = metadata.peekLogo(id, shown?.kind == ChannelEntity.KIND_SERIES)
+        if (id != null) value = attempt { metadata.titleLogo(id, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
+    }
+    // IMDb and Rotten Tomatoes scores (with an OMDb key), once the highlight has rested on a title.
+    val scores by produceState<app.tvplayer.core.extras.Ratings?>(initialValue = null, info?.tmdbId) {
+        val known = info ?: return@produceState
+        delay(700)
+        value = attempt { metadata.ratings(known, shown?.kind == ChannelEntity.KIND_SERIES) }.getOrNull()
+    }
+
+    // The featured artwork, across the top right, melting into the page on the left and below.
+    val wanted = info?.backdrop?.takeIf { GpuProbe.hide != GpuProbe.Part.BACKDROP }
+    // While a key is held, titles go by faster than one picture can melt into the next, so each one passed
+    // stayed for its turn and they were all fetched on letting go. The picture waits for where it stops.
+    val backdrop by produceState(initialValue = wanted, wanted) {
+        while (Quiet.flyingPast()) delay(40)
+        value = wanted
+    }
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .fillMaxWidth(0.80f)
+            .height(340.dp)
+            .fadeIntoBackground(solidFrom = 0.42f, solidUntil = 0.42f),
+    ) {
+        Crossfade(targetState = backdrop, animationSpec = tween(280), label = "backdrop") { picture ->
+            if (picture != null) DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
+        }
+        // The Christmas theme: soft snow falling close in front of the featured picture.
+        if (app.tvplayer.ui.theme.LocalFestive.current.on) app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize())
+    }
+    // …and fairy lights strung across the top of the page.
+    if (app.tvplayer.ui.theme.LocalFestive.current.on) {
+        app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
+    }
+
+    // The featured title's logo (or name), details and description.
+    Column(
+        modifier = Modifier
+            .padding(start = SideMargin, top = 34.dp)
+            .width(450.dp)
+            .height(RowsTop - 40.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val pick = shown ?: return@Column
+        Label(
+            text = (pick.from ?: section).uppercase(),
+            style = AppType.overline,
+            color = colors.accent,
+        )
+        TitleArt(logo = logo, title = info?.title ?: Names.shown(pick.name).title)
+        val shownName = Names.shown(pick.name)
+        val meta = listOfNotNull(
+            (info?.year ?: shownName.year)?.toString(),
+            info?.runtimeMinutes?.let { "${it / 60}h ${it % 60}m".removePrefix("0h ") },
+            info?.runtimeMinutes?.takeIf { it > 0 && pick.kind != ChannelEntity.KIND_SERIES }?.let {
+                // (From where it was left, when part-watched.)
+                val left = (it * (1f - (pick.progress ?: 0f))).toLong().coerceAtLeast(1)
+                "Ends at " + app.tvplayer.ui.components.clockTime(System.currentTimeMillis() + left * 60_000L)
+            },
+            info?.seasons?.let { if (it == 1) "1 season" else "$it seasons" },
+            scores?.imdb?.let { "IMDb $it" } ?: info?.rating?.let(::tmdbRating),
+            scores?.rottenTomatoes?.let { "Rotten Tomatoes $it" },
+            info?.genres?.takeIf { it.isNotEmpty() },
+        ).joinToString("  ·  ")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            shownName.tagLine.takeIf { it.isNotEmpty() }?.let { QualityBadge(it) }
+            if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.textDim)
+        }
+        pick.note?.let { Label(text = it, style = AppType.label, color = colors.accent) }
+        info?.overview?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 3) }
+    }
+}
+
 /** Words that mark a playlist category as documentaries, in the languages providers commonly use. */
 private val DocumentaryWords = Regex("documentar|docu|doku|docs\\b|documentaire|documental", RegexOption.IGNORE_CASE)
 
@@ -879,7 +913,7 @@ private fun WideTile(
 ) {
     val colors = AppTheme.colors
     val wide by produceState(initialValue = metadata.peek(name, kind)?.backdrop, name, kind) {
-        value = runCatching { metadata.lookup(name, kind)?.backdrop }.getOrNull()
+        value = attempt { metadata.lookup(name, kind)?.backdrop }.getOrNull()
     }
     FocusSurface(
         onClick = onClick,

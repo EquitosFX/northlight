@@ -47,6 +47,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
@@ -64,7 +69,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,6 +91,9 @@ import app.tvplayer.data.db.VodRow
 import app.tvplayer.data.peopleList
 import app.tvplayer.player.VodItem
 import app.tvplayer.ui.components.EntryPoint
+import app.tvplayer.ui.components.Fade
+import app.tvplayer.ui.components.attempt
+import app.tvplayer.ui.components.paintedVeil
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.LocalAutoFocus
@@ -125,7 +132,7 @@ internal fun SeriesPane(
     var details by remember(series.id) { mutableStateOf(playlists.cachedSeriesDetails(series)) }
     // Other versions of this series (qualities, languages, providers), best first.
     val versions by produceState(initialValue = channels.versionsKnown(series).ifEmpty { listOf(series) }, series.id) {
-        value = runCatching { channels.versionsOf(series) }.getOrDefault(listOf(series)).ifEmpty { listOf(series) }
+        value = attempt { channels.versionsOf(series) }.getOrDefault(listOf(series)).ifEmpty { listOf(series) }
     }
     var choosingVersion by remember(series.id) { mutableStateOf(false) }
     var problem by remember(series.id) { mutableStateOf<String?>(null) }
@@ -185,7 +192,7 @@ internal fun SeriesPane(
     val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
     // Every season's episodes, one row under another (Down moves from one season to the next).
     val bySeason = remember(episodes) { episodes.groupBy { it.season } }
-    // TMDB's episode details, fetched by each season's row as it appears.
+    // TMDB's episode details, fetched as each season comes near.
     // (Made once and kept by series and season, rather than made anew for each series: a new one written to
     // by a season's fetch before the screen had caught up crashed the page now and then.)
     val tmdbCache = remember { androidx.compose.runtime.mutableStateMapOf<Pair<Long, Int>, Map<Int, TmdbEpisode>>() }
@@ -196,12 +203,63 @@ internal fun SeriesPane(
         if (seasonsFor != null && seasonsFor != info?.tmdbId) tmdbCache.keys.removeAll { it.first == seriesKey }
         seasonsFor = info?.tmdbId
     }
-    // The episode the description talks about: the one highlighted below, else the one the button plays.
-    var highlighted by remember(series.id) { mutableStateOf<Episode?>(null) }
-    val described = highlighted ?: nextUp?.episode
+    // The episode the description talks about: the one highlighted below, else the one the button plays. (Read only
+    // by the pieces of the page that show it, so moving between episodes doesn't redraw every season.)
+    val highlighted = remember(series.id) { mutableStateOf<Episode?>(null) }
+    val upNow = rememberUpdatedState(nextUp)
+    val described = remember(series.id) { { highlighted.value ?: upNow.value?.episode } }
     // The season in view: the highlighted episode's (the picker above says which).
-    val shownSeason = described?.season?.takeIf { it in seasons } ?: seasons.firstOrNull() ?: 1
-    val seasonEpisodes = bySeason[shownSeason].orEmpty()
+    val shownSeason = remember(series.id, seasons) {
+        derivedStateOf { described()?.season?.takeIf { it in seasons } ?: seasons.firstOrNull() ?: 1 }
+    }
+    // Only the seasons about to be seen are asked for: the one in view and those either side of it, and the first,
+    // whose pictures show at the foot of the page as it opens. (All of them at once was 20 requests for a long
+    // series, just as Play was being pressed.)
+    LaunchedEffect(seriesKey, info?.tmdbId, seasons) {
+        val id = info?.tmdbId ?: return@LaunchedEffect
+        if (seasons.isEmpty()) return@LaunchedEffect
+        val asked = HashSet<Int>()
+        snapshotFlow { shownSeason.value to (highlighted.value != null) }.collect { (inView, moving) ->
+            val at = seasons.indexOf(inView)
+            for (number in listOfNotNull(inView, seasons.getOrNull(at + 1), seasons.first(), if (moving) seasons.getOrNull(at - 1) else null)) {
+                if (!asked.add(number) || (seriesKey to number) in tmdbCache) continue
+                launch {
+                    val got = metadata.season(id, number)
+                    // A season far longer or shorter than the playlist's is another show's: not used.
+                    val mine = bySeason[number].orEmpty().size
+                    val differs = mine >= 3 && got.isNotEmpty() && kotlin.math.abs(got.size - mine) > maxOf(3, mine / 2)
+                    tmdbCache[seriesKey to number] = if (differs) emptyMap() else got.associateBy { it.number }
+                }
+            }
+        }
+    }
+
+    // How many seasons' rows are made so far. A long series opens with the first few (only the top of the first
+    // shows), then gets the rest a row at a time: down to the episode to watch next straight away, and the others
+    // while the remote is quiet. Going anywhere further down makes what's needed there first ([need]).
+    var made by remember(series.id) { mutableIntStateOf(FIRST_ROWS) }
+    fun need(rows: Int) {
+        if (rows > made) made = rows
+    }
+    val upAt = nextUp?.let { seasons.indexOf(it.episode.season) } ?: -1
+    LaunchedEffect(seasons, upAt) {
+        while (made < minOf(upAt + 2, seasons.size)) {
+            // (A frame in between, for the remote.)
+            withFrameNanos { }
+            withFrameNanos { }
+            made++
+        }
+        while (made < seasons.size) {
+            app.tvplayer.ui.components.Quiet.await()
+            withFrameNanos { }
+            withFrameNanos { }
+            made++
+        }
+    }
+    // The cast and "Series like" come once every season is there, or they'd be pushed down row by row. (If the
+    // highlight is already on them, they stay, whatever arrives above.)
+    var belowFocused by remember(series.id) { mutableStateOf(false) }
+    LaunchedEffect(seasons) { if (belowFocused) need(seasons.size) }
     // Where each season's row takes focus: the episode up next if it's in that season, else its first.
     val seasonFocus = remember(series.id) { HashMap<Int, FocusRequester>() }
     fun seasonRequester(number: Int) = seasonFocus.getOrPut(number) { FocusRequester() }
@@ -219,6 +277,17 @@ internal fun SeriesPane(
     var seasonsOpen by remember(series.id) { mutableStateOf(false) }
     val currentSeasonFocus = remember { FocusRequester() }
     val seasonPicker = remember { FocusRequester() }
+    val pageScope = androidx.compose.runtime.rememberCoroutineScope()
+    val reaching = remember { arrayOfNulls<Job>(1) }
+    /** Down to the episode to watch next, its season's row made first if it isn't there yet. False when it can't be gone to. */
+    fun toNextEpisode(): Boolean {
+        if (reaching[0]?.isActive == true) return true
+        if (runCatching { episodeRowFocus.requestFocus() }.isSuccess) return true
+        if (upAt < made) return false
+        need(upAt + ROWS_AHEAD)
+        reaching[0] = pageScope.launch { reach(episodeRowFocus) }
+        return true
+    }
     // Closing the season list removes the highlighted button, so focus is parked and put back on the picker.
     val holdFocus = LocalHoldFocus.current
     var backToPicker by remember { mutableStateOf(false) }
@@ -242,7 +311,10 @@ internal fun SeriesPane(
             val number = pickedSeason
             pickedSeason = null
             backToPicker = false
-            if (number != null && runCatching { seasonRequester(number).requestFocus() }.isFailure) runCatching { seasonPicker.requestFocus() }
+            if (number != null) {
+                need(seasons.indexOf(number) + ROWS_AHEAD)
+                if (!reach(seasonRequester(number))) runCatching { seasonPicker.requestFocus() }
+            }
         } else if (backToPicker) {
             backToPicker = false
             runCatching { seasonPicker.requestFocus() }
@@ -252,10 +324,10 @@ internal fun SeriesPane(
         if (seasonsOpen) closeSeasons() else onBack()
     }
 
+    val people = remember(info) { info?.peopleList().orEmpty() }
     // The page scrolls down to the seasons; back up to the buttons, it returns to the top so the
     // show's name shows again (it can't be highlighted, so moving up wouldn't otherwise reach it).
     val pageScroll = rememberScrollState()
-    val pageScope = androidx.compose.runtime.rememberCoroutineScope()
     Box(modifier = Modifier.fillMaxSize().background(colors.groundBottom)) {
         // The show's artwork across the screen, fading into the page on the left and at the bottom.
         val backdrop = info?.backdrop
@@ -271,23 +343,25 @@ internal fun SeriesPane(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to colors.groundBottom.copy(alpha = 0.92f),
-                        0.38f to colors.groundBottom.copy(alpha = 0.55f),
-                        0.7f to Color.Transparent,
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to colors.groundBottom.copy(alpha = 0.35f),
-                        0.22f to Color.Transparent,
-                        0.55f to colors.groundBottom.copy(alpha = 0.55f),
-                        0.85f to colors.groundBottom,
+                .paintedVeil(
+                    listOf(
+                        Fade(
+                            vertical = false,
+                            listOf(
+                                0f to colors.groundBottom.copy(alpha = 0.92f),
+                                0.38f to colors.groundBottom.copy(alpha = 0.55f),
+                                0.7f to Color.Transparent,
+                            ),
+                        ),
+                        Fade(
+                            vertical = true,
+                            listOf(
+                                0f to colors.groundBottom.copy(alpha = 0.35f),
+                                0.22f to Color.Transparent,
+                                0.55f to colors.groundBottom.copy(alpha = 0.55f),
+                                0.85f to colors.groundBottom,
+                            ),
+                        ),
                     ),
                 ),
         )
@@ -327,26 +401,15 @@ internal fun SeriesPane(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // The episode in view: which one, what it's about, the ratings and details.
-                    val tmdb = described?.let { tmdbCache[seriesKey to it.season]?.get(it.number) }
-                    if (described != null) Badge("SEASON ${described.season} · EPISODE ${described.number}")
-                    // The playlist's own episode name first (it's the episode that plays); TMDB's where it has none.
-                    val episodeTitle = described?.let { ownEpisodeName(it.title, series.name) } ?: tmdb?.name
-                    val text = listOfNotNull(
-                        described?.let { "S${it.season} E${it.number}" + (episodeTitle?.let { t -> " · $t" } ?: "") },
-                        tmdb?.overview ?: described?.plot ?: details?.plot ?: info?.overview,
-                    ).joinToString("  ")
-                    if (text.isNotEmpty()) {
-                        Label(text = text, style = AppType.bodyLarge, maxLines = 3, modifier = Modifier.widthIn(max = 640.dp))
-                    }
-                    val cast = info?.peopleList()?.filter { !it.first }?.map { it.second.name }?.take(4).orEmpty()
-                    val meta = listOfNotNull(
-                        shownName.tagLine.takeIf { it.isNotEmpty() },
-                        (info?.year ?: shownName.year)?.toString(),
-                        "${seasonEpisodes.size} episodes".takeIf { seasonEpisodes.isNotEmpty() },
-                        info?.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString(", ")?.takeIf { it.isNotEmpty() },
-                        cast.takeIf { it.isNotEmpty() }?.let { "Cast: " + it.joinToString(", ") },
-                    ).joinToString(" · ")
-                    if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.accent, maxLines = 1)
+                    EpisodeInView(
+                        described = described,
+                        tmdbOf = { tmdbCache[seriesKey to it.season]?.get(it.number) },
+                        episodesInView = { bySeason[shownSeason.value].orEmpty().size },
+                        seriesName = series.name,
+                        plot = details?.plot,
+                        info = info,
+                        people = people,
+                    )
                     RatingChips(tmdb = info?.rating, more = ratings)
                     if (problem != null) Label(text = problem.orEmpty(), style = AppType.body, color = colors.accent, maxLines = 2)
 
@@ -361,7 +424,7 @@ internal fun SeriesPane(
                     val toEpisodes = Modifier.onPreviewKeyEvent { event ->
                         event.key == androidx.compose.ui.input.key.Key.DirectionDown &&
                             event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
-                            runCatching { episodeRowFocus.requestFocus() }.isSuccess
+                            toNextEpisode()
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(app.tvplayer.ui.components.Dimens.gap),
@@ -379,11 +442,7 @@ internal fun SeriesPane(
                     ) {
                         // The seasons always first, on the left, so it's clear how many there are.
                         if (seasons.isNotEmpty()) {
-                            AppButton(
-                                text = (if (shownSeason == 0) "Specials" else "Season $shownSeason") + " ▾" +
-                                    (if (seasons.size > 1) "  (${seasons.size})" else ""),
-                                modifier = toEpisodes.focusRequester(seasonPicker),
-                            ) {
+                            SeasonButton(shownSeason, seasons.size, toEpisodes.focusRequester(seasonPicker)) {
                                 if (seasonsOpen) closeSeasons() else seasonsOpen = true
                             }
                         }
@@ -423,93 +482,57 @@ internal fun SeriesPane(
                                 playTrailer?.invoke(trailer) { refocus(entry, trailerButton) } ?: openTrailer(context, trailer)
                             }
                         }
-                        AppButton(text = "Episodes", modifier = toEpisodes) { runCatching { episodeRowFocus.requestFocus() } }
+                        AppButton(text = "Episodes", modifier = toEpisodes) { toNextEpisode() }
                         if (versions.size > 1) {
                             AppButton(text = "Version: " + versionLabel(series, versions) + " ▾", modifier = toEpisodes) { choosingVersion = true }
                         }
-                        // Ticks the episode in view (the one highlighted below, else the one Play plays) as watched, or untick it.
-                        described?.let { episode ->
-                            val marks = LocalWatched.current
-                            val seen = episode.url in marks
-                            AppButton(
-                                text = if (seen) "✓ Watched S${episode.season} E${episode.number}" else "Mark S${episode.season} E${episode.number} watched",
-                                modifier = toEpisodes,
-                            ) { marks.mark(episode.url, !seen) }
-                        }
+                        WatchedButton(described, toEpisodes)
                         AppButton(text = "Wrong info?", modifier = toEpisodes) { matching = true }
                     }
                 }
             }
 
             // ── Every season's episodes, as rows of picture cards: Down goes on to the next season ──
-            for (number in seasons) {
-                val rowEpisodes = bySeason[number].orEmpty()
-                LaunchedEffect(seriesKey, info?.tmdbId, number) {
-                    val id = info?.tmdbId ?: return@LaunchedEffect
-                    if ((seriesKey to number) !in tmdbCache) {
-                        val got = metadata.season(id, number)
-                        // A season far longer or shorter than the playlist's is another show's: not used.
-                        val mine = rowEpisodes.size
-                        val differs = mine >= 3 && got.isNotEmpty() && kotlin.math.abs(got.size - mine) > maxOf(3, mine / 2)
-                        tmdbCache[seriesKey to number] = if (differs) emptyMap() else got.associateBy { it.number }
-                    }
-                }
-                val seasonTmdb = tmdbCache[seriesKey to number].orEmpty()
-                Label(
-                    text = (if (number == 0) "Specials" else "Season $number") + " · ${rowEpisodes.size} episodes",
-                    style = AppType.title,
-                    modifier = Modifier.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
-                )
-                val rowState = rememberLazyListState()
-                val nextIndex = rowEpisodes.indexOfFirst { it.url == nextUp?.episode?.url }
-                LaunchedEffect(nextIndex) { if (nextIndex > 0) rowState.scrollToItem(nextIndex) }
-                val start = nextIndex.coerceAtLeast(0)
-                val carousel = app.tvplayer.ui.components.rememberCarousel()
-                LazyRow(
-                    state = rowState,
-                    // (Down into a season goes to the episode to watch next, or its first.)
-                    modifier = Modifier.carousel(carousel, rowState, start),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
-                ) {
-                    itemsIndexed(rowEpisodes, key = { _, episode -> episode.url }) { index, episode ->
-                        val saved = progress.firstOrNull { it.url == episode.url }
-                        val isNext = episode.url == nextUp?.episode?.url
-                        val entry = if (nextIndex >= 0) index == nextIndex else index == 0
-                        EpisodeCard(
-                            episode = episode,
-                            tmdb = seasonTmdb[episode.number],
-                            seriesName = series.name,
-                            fallbackImage = info?.backdrop ?: series.logo,
-                            fraction = saved?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f,
-                            onFocus = { highlighted = episode },
-                            onClick = { play(episode) },
-                            modifier = Modifier
-                                .then(if (isNext || (nextUp == null && number == seasons.first() && index == 0)) Modifier.focusRequester(episodeRowFocus) else Modifier)
-                                .then(if (entry) Modifier.focusRequester(seasonRequester(number)) else Modifier)
-                                .carouselTile(carousel, index, start),
-                        )
-                    }
+            for ((at, number) in seasons.take(made).withIndex()) {
+                androidx.compose.runtime.key(number) {
+                    SeasonRow(
+                        number = number,
+                        episodes = bySeason[number].orEmpty(),
+                        tmdb = { tmdbCache[seriesKey to number].orEmpty() },
+                        nextUrl = nextUp?.episode?.url,
+                        progress = progress,
+                        seriesName = series.name,
+                        fallbackImage = info?.backdrop ?: series.logo,
+                        nextFocus = episodeRowFocus,
+                        entryFocus = seasonRequester(number),
+                        onFocus = { episode ->
+                            highlighted.value = episode
+                            // The rows below are there before Down asks for them.
+                            need(at + ROWS_AHEAD)
+                        },
+                        onPlay = { play(it) },
+                    )
                 }
             }
 
-            // ── Cast and crew ──
-            info?.let { details ->
-                val people = details.peopleList()
-                if (people.isNotEmpty()) {
-                    Label(text = "Cast and crew", style = AppType.title, modifier = Modifier.padding(start = 48.dp, top = 10.dp))
-                    PeopleRow(people = people, onPerson = onPerson, modifier = Modifier.fillMaxWidth().padding(start = 46.dp))
+            if (made >= seasons.size || belowFocused) {
+                Column(Modifier.onFocusChanged { belowFocused = it.hasFocus }) {
+                    // ── Cast and crew ──
+                    if (people.isNotEmpty()) {
+                        Label(text = "Cast and crew", style = AppType.title, modifier = Modifier.padding(start = 48.dp, top = 10.dp))
+                        PeopleRow(people = people, onPerson = onPerson, modifier = Modifier.fillMaxWidth().padding(start = 46.dp))
+                    }
+                    // Series like this one, from the playlists.
+                    LikeThisRow(
+                        row = series,
+                        title = info?.title ?: app.tvplayer.ui.components.Names.title(series.name),
+                        metadata = metadata,
+                        onOpen = onOpenTitle,
+                        modifier = Modifier.padding(top = 10.dp),
+                        startPadding = 48,
+                    )
                 }
             }
-            // Series like this one, from the playlists.
-            LikeThisRow(
-                row = series,
-                title = info?.title ?: app.tvplayer.ui.components.Names.title(series.name),
-                metadata = metadata,
-                onOpen = onOpenTitle,
-                modifier = Modifier.padding(top = 10.dp),
-                startPadding = 48,
-            )
             Spacer(Modifier.height(40.dp))
         }
 
@@ -542,14 +565,141 @@ internal fun SeriesPane(
         if (seasonsOpen) {
             SeasonList(
                 seasons = seasons,
-                shown = shownSeason,
+                shown = shownSeason.value,
                 currentFocus = currentSeasonFocus,
                 onPick = { number ->
                     pickedSeason = number
-                    highlighted = bySeason[number]?.firstOrNull()
+                    highlighted.value = bySeason[number]?.firstOrNull()
                     closeSeasons()
                 },
                 modifier = Modifier.align(Alignment.CenterStart),
+            )
+        }
+    }
+}
+
+/** How many seasons' rows a series page opens with, and how many are kept ready from the highlighted one down. */
+private const val FIRST_ROWS = 3
+private const val ROWS_AHEAD = 3
+
+/** Moves the highlight to [there], waiting a few frames for it if its row is only now being made. */
+private suspend fun reach(there: FocusRequester): Boolean {
+    repeat(12) {
+        if (runCatching { there.requestFocus() }.isSuccess) return true
+        withFrameNanos { }
+    }
+    return false
+}
+
+/** The episode in view: which one, what it's about, and the series' details. */
+@Composable
+private fun EpisodeInView(
+    described: () -> Episode?,
+    tmdbOf: (Episode) -> TmdbEpisode?,
+    episodesInView: () -> Int,
+    seriesName: String,
+    plot: String?,
+    info: MetadataEntity?,
+    people: List<Pair<Boolean, TmdbPerson>>,
+) {
+    val episode = described()
+    val tmdb = episode?.let(tmdbOf)
+    val shownName = app.tvplayer.ui.components.Names.shown(seriesName)
+    if (episode != null) Badge("SEASON ${episode.season} · EPISODE ${episode.number}")
+    // The playlist's own episode name first (it's the episode that plays); TMDB's where it has none.
+    val episodeTitle = episode?.let { ownEpisodeName(it.title, seriesName) } ?: tmdb?.name
+    val text = listOfNotNull(
+        episode?.let { "S${it.season} E${it.number}" + (episodeTitle?.let { t -> " · $t" } ?: "") },
+        tmdb?.overview ?: episode?.plot ?: plot ?: info?.overview,
+    ).joinToString("  ")
+    if (text.isNotEmpty()) {
+        Label(text = text, style = AppType.bodyLarge, maxLines = 3, modifier = Modifier.widthIn(max = 640.dp))
+    }
+    val cast = remember(people) { people.filter { !it.first }.map { it.second.name }.take(4) }
+    val meta = listOfNotNull(
+        shownName.tagLine.takeIf { it.isNotEmpty() },
+        (info?.year ?: shownName.year)?.toString(),
+        episodesInView().takeIf { it > 0 }?.let { "$it episodes" },
+        info?.genres?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString(", ")?.takeIf { it.isNotEmpty() },
+        cast.takeIf { it.isNotEmpty() }?.let { "Cast: " + it.joinToString(", ") },
+    ).joinToString(" · ")
+    if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = AppTheme.colors.accent, maxLines = 1)
+}
+
+/** Which season is in view, and how many there are; OK lists them. */
+@Composable
+private fun SeasonButton(shown: State<Int>, count: Int, modifier: Modifier, onClick: () -> Unit) {
+    val season = shown.value
+    AppButton(
+        text = (if (season == 0) "Specials" else "Season $season") + " ▾" + (if (count > 1) "  ($count)" else ""),
+        modifier = modifier,
+        onClick = onClick,
+    )
+}
+
+/** Ticks the episode in view (the one highlighted below, else the one Play plays) as watched, or unticks it. */
+@Composable
+private fun WatchedButton(described: () -> Episode?, modifier: Modifier) {
+    val episode = described() ?: return
+    val marks = LocalWatched.current
+    val seen = episode.url in marks
+    AppButton(
+        text = if (seen) "✓ Watched S${episode.season} E${episode.number}" else "Mark S${episode.season} E${episode.number} watched",
+        modifier = modifier,
+    ) { marks.mark(episode.url, !seen) }
+}
+
+/** A season's name and its episodes, as picture cards. */
+@Composable
+private fun SeasonRow(
+    number: Int,
+    episodes: List<Episode>,
+    tmdb: () -> Map<Int, TmdbEpisode>,
+    /** The episode to watch next, in whichever season it is. */
+    nextUrl: String?,
+    progress: List<ProgressEntity>,
+    seriesName: String,
+    fallbackImage: String?,
+    nextFocus: FocusRequester,
+    /** Where the highlight goes when this season is chosen: the episode to watch next, else its first. */
+    entryFocus: FocusRequester,
+    onFocus: (Episode) -> Unit,
+    onPlay: (Episode) -> Unit,
+) {
+    // (Every season's details are kept together, so without this each reply would redraw them all.)
+    val latest = rememberUpdatedState(tmdb)
+    val seasonTmdb by remember { derivedStateOf { latest.value() } }
+    Label(
+        text = (if (number == 0) "Specials" else "Season $number") + " · ${episodes.size} episodes",
+        style = AppType.title,
+        modifier = Modifier.padding(start = 48.dp, top = 6.dp, bottom = 6.dp),
+    )
+    val nextIndex = episodes.indexOfFirst { it.url == nextUrl }
+    val start = nextIndex.coerceAtLeast(0)
+    val rowState = rememberLazyListState(initialFirstVisibleItemIndex = start)
+    LaunchedEffect(nextIndex) { if (nextIndex > 0) rowState.scrollToItem(nextIndex) }
+    val carousel = app.tvplayer.ui.components.rememberCarousel()
+    LazyRow(
+        state = rowState,
+        // (Down into a season goes to the episode to watch next, or its first.)
+        modifier = Modifier.carousel(carousel, rowState, start),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 4.dp, bottom = 8.dp),
+    ) {
+        itemsIndexed(episodes, key = { _, episode -> episode.url }) { index, episode ->
+            val saved = progress.firstOrNull { it.url == episode.url }
+            EpisodeCard(
+                episode = episode,
+                tmdb = seasonTmdb[episode.number],
+                seriesName = seriesName,
+                fallbackImage = fallbackImage,
+                fraction = saved?.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } ?: 0f,
+                onFocus = { onFocus(episode) },
+                onClick = { onPlay(episode) },
+                modifier = Modifier
+                    .then(if (index == nextIndex) Modifier.focusRequester(nextFocus) else Modifier)
+                    .then(if (index == start) Modifier.focusRequester(entryFocus) else Modifier)
+                    .carouselTile(carousel, index, start),
             )
         }
     }
@@ -665,7 +815,8 @@ private fun EpisodeCard(
                 ) { Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(colors.accent)) }
             }
         }
-        val name = ownEpisodeName(episode.title, seriesName) ?: tmdb?.name ?: episode.title
+        val own = remember(episode.title, seriesName) { ownEpisodeName(episode.title, seriesName) }
+        val name = own ?: tmdb?.name ?: episode.title
         Label(text = "${episode.number}. $name", style = AppType.title, maxLines = 1)
         // How long the file that plays actually runs, where the playlist says; TMDB's figure otherwise.
         val minutes = episode.durationSecs?.takeIf { it > 0 }?.let { it / 60 } ?: tmdb?.runtimeMinutes
@@ -764,13 +915,29 @@ internal fun ownEpisodeName(title: String?, seriesName: String?): String? {
     if (t.isEmpty()) return null
     if (seriesName != null && seriesName.isNotBlank()) {
         t = t.replace(seriesName.trim(), "", ignoreCase = true)
-        val tidy = app.tvplayer.core.vod.VodVersions.title(seriesName).trim()
-        if (tidy.length > 1) t = t.replace(Regex("(?i)^\\s*" + Regex.escape(tidy) + "(?=\\W|$)"), "")
+        seriesStart(seriesName)?.let { t = t.replace(it, "") }
     }
-    t = t.replace(Regex("(?i)\\bS\\d{1,2}\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b"), " ")
-        .replace(Regex("(?i)^[\\s\\-–:|.]*(?:(?:episode|ep)\\s*\\d{1,3}|\\d{1,3})(?=[\\s\\-–:|.]|$)"), "")
+    t = t.replace(EpisodeCode, " ")
+        .replace(EpisodeNumber, "")
         // What's left between the parts taken out ("From -  - The Way…").
-        .replace(Regex("^[\\s\\-–:|.]+"), "")
+        .replace(LeftoverMarks, "")
         .trim(' ', '-', '–', ':', '|', '.')
-    return t.takeIf { it.any(Char::isLetter) && !Regex("(?i)^(episode|ep)\\s*\\d+$").matches(it) }
+    return t.takeIf { it.any(Char::isLetter) && !OnlyEpisodeNumber.matches(it) }
 }
+
+// (Made once: a long series has over a thousand episodes to read the names of as its page opens.)
+private val EpisodeCode = Regex("(?i)\\bS\\d{1,2}\\s*E\\d{1,3}\\b|\\b\\d{1,2}x\\d{1,3}\\b")
+private val EpisodeNumber = Regex("(?i)^[\\s\\-–:|.]*(?:(?:episode|ep)\\s*\\d{1,3}|\\d{1,3})(?=[\\s\\-–:|.]|$)")
+private val LeftoverMarks = Regex("^[\\s\\-–:|.]+")
+private val OnlyEpisodeNumber = Regex("(?i)^(episode|ep)\\s*\\d+$")
+
+/** The series' tidy name at the start of an episode's, for the series asked about last (they come in a run). */
+private fun seriesStart(seriesName: String): Regex? {
+    lastSeries?.let { if (it.first == seriesName) return it.second }
+    val tidy = app.tvplayer.core.vod.VodVersions.title(seriesName).trim()
+    val start = if (tidy.length > 1) Regex("(?i)^\\s*" + Regex.escape(tidy) + "(?=\\W|$)") else null
+    lastSeries = seriesName to start
+    return start
+}
+
+@Volatile private var lastSeries: Pair<String, Regex?>? = null
