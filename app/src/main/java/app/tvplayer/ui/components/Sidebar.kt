@@ -144,20 +144,17 @@ fun Sidebar(
             // one notices it has focus, and the last one used to think focus had arrived by itself and
             // jumped back a place when the button was let go.)
             val lastKeyMove = remember { longArrayOf(Long.MIN_VALUE / 2) }
-            val holding = remember { booleanArrayOf(false) }
+            val moves = remember { QuickMoves() }
             val focusedItem = remember { arrayOfNulls<Dest>(1) }
             // The item with the highlight this very moment (the one above is told a frame later).
             val highlighted = remember { arrayOfNulls<Dest>(1) }
-            // Held down, the sections aren't each opened on the way past: only where it stops.
+            // Held down or tapped quickly, the sections aren't each opened on the way past: only where it stops.
             var pending by remember { mutableStateOf<Dest?>(null) }
             LaunchedEffect(pending) {
                 val dest = pending ?: return@LaunchedEffect
-                // (Up to a couple of seconds, in case the letting go was never seen.)
-                var waited = 0
-                while (holding[0] && waited < 2_000) {
-                    delay(16)
-                    waited += 16
-                }
+                moves.stopped()
+                // (Moved on, or gone into, meanwhile.)
+                if (pending != dest) return@LaunchedEffect
                 onSelect(dest)
                 pending = null
             }
@@ -172,7 +169,7 @@ fun Sidebar(
                     .entersAt(menuEntry, unless = { it.isUpOrDown() && inScreen() })
                     .onPreviewKeyEvent { event ->
                         val upDown = event.key == Key.DirectionUp || event.key == Key.DirectionDown
-                        if (upDown && event.type == KeyEventType.KeyUp) holding[0] = false
+                        moves.key(event)
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Back) pending = null
                         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
                             val on = highlighted[0]
@@ -185,7 +182,6 @@ fun Sidebar(
                         }
                         if (event.type == KeyEventType.KeyDown && upDown) {
                             lastKeyMove[0] = android.os.SystemClock.uptimeMillis()
-                            holding[0] = event.nativeKeyEvent.repeatCount > 0
                             // The list wraps round: Up from the top to Settings, Down from Settings to the top
                             // (unless the picture is above, which Up from the top goes to).
                             val wrapTo = when {
@@ -214,7 +210,12 @@ fun Sidebar(
                             when {
                                 // Moving up and down the menu shows each section.
                                 android.os.SystemClock.uptimeMillis() - lastKeyMove[0] < KEY_MOVE_MILLIS -> {
-                                    if (holding[0]) pending = dest else onSelect(dest)
+                                    if (moves.passing) {
+                                        pending = dest
+                                    } else {
+                                        pending = null
+                                        onSelect(dest)
+                                    }
                                 }
                                 pending != null -> Unit
                                 dest == selected -> Unit
