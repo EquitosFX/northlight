@@ -114,7 +114,10 @@ class RefreshGuideTest {
         val id = add()
         assertNull(match("Nowhere"))
         val stamp = db.programmes().stampBlocking()
-        assertEquals(1, refresh(id).programmes)
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 1L))
+        asked.clear()
+        runBlocking { repo.upkeep(24) }
+        assertEquals("The playlist was loaded again", 1, asked["list.m3u"])
         assertEquals("Nothing stored again", stamp, db.programmes().stampBlocking())
         assertEquals("n1.tv", match("North One"))
         assertNull("Known not to be in the guide", match("Nowhere"))

@@ -13,17 +13,9 @@ interface RefreshDao {
     @Query("SELECT kind, COUNT(*) AS count, COUNT(groupName) AS categorised FROM channels WHERE playlistId = :playlistId GROUP BY kind")
     fun kindCountsBlocking(playlistId: Long): List<KindCount>
 
-    /** The last row stored; an import's own rows all come after it (row numbers are never reused). */
-    @Query("SELECT COALESCE(MAX(id), 0) FROM channels")
-    fun newestIdBlocking(): Long
-
-    /** Removes one kind of a playlist's rows from before an import, once its new ones are in. */
-    @Query("DELETE FROM channels WHERE playlistId = :playlistId AND kind = :kind AND id <= :lastOldId")
-    fun deleteOldBlocking(playlistId: Long, kind: String, lastOldId: Long)
-
-    /** Removes what an import has stored of one kind, leaving the rows from before as they are. */
-    @Query("DELETE FROM channels WHERE playlistId = :playlistId AND kind = :kind AND id > :lastOldId")
-    fun deleteNewBlocking(playlistId: Long, kind: String, lastOldId: Long)
+    /** Removes one kind (live, film or series) of a playlist's rows, leaving the others as they are. */
+    @Query("DELETE FROM channels WHERE playlistId = :playlistId AND kind = :kind")
+    fun deleteKindBlocking(playlistId: Long, kind: String)
 
     /** What the added date of each of a playlist's films or series is kept under. */
     @Query(

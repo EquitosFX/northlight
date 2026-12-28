@@ -687,34 +687,21 @@ class PlaylistRepository(
         val began = android.os.SystemClock.uptimeMillis()
         state.value = ImportState.Working(playlist.name, "Downloading", 0)
         var downloaded = began
-        val batch = Batch(playlist, missing)
+        val batch = Batch(playlist, missing, quiet)
         val updated = try {
             prefetched = prefetch(playlist, quiet)
             downloaded = android.os.SystemClock.uptimeMillis()
-            db.runInTransaction(
-                Callable {
-                    batch.begin()
-                    val guideUrls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
-                        importXtream(playlist, batch)
-                    } else {
-                        importM3u(playlist, batch)
-                    }
-                    batch.settle()
-                    // When each film and series was added (kept beside the database, saved with it).
-                    val dates = batch.dates()
-                    runCatching { added?.save(playlistId, dates) }
-                    val updated = playlist.copy(
-                        // (An answer with no channels to speak of has nothing to say about their guide either.)
-                        guideUrls = if (ChannelEntity.KIND_LIVE in batch.kept) playlist.guideUrls.ifBlank { guideUrls } else guideUrls,
-                        refreshedAt = System.currentTimeMillis(),
-                        liveCount = batch.count(ChannelEntity.KIND_LIVE),
-                        movieCount = batch.count(ChannelEntity.KIND_MOVIE),
-                        seriesCount = batch.count(ChannelEntity.KIND_SERIES),
-                    )
-                    db.playlists().updateBlocking(updated)
-                    updated
-                },
-            )
+            var saved: PlaylistEntity? = null
+            while (saved == null) {
+                saved = try {
+                    db.runInTransaction(Callable { store(playlist, batch) })
+                } catch (e: KeepOld) {
+                    // Undone, and again without the list that turned out to be no good (a kind is only ever
+                    // given up once, so this ends).
+                    null
+                }
+            }
+            saved
         } catch (e: Exception) {
             onFailed()
             throw e
@@ -753,6 +740,33 @@ class PlaylistRepository(
         )
     }
 
+    /** One go at an import, inside a transaction: [playlist]'s rows replaced with what's read, and the playlist with them. */
+    private fun store(playlist: PlaylistEntity, batch: Batch): PlaylistEntity {
+        batch.begin()
+        val guideUrls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
+            importXtream(playlist, batch)
+        } else {
+            importM3u(playlist, batch)
+        }
+        batch.settle()
+        // When each film and series was added (kept beside the database, saved with it).
+        val dates = batch.dates()
+        runCatching { added?.save(playlist.id, dates) }
+        val updated = playlist.copy(
+            // (An answer with no channels to speak of has nothing to say about their guide either.)
+            guideUrls = if (ChannelEntity.KIND_LIVE in batch.kept) playlist.guideUrls.ifBlank { guideUrls } else guideUrls,
+            refreshedAt = System.currentTimeMillis(),
+            liveCount = batch.count(ChannelEntity.KIND_LIVE),
+            movieCount = batch.count(ChannelEntity.KIND_MOVIE),
+            seriesCount = batch.count(ChannelEntity.KIND_SERIES),
+        )
+        db.playlists().updateBlocking(updated)
+        return updated
+    }
+
+    /** Thrown to undo an import so far: some of a kind's old rows are gone, and now it's to keep them. */
+    private class KeepOld : RuntimeException()
+
     /**
      * Runs part of a background refresh at low priority, so the guide, menus and the channel playing get the
      * TV box first and the refresh takes what's left. (Blocking work only: it stays on this thread, and
@@ -787,8 +801,9 @@ class PlaylistRepository(
         try {
             val now = System.currentTimeMillis()
             val fingerprint = files?.let { guideFingerprint(playlist, it) }
-            // (Stored again now and then even so: only a week ahead is kept of a guide that may say more.)
-            if (fingerprint != null && playlist.programmeCount > 0 && guideMarks.getProperty("hash.$id") == fingerprint &&
+            // (Stored again now and then even so: only a week ahead is kept of a guide that may say more. And
+            // whenever he asks for a refresh himself: something may be wrong that it would put right.)
+            if (quiet && fingerprint != null && playlist.programmeCount > 0 && guideMarks.getProperty("hash.$id") == fingerprint &&
                 now - (mark("stored.$id") ?: 0L) in 0..GUIDE_KEPT_UNCHANGED
             ) {
                 unchanged = true
@@ -1104,11 +1119,12 @@ class PlaylistRepository(
     }
 
     /**
-     * Collects rows and writes them to the database a few hundred at a time. The rows from before are only
-     * taken away in [settle], a kind (live, films, series) at a time, once its new ones are all in and look
-     * right; if they don't, it's the new ones that go. So nothing needs reading twice, or holding in memory.
+     * Collects rows and writes them to the database a few hundred at a time. A kind's rows from before (live,
+     * films or series) go as its first new one comes, so a list that couldn't be downloaded never touches them.
+     * If one turns out to be no good only later (cut short, or all but empty), [KeepOld] undoes the lot and it's
+     * all stored again without that kind: rare, and nothing extra to do or store when all is well.
      */
-    private inner class Batch(private val playlist: PlaylistEntity, private val missing: Missing) {
+    private inner class Batch(private val playlist: PlaylistEntity, private val missing: Missing, private val quiet: Boolean) {
         private val rows = ArrayList<ChannelEntity>(BATCH_SIZE)
         private var step = "Reading playlist"
         private var total = 0
@@ -1116,9 +1132,8 @@ class PlaylistRepository(
         /** Each film and series' key and the provider's date for it, if any (see [AddedDatesStore]). */
         private val dates = HashMap<String, ArrayList<Pair<String, Long?>>>()
 
-        /** What the playlist had of each kind before, and the last row stored before this import's. */
+        /** What the playlist had of each kind before. */
         private var before = emptyMap<String, KindCount>()
-        private var lastOldId = 0L
         /**
          * The guide channel each channel was matched to, by its name and own guide id. Channels still the same
          * keep it, so the guide doesn't go blank between a refresh and its guide being read, or if it can't be.
@@ -1127,15 +1142,21 @@ class PlaylistRepository(
 
         private var reading = ChannelEntity.KIND_LIVE
         private val problems = LinkedHashMap<String, Exception>()
-        /** Kinds whose categories came back empty where there were some before. */
-        private val uncategorised = HashSet<String>()
+        /** Kinds whose rows from before have gone. */
+        private val cleared = HashSet<String>()
 
         /** The kinds left as they were, as their new list couldn't be had or can't be right. */
         val kept = LinkedHashSet<String>()
 
+        /** At the start, and again after a [KeepOld] (when the database is back as it was before). */
         fun begin() {
+            rows.clear()
+            counts.clear()
+            dates.clear()
+            cleared.clear()
+            matches.clear()
+            total = 0
             before = db.refresh().kindCountsBlocking(playlist.id).associateBy { it.kind }
-            lastOldId = db.refresh().newestIdBlocking()
             // (With no guide stored there's nothing to keep.)
             if (missing != Missing.LEAVE_OUT && playlist.guideRefreshedAt != null && playlist.programmeCount > 0) {
                 db.refresh().guideMatchesBlocking(playlist.id).forEach { matches[it.variantKey to it.guideId] = it.epgId }
@@ -1152,6 +1173,7 @@ class PlaylistRepository(
          * whose channels can't be read and that has none is an error.
          */
         fun read(kind: String, step: String, block: () -> Unit) {
+            if (kind in kept) return
             this.step = step
             reading = kind
             try {
@@ -1168,6 +1190,22 @@ class PlaylistRepository(
             if (kind == ChannelEntity.KIND_LIVE && !keeping) throw e
             if (missing == Missing.FAIL && had(kind) > 0) throw e
             problems[kind] = e
+            if (keeping) keep(kind)
+        }
+
+        private fun keep(kind: String) {
+            kept += kind
+            if (kind in cleared) throw KeepOld()
+        }
+
+        /** Whether an answer with next to nothing in it is to be left out this time, rather than believed. */
+        private fun doubted(kind: String): Boolean {
+            if (missing != Missing.KEEP) return false
+            val key = "doubted.${playlist.id}.$kind"
+            val now = System.currentTimeMillis()
+            val first = mark(key)
+            if (first == null) setMark(key, now)
+            return RefreshRules.stillDoubted(first, now)
         }
 
         /** The same for a kind's categories, whose number [block] returns: without them every title would lose its own. */
@@ -1180,42 +1218,45 @@ class PlaylistRepository(
             } catch (e: XtreamException) {
                 if (categorised) throw e else return
             }
-            if (categorised && found == 0) uncategorised += reading
+            if (categorised && found == 0 && doubted(reading)) throw IOException("The server sent no categories.")
         }
 
-        /** All read: for each kind, either the rows from before go, or the new ones do. */
+        /** All read: does it look right? Then what's left of the old goes. */
         fun settle() {
             flush()
-            if (total == 0) throw problems.values.firstOrNull() ?: IOException("Nothing was found at that address.")
-            val now = System.currentTimeMillis()
-            for (kind in KINDS) {
-                if (had(kind) > 0 && missing == Missing.KEEP) {
-                    val doubt = "doubted.${playlist.id}.$kind"
-                    val doubtful = kind !in problems && (RefreshRules.nextToNothing(had(kind), count(kind)) || kind in uncategorised)
-                    if (kind in problems || (doubtful && RefreshRules.stillDoubted(mark(doubt), now))) kept += kind
-                    if (kind !in problems) setMark(doubt, if (doubtful && kind in kept) mark(doubt) ?: now else null)
-                }
-            }
             // Nothing new at all to show for it: a failed refresh, not a finished one.
-            if (kept.isNotEmpty() && KINDS.none { it !in kept && count(it) > 0 }) {
-                throw problems.values.firstOrNull() ?: IOException("The provider's list came back almost empty, so nothing was changed.")
+            if (total == 0) {
+                throw problems.values.firstOrNull() ?: IOException(
+                    if (kept.isEmpty()) "Nothing was found at that address." else "The provider's list came back almost empty, so nothing was changed.",
+                )
             }
+            val collapsed = KINDS.filter { it !in kept && RefreshRules.nextToNothing(had(it), count(it)) }
+            // All of it at once is a subscription that's ended, or a provider in trouble: never believed on
+            // Skyfall's own account, however often it's said, only when he asks for the refresh himself.
+            val everything = KINDS.all { had(it) == 0 || it in kept || it in collapsed }
+            val doubtful = collapsed.filter { doubted(it) || (quiet && everything) }
+            kept += doubtful
+            if (doubtful.any { it in cleared }) throw KeepOld()
             for (kind in KINDS) {
                 if (kind in kept) {
-                    db.refresh().deleteNewBlocking(playlist.id, kind, lastOldId)
                     counts[kind] = had(kind)
                     // Their dates stay with them.
-                    dates[kind] = ArrayList<Pair<String, Long?>>().apply {
-                        if (kind != ChannelEntity.KIND_LIVE) {
-                            db.refresh().addedKeysBlocking(playlist.id, kind).forEach { add(AddedDatesStore.key(kind, it.remoteId, it.url) to null) }
-                        }
+                    if (kind != ChannelEntity.KIND_LIVE) {
+                        dates[kind] = db.refresh().addedKeysBlocking(playlist.id, kind)
+                            .mapTo(ArrayList<Pair<String, Long?>>()) { AddedDatesStore.key(kind, it.remoteId, it.url) to null }
                     }
-                } else if (had(kind) > 0) {
-                    db.refresh().deleteOldBlocking(playlist.id, kind, lastOldId)
+                } else {
+                    clear(kind)
+                    setMark("doubted.${playlist.id}.$kind", null)
                 }
             }
+            matches.clear()
             // Asked for again sooner than usual.
-            setMark("partly.${playlist.id}", if (kept.isEmpty()) null else now)
+            setMark("partly.${playlist.id}", if (kept.isEmpty()) null else System.currentTimeMillis())
+        }
+
+        private fun clear(kind: String) {
+            if (cleared.add(kind) && had(kind) > 0) db.refresh().deleteKindBlocking(playlist.id, kind)
         }
 
         /** The films' and series' dates, given up here: they're a lot to hold through the guide. */
@@ -1237,6 +1278,8 @@ class PlaylistRepository(
             referrer: String? = null,
             added: Long? = null,
         ) {
+            if (kind in kept) return
+            clear(kind)
             val isLive = kind == ChannelEntity.KIND_LIVE
             if (!isLive) dates.getOrPut(kind) { ArrayList() } += AddedDatesStore.key(kind, remoteId, url) to added
             val info = if (isLive) ChannelVariants.analyse(name) else null

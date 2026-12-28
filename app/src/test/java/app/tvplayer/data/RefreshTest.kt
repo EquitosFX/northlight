@@ -139,6 +139,21 @@ class RefreshTest {
         assertEquals(200, rows(id, "movie").size)
     }
 
+    @Test fun oneNoticeFilmDoesNotReplaceThemAll() {
+        goodProvider()
+        val id = add().id
+        val before = rows(id, "movie")
+        answer("get_vod_streams", streams(1..1))
+        answer("get_series", series(1..75).dropLast(20))
+        val shows = rows(id, "series")
+        answer("get_live_streams", streams(1..65))
+        refresh(id)
+        assertEquals(before, rows(id, "movie"))
+        assertEquals(shows, rows(id, "series"))
+        assertEquals(65, rows(id, "live").size)
+        assertEquals(1_700_000_000L, added.dateOf(id, "movie", 1200, ""))
+    }
+
     @Test fun missingCategoriesKeepTheOldList() {
         goodProvider()
         val id = add().id
@@ -222,6 +237,14 @@ class RefreshTest {
         // One channel saying the account has ended isn't believed either.
         answer("list.m3u", "#EXTM3U\n#EXTINF:-1,Your account has expired\nhttp://tv.invalid/no.ts")
         assertTrue(refresh(id) is ImportState.Failed)
+        // Nor days later, when it's Skyfall that asks.
+        val marks = File(dir, "guides/guides.properties")
+        marks.writeText(marks.readLines().joinToString("\n") { if (it.startsWith("doubted.")) it.substringBefore('=') + "=1000" else it })
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 1L))
+        val later = PlaylistRepository(db, http, CoroutineScope(SupervisorJob() + Dispatchers.IO), added, guideDir = File(dir, "guides"))
+        asked.clear()
+        runBlocking { later.upkeep(24) }
+        assertEquals(1, asked["list.m3u"])
         assertEquals(before, rows(id, "live"))
     }
 
