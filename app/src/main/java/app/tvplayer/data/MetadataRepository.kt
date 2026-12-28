@@ -17,8 +17,11 @@ import app.tvplayer.data.db.MetadataEntity
 import app.tvplayer.data.db.VodRow
 import java.io.IOException
 import java.net.UnknownHostException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -131,6 +134,30 @@ class MetadataRepository(
         recent.get("$kind|$name")?.takeIf { hasKey() }
             ?: lookupStored(name, kind)?.also { recent.put("$kind|$name", it) }
 
+    /**
+     * Details found but not in the database yet, by where they're kept. (A playlist or guide being refreshed
+     * holds up every other save until it's done: the screen has its answer meanwhile, and this holds it.)
+     */
+    private val unsaved = java.util.concurrent.ConcurrentHashMap<String, MetadataEntity>()
+    private val saving = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun kept(cacheKey: String): MetadataEntity? = unsaved[cacheKey] ?: db.metadata().get(cacheKey)
+
+    /** Saves [entry] without anyone waiting for it. */
+    private fun keep(entry: MetadataEntity) {
+        unsaved[entry.cacheKey] = entry
+        saving.launch {
+            // (The newest for this title, should there have been another since.)
+            val latest = unsaved[entry.cacheKey] ?: return@launch
+            try {
+                db.metadata().save(latest)
+            } catch (e: Exception) {
+                // (Not saved, say with the box full: looked up again another time.)
+            }
+            unsaved.remove(entry.cacheKey, latest)
+        }
+    }
+
     private suspend fun lookupStored(name: String, kind: String): MetadataEntity? = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
@@ -141,7 +168,7 @@ class MetadataRepository(
         // The viewer's own choice of which title this is (Wrong details? on its page).
         val chosen = synchronized(extras) { extras.getProperty("choice.$cacheKey") }?.toLongOrNull()
 
-        val cached = db.metadata().get(cacheKey)
+        val cached = kept(cacheKey)
         if (cached != null && (cached.found || cached.fetchedAt > now - RETRY_MISS_MILLIS) && (chosen == null || cached.tmdbId == chosen)) {
             return@withContext cached.takeIf { it.found }
         }
@@ -179,8 +206,10 @@ class MetadataRepository(
                     seasons = details.seasons,
                 )
             }
-            db.metadata().save(entry)
+            keep(entry)
             entry.takeIf { it.found }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
