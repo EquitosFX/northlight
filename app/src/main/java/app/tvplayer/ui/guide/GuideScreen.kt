@@ -1166,7 +1166,7 @@ private fun GuideRow(
     val colors = AppTheme.colors
     // Only the row being moved to notices the move.
     val jumpTime by remember(jumpState, index) { derivedStateOf { jumpState?.value?.takeIf { it.row == index }?.time } }
-    val jumpWanted: () -> Boolean = { jumpState?.value?.row == index }
+    val jumpWanted: (Long) -> Boolean = { time -> jumpState?.value == Jump(index, time) }
     val onJumped: () -> Unit = { if (jumpState?.value?.row == index) jumpState.value = null }
     // Several hours either side of what's in view, loaded once and laid out once: moving along the
     // grid just slides them, with nothing rebuilt or loaded until a few hours further on.
@@ -1271,7 +1271,7 @@ private fun ProgrammeRow(
     /** The programmes shown are the ones for [origin] (not the last place's, still loading). */
     ready: Boolean,
     /** Whether that move is still waiting to land (it may have landed already, or gone on elsewhere). */
-    jumpWanted: () -> Boolean,
+    jumpWanted: (Long) -> Boolean,
     onJumped: () -> Unit,
     /** Where the row offers a way to put the highlight straight onto it, by its channel's key. */
     landers: MutableMap<String, (Long) -> Boolean>?,
@@ -1363,7 +1363,7 @@ private fun ProgrammeRow(
     if (jumpTime != null && list != null && ready) {
         LaunchedEffect(jumpTime) {
             repeat(LANDING_TRIES) {
-                if (!jumpWanted()) return@LaunchedEffect
+                if (!jumpWanted(jumpTime)) return@LaunchedEffect
                 if (land(jumpTime)) {
                     onJumped()
                     return@LaunchedEffect
