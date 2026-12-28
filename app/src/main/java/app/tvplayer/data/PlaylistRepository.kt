@@ -18,12 +18,14 @@ import app.tvplayer.core.guide.EpgMatcher
 import app.tvplayer.core.guide.GuideChannel
 import app.tvplayer.core.guide.XmltvParser
 import app.tvplayer.core.playlist.M3uParser
+import app.tvplayer.core.playlist.RefreshRules
 import app.tvplayer.core.xtream.XtreamAccount
 import app.tvplayer.core.xtream.XtreamException
 import app.tvplayer.core.xtream.XtreamParser
 import app.tvplayer.core.xtream.XtreamUrls
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
+import app.tvplayer.data.db.KindCount
 import app.tvplayer.data.db.MatchRow
 import app.tvplayer.data.db.PlaylistEntity
 import app.tvplayer.data.db.ProgrammeEntity
@@ -42,7 +44,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -79,7 +83,8 @@ sealed interface ImportState {
  *
  * Imports run in the app-wide [scope], so they carry on if the user leaves the Settings screen.
  * Rows go into the database in batches as they are parsed; the full list is never held in memory.
- * A refresh is all-or-nothing: if the download fails part-way, the previous channels stay.
+ * Everything is downloaded before the database is touched, and what couldn't be (the films, say) stays as it
+ * was: a refresh never loses what a playlist had because its provider hiccuped (see [RefreshRules]).
  * A guide that fails to download never undoes a successful channel import.
  */
 class PlaylistRepository(
@@ -110,7 +115,13 @@ class PlaylistRepository(
 
     /** When [playlist]'s guide was last downloaded or found unchanged. */
     private fun guideCheckedAt(playlist: PlaylistEntity): Long =
-        maxOf(playlist.guideRefreshedAt ?: 0L, guideMarks.getProperty("checked.${playlist.id}")?.toLongOrNull() ?: 0L)
+        maxOf(playlist.guideRefreshedAt ?: 0L, mark("checked.${playlist.id}") ?: 0L)
+
+    private fun mark(key: String): Long? = guideMarks.getProperty(key)?.toLongOrNull()
+
+    private fun setMark(key: String, value: Long?) {
+        if (value == null) guideMarks.remove(key) else guideMarks.setProperty(key, value.toString())
+    }
 
     /** Playlists being removed: gone from the list straight away while their rows are cleared out. */
     val removing = kotlinx.coroutines.flow.MutableStateFlow<Set<Long>>(emptySet())
@@ -148,7 +159,7 @@ class PlaylistRepository(
                 expiresAt = auth.expiresAtSeconds?.times(1000),
             ),
         )
-        importInto(id, isNew = true)
+        importNew(id)
     }
 
     fun addM3u(name: String, link: String) = runJob {
@@ -164,7 +175,7 @@ class PlaylistRepository(
                 addedAt = System.currentTimeMillis(),
             ),
         )
-        importInto(id, isNew = true)
+        importNew(id)
     }
 
     /**
@@ -192,16 +203,15 @@ class PlaylistRepository(
             state.value = ImportState.Idle
             return@runJob
         }
-        db.playlists().updateBlocking(new)
-        try {
-            importInto(playlistId, isNew = false)
-        } catch (e: Exception) {
-            db.playlists().updateBlocking(old)
-            throw e
-        }
+        // (The new details are saved with what they bring in, so if they don't work the old ones never left.)
+        // The same provider's lists: any that won't load are a hiccup, and the edit fails as a whole. Another
+        // provider's: what it hasn't got is left out, as for a new playlist (the old one's titles can't play).
+        importInto(new, if (hostOf(new.address) == hostOf(old.address)) Missing.FAIL else Missing.LEAVE_OUT)
     }
 
-    fun refresh(playlistId: Long) = runJob { importInto(playlistId, isNew = false) }
+    fun refresh(playlistId: Long) = runJob {
+        importInto(db.playlists().getBlocking(playlistId) ?: throw IOException("That playlist no longer exists."), Missing.KEEP)
+    }
 
     /**
      * Adds playlists from a backup (any already here are kept as they are) and loads them one after
@@ -228,7 +238,7 @@ class PlaylistRepository(
         for ((index, id) in ids.withIndex()) {
             if (existing.any { it.id == id && it.refreshedAt != null }) continue
             try {
-                importInto(id, isNew = true)
+                importNew(id)
             } catch (e: Exception) {
                 failed = failed ?: IOException("${backups[index].name}: ${explain(e)}")
             }
@@ -248,7 +258,7 @@ class PlaylistRepository(
             for (playlist in stale) {
                 if (state.value is ImportState.Working) return@launch
                 state.value = ImportState.Working(playlist.name, "Refreshing", 0)
-                runCatching { quietly { importInto(playlist.id, isNew = false) } }
+                runCatching { quietly { importInto(playlist, Missing.KEEP) } }
                 state.value = ImportState.Idle
             }
         }
@@ -498,19 +508,23 @@ class PlaylistRepository(
         }
     }
 
-    /** Downloads already made for the import in progress (address → file), read instead of the internet. */
-    @Volatile private var prefetched: Map<String, java.io.File> = emptyMap()
+    /** A list downloaded to a file (with its SHA-256), read from there rather than the internet. */
+    private class Downloaded(val file: java.io.File, val hash: String)
+
+    /**
+     * What was downloaded for the import in progress, by address: the file, or why it couldn't be had (it's
+     * been tried twice by then, and isn't asked for again while the database waits). Empty when there isn't
+     * room for files: the lists are then read straight from the internet.
+     */
+    @Volatile private var prefetched: Map<String, Result<Downloaded>> = emptyMap()
 
     /**
      * Downloads everything an import reads, all at once and to files, before the database is touched:
      * an Xtream playlist's six lists (live, films and series, and their categories) together rather than
-     * one after another, and nothing held up while the database is being written. Whatever fails to
-     * download is simply read from the internet as before (and fails there with its own message).
+     * one after another, and nothing held up while the database is being written.
      */
-    private fun prefetch(playlist: PlaylistEntity): Map<String, java.io.File> {
-        val dir = guideDir ?: return emptyMap()
-        if (!dir.exists() && !dir.mkdirs()) return emptyMap()
-        if (dir.usableSpace < 500L * 1024 * 1024) return emptyMap()
+    private fun prefetch(playlist: PlaylistEntity): Map<String, Result<Downloaded>> {
+        val dir = roomyDir() ?: return emptyMap()
         val urls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
             val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
             listOf("get_live_categories", "get_live_streams", "get_vod_categories", "get_vod_streams", "get_series_categories", "get_series")
@@ -518,64 +532,96 @@ class PlaylistRepository(
         } else {
             listOf(playlist.address)
         }
-        return downloadAll(dir, "import-${playlist.id}", urls)
+        return urls.zip(downloadAll(dir, "import-${playlist.id}", urls)).toMap()
     }
 
-    /** [urls] downloaded side by side to files in [dir] (address → file); any that failed are left out. */
-    private fun downloadAll(dir: java.io.File, prefix: String, urls: List<String>): Map<String, java.io.File> =
+    /** Where downloads go, or null when there isn't room for them. */
+    private fun roomyDir(): java.io.File? {
+        val dir = guideDir ?: return null
+        if (!dir.exists() && !dir.mkdirs()) return null
+        return dir.takeIf { it.usableSpace >= ROOM_FOR_DOWNLOADS }
+    }
+
+    /** Each of [urls] downloaded to a file in [dir], side by side; one that fails is asked for once more, after the rest. */
+    private fun downloadAll(dir: java.io.File, prefix: String, urls: List<String>): List<Result<Downloaded>> =
         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            val lanes = Semaphore(LANES)
             urls.mapIndexed { index, url ->
-                async {
-                    val file = java.io.File(dir, "$prefix-$index.tmp")
-                    runCatching {
-                        fetch(url) { input -> file.outputStream().use { input.copyTo(it, 64 * 1024) } }
-                        url to file
-                    }.getOrElse {
-                        file.delete()
-                        null
-                    }
-                }
-            }.awaitAll().filterNotNull().toMap()
+                async { lanes.withPermit { download(url, java.io.File(dir, "$prefix-$index.tmp")) } }
+            }.awaitAll().mapIndexed { index, first ->
+                if (first.isSuccess) return@mapIndexed first
+                // (By itself this time, after a breath: a provider that refuses several at once may well allow one.)
+                kotlinx.coroutines.delay(RETRY_DOWNLOAD_MILLIS)
+                download(urls[index], java.io.File(dir, "$prefix-$index.tmp"))
+            }
         }
 
-    private fun importInto(playlistId: Long, isNew: Boolean) {
+    private fun download(url: String, file: java.io.File): Result<Downloaded> = runCatching {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        fetch(url) { input ->
+            java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
+        }
+        Downloaded(file, digest.digest().joinToString("") { "%02x".format(it) })
+    }.onFailure { file.delete() }
+
+    /** What to do when an import can't get all of a playlist's lists. */
+    private enum class Missing {
+        /** A new playlist: not every provider has films or series, so it's added without them. */
+        LEAVE_OUT,
+        /** A refresh: the ones it already had stay. */
+        KEEP,
+        /** The import fails, and everything stays as it was. */
+        FAIL,
+    }
+
+    /** A playlist's first import; if it doesn't work, the playlist isn't kept. */
+    private fun importNew(playlistId: Long) {
         val playlist = db.playlists().getBlocking(playlistId) ?: throw IOException("That playlist no longer exists.")
+        importInto(playlist, Missing.LEAVE_OUT, onFailed = { db.playlists().deleteBlocking(playlistId) })
+    }
+
+    /** Loads [playlist] into the database, replacing what's there for it, and then its TV guide. */
+    private fun importInto(playlist: PlaylistEntity, missing: Missing, onFailed: () -> Unit = {}) {
+        val playlistId = playlist.id
         val began = android.os.SystemClock.uptimeMillis()
         state.value = ImportState.Working(playlist.name, "Downloading", 0)
-        prefetched = runCatching { prefetch(playlist) }.getOrDefault(emptyMap())
-        val downloaded = android.os.SystemClock.uptimeMillis()
-        val imported = try {
+        var downloaded = began
+        val batch = Batch(playlist, missing)
+        val updated = try {
+            prefetched = prefetch(playlist)
+            downloaded = android.os.SystemClock.uptimeMillis()
             db.runInTransaction(
                 Callable {
-                    db.channels().deleteForPlaylistBlocking(playlistId)
-                    val batch = Batch(playlist)
+                    batch.begin()
                     val guideUrls = if (playlist.type == PlaylistEntity.TYPE_XTREAM) {
                         importXtream(playlist, batch)
                     } else {
                         importM3u(playlist, batch)
                     }
-                    batch.flush()
-                    if (batch.total == 0) throw IOException("Nothing was found at that address.")
+                    batch.settle()
                     // When each film and series was added (kept beside the database, saved with it).
-                    runCatching { added?.save(playlistId, batch.dates) }
+                    val dates = batch.dates()
+                    runCatching { added?.save(playlistId, dates) }
                     val updated = playlist.copy(
-                        guideUrls = guideUrls,
+                        // (An answer with no channels to speak of has nothing to say about their guide either.)
+                        guideUrls = if (ChannelEntity.KIND_LIVE in batch.kept) playlist.guideUrls.ifBlank { guideUrls } else guideUrls,
                         refreshedAt = System.currentTimeMillis(),
-                        liveCount = batch.live,
-                        movieCount = batch.movies,
-                        seriesCount = batch.series,
+                        liveCount = batch.count(ChannelEntity.KIND_LIVE),
+                        movieCount = batch.count(ChannelEntity.KIND_MOVIE),
+                        seriesCount = batch.count(ChannelEntity.KIND_SERIES),
                     )
                     db.playlists().updateBlocking(updated)
-                    updated to batch
+                    updated
                 },
             )
         } catch (e: Exception) {
-            // A playlist that never finished its first import is not kept.
-            if (isNew) db.playlists().deleteBlocking(playlistId)
+            onFailed()
             throw e
         } finally {
-            prefetched.values.forEach { it.delete() }
+            prefetched.values.forEach { it.getOrNull()?.file?.delete() }
             prefetched = emptyMap()
+            // Its answers noted either way: a list found empty is doubted once, not for ever.
+            saveGuideMarks()
         }
         // For Settings › Updates and diagnostics › Speed.
         val saved = android.os.SystemClock.uptimeMillis()
@@ -585,19 +631,25 @@ class PlaylistRepository(
                 "read and saved in ${"%.1f".format(java.util.Locale.UK, (saved - downloaded) / 1000.0)} s",
         )
 
-        val (updated, batch) = imported
         var programmes = 0
-        var guideNote: String? = null
+        val notes = ArrayList<String>()
+        if (batch.kept.isNotEmpty()) {
+            val what = batch.kept.map { NAMES.getValue(it) }.joinToString(" and ")
+            notes += "The provider didn't send its $what this time, so the ones from before were kept."
+        }
         if (updated.guideUrls.isBlank()) {
-            guideNote = "This playlist doesn't name a TV guide."
+            notes += "This playlist doesn't name a TV guide."
         } else {
             try {
                 programmes = importGuide(updated)
             } catch (e: Exception) {
-                guideNote = "The TV guide didn't load: ${explain(e)}"
+                notes += "The TV guide didn't load: ${explain(e)}"
             }
         }
-        state.value = ImportState.Done(updated.name, batch.live, batch.movies, batch.series, programmes, guideNote)
+        state.value = ImportState.Done(
+            updated.name, updated.liveCount, updated.movieCount, updated.seriesCount, programmes,
+            notes.joinToString(" ").ifEmpty { null },
+        )
     }
 
     /**
@@ -656,37 +708,17 @@ class PlaylistRepository(
     }
 
     /**
-     * Downloads each of [playlist]'s guides to a file, with its SHA-256; a guide that failed has no file.
-     * Null when there isn't room (then the guides are read straight from the internet, as before).
+     * Downloads each of [playlist]'s guides to a file. Null when there isn't room (then the guides are read
+     * straight from the internet).
      */
     private fun downloadGuides(playlist: PlaylistEntity, urls: List<String>): List<Pair<java.io.File?, String?>>? {
-        val dir = guideDir ?: return null
-        if (!dir.exists() && !dir.mkdirs()) return null
-        if (dir.usableSpace < 500L * 1024 * 1024) return null
+        val dir = roomyDir() ?: return null
         state.value = ImportState.Working(playlist.name, "TV guide", 0)
-        // Several guides are downloaded side by side rather than one after another.
-        val result = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            urls.mapIndexed { index, url ->
-                async {
-                    val file = java.io.File(dir, "guide-${playlist.id}-$index.tmp")
-                    runCatching {
-                        val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        fetch(url) { input ->
-                            java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
-                        }
-                        file to digest.digest().joinToString("") { "%02x".format(it) }
-                    }
-                }
-            }.awaitAll()
-        }.map { attempt ->
-            attempt.getOrElse {
-                // One broken guide out of several should not lose the others; a single one failing is an error.
-                if (urls.size == 1) throw it
-                null to null
-            }
+        return downloadAll(dir, "guide-${playlist.id}", urls).map { result ->
+            // One broken guide out of several should not lose the others; a single one failing is an error.
+            if (urls.size == 1) result.getOrThrow()
+            result.getOrNull()?.let { it.file to it.hash } ?: (null to null)
         }
-        result.forEach { (file, hash) -> if (hash == null) file?.delete() }
-        return result.map { (file, hash) -> if (hash == null) null to null else file to hash }
     }
 
     /** One fingerprint for all of a playlist's guides, and its channels as they were matched to them. */
@@ -815,29 +847,28 @@ class PlaylistRepository(
     private fun importXtream(playlist: PlaylistEntity, batch: Batch): String {
         val account = XtreamAccount(playlist.address, playlist.username.orEmpty(), playlist.password.orEmpty())
 
-        batch.step = "Live channels"
-        val liveGroups = categories(account, "get_live_categories")
-        fetch(XtreamUrls.api(account, "get_live_streams")) { input ->
-            XtreamParser.parseStreams(input) { stream ->
-                batch.add(
-                    kind = ChannelEntity.KIND_LIVE,
-                    name = stream.name,
-                    url = XtreamUrls.live(account, stream.streamId),
-                    remoteId = stream.streamId,
-                    logo = stream.icon,
-                    group = liveGroups[stream.categoryId],
-                    number = stream.number,
-                    guideId = stream.guideChannelId,
-                    catchupDays = stream.catchupDays,
-                    catchupType = if (stream.catchupDays != null) "xc" else null,
-                )
+        batch.read(ChannelEntity.KIND_LIVE, "Live channels") {
+            val liveGroups = categories(account, "get_live_categories", batch)
+            fetch(XtreamUrls.api(account, "get_live_streams")) { input ->
+                XtreamParser.parseStreams(input) { stream ->
+                    batch.add(
+                        kind = ChannelEntity.KIND_LIVE,
+                        name = stream.name,
+                        url = XtreamUrls.live(account, stream.streamId),
+                        remoteId = stream.streamId,
+                        logo = stream.icon,
+                        group = liveGroups[stream.categoryId],
+                        number = stream.number,
+                        guideId = stream.guideChannelId,
+                        catchupDays = stream.catchupDays,
+                        catchupType = if (stream.catchupDays != null) "xc" else null,
+                    )
+                }
             }
         }
 
-        // Not every provider has films or series; their absence should not fail the whole import.
-        batch.step = "Films"
-        optional {
-            val filmGroups = categories(account, "get_vod_categories")
+        batch.read(ChannelEntity.KIND_MOVIE, "Films") {
+            val filmGroups = categories(account, "get_vod_categories", batch)
             fetch(XtreamUrls.api(account, "get_vod_streams")) { input ->
                 XtreamParser.parseStreams(input) { film ->
                     batch.add(
@@ -853,9 +884,8 @@ class PlaylistRepository(
             }
         }
 
-        batch.step = "Series"
-        optional {
-            val seriesGroups = categories(account, "get_series_categories")
+        batch.read(ChannelEntity.KIND_SERIES, "Series") {
+            val seriesGroups = categories(account, "get_series_categories", batch)
             fetch(XtreamUrls.api(account, "get_series")) { input ->
                 XtreamParser.parseSeries(input) { series ->
                     batch.add(
@@ -875,7 +905,6 @@ class PlaylistRepository(
 
     /** Returns the guide addresses named at the top of the playlist, one per line. */
     private fun importM3u(playlist: PlaylistEntity, batch: Batch): String {
-        batch.step = "Reading playlist"
         var guideUrls = emptyList<String>()
         fetch(playlist.address) { input ->
             M3uParser.parse(input.reader(), onHeader = { header -> guideUrls = header.guideUrls }) { entry ->
@@ -898,36 +927,126 @@ class PlaylistRepository(
         return guideUrls.joinToString("\n")
     }
 
-    private fun categories(account: XtreamAccount, action: String): Map<String?, String> {
+    /** The names of a kind's categories. Without them (some providers haven't any) titles come in without one. */
+    private fun categories(account: XtreamAccount, action: String, batch: Batch): Map<String?, String> {
         val names = HashMap<String?, String>()
-        optional {
+        batch.readCategories {
             fetch(XtreamUrls.api(account, action)) { input ->
                 XtreamParser.parseCategories(input) { category -> names[category.id] = category.name }
             }
+            names.size
         }
         return names
     }
 
-    private inline fun optional(block: () -> Unit) {
-        try {
-            block()
-        } catch (e: IOException) {
-            // skipped
-        } catch (e: XtreamException) {
-            // skipped
-        }
-    }
-
-    /** Collects rows and writes them to the database a few hundred at a time. */
-    private inner class Batch(private val playlist: PlaylistEntity) {
+    /**
+     * Collects rows and writes them to the database a few hundred at a time. The rows from before are only
+     * taken away in [settle], a kind (live, films, series) at a time, once its new ones are all in and look
+     * right; if they don't, it's the new ones that go. So nothing needs reading twice, or holding in memory.
+     */
+    private inner class Batch(private val playlist: PlaylistEntity, private val missing: Missing) {
         private val rows = ArrayList<ChannelEntity>(BATCH_SIZE)
-        var step = ""
-        var total = 0
-        var live = 0
-        var movies = 0
-        var series = 0
+        private var step = "Reading playlist"
+        private var total = 0
+        private val counts = HashMap<String, Int>()
         /** Each film and series' key and the provider's date for it, if any (see [AddedDatesStore]). */
-        val dates = ArrayList<Pair<String, Long?>>()
+        private val dates = HashMap<String, ArrayList<Pair<String, Long?>>>()
+
+        /** What the playlist had of each kind before, and the last row stored before this import's. */
+        private var before = emptyMap<String, KindCount>()
+        private var lastOldId = 0L
+
+        private var reading = ChannelEntity.KIND_LIVE
+        private val problems = LinkedHashMap<String, Exception>()
+        /** Kinds whose categories came back empty where there were some before. */
+        private val uncategorised = HashSet<String>()
+
+        /** The kinds left as they were, as their new list couldn't be had or can't be right. */
+        val kept = LinkedHashSet<String>()
+
+        fun begin() {
+            before = db.refresh().kindCountsBlocking(playlist.id).associateBy { it.kind }
+            lastOldId = db.refresh().newestIdBlocking()
+        }
+
+        fun count(kind: String): Int = counts[kind] ?: 0
+
+        private fun had(kind: String): Int = before[kind]?.count ?: 0
+
+        /**
+         * Reads one kind's list with [block]. If that fails, the ones from before are kept, or there were
+         * none (not every provider has films or series, which shouldn't fail the whole import); a playlist
+         * whose channels can't be read and that has none is an error.
+         */
+        fun read(kind: String, step: String, block: () -> Unit) {
+            this.step = step
+            reading = kind
+            try {
+                block()
+            } catch (e: IOException) {
+                missed(kind, e)
+            } catch (e: XtreamException) {
+                missed(kind, e)
+            }
+        }
+
+        private fun missed(kind: String, e: Exception) {
+            val keeping = missing == Missing.KEEP && had(kind) > 0
+            if (kind == ChannelEntity.KIND_LIVE && !keeping) throw e
+            if (missing == Missing.FAIL && had(kind) > 0) throw e
+            problems[kind] = e
+        }
+
+        /** The same for a kind's categories, whose number [block] returns: without them every title would lose its own. */
+        fun readCategories(block: () -> Int) {
+            val categorised = missing != Missing.LEAVE_OUT && (before[reading]?.categorised ?: 0) > 0
+            val found = try {
+                block()
+            } catch (e: IOException) {
+                if (categorised) throw e else return
+            } catch (e: XtreamException) {
+                if (categorised) throw e else return
+            }
+            if (categorised && found == 0) uncategorised += reading
+        }
+
+        /** All read: for each kind, either the rows from before go, or the new ones do. */
+        fun settle() {
+            flush()
+            if (total == 0) throw problems.values.firstOrNull() ?: IOException("Nothing was found at that address.")
+            val now = System.currentTimeMillis()
+            for (kind in KINDS) {
+                if (had(kind) > 0 && missing == Missing.KEEP) {
+                    val doubt = "doubted.${playlist.id}.$kind"
+                    val doubtful = kind !in problems && (RefreshRules.nextToNothing(had(kind), count(kind)) || kind in uncategorised)
+                    if (kind in problems || (doubtful && RefreshRules.stillDoubted(mark(doubt), now))) kept += kind
+                    if (kind !in problems) setMark(doubt, if (doubtful && kind in kept) mark(doubt) ?: now else null)
+                }
+            }
+            // Nothing new at all to show for it: a failed refresh, not a finished one.
+            if (kept.isNotEmpty() && KINDS.none { it !in kept && count(it) > 0 }) {
+                throw problems.values.firstOrNull() ?: IOException("The provider's list came back almost empty, so nothing was changed.")
+            }
+            for (kind in KINDS) {
+                if (kind in kept) {
+                    db.refresh().deleteNewBlocking(playlist.id, kind, lastOldId)
+                    counts[kind] = had(kind)
+                    // Their dates stay with them.
+                    dates[kind] = ArrayList<Pair<String, Long?>>().apply {
+                        if (kind != ChannelEntity.KIND_LIVE) {
+                            db.refresh().addedKeysBlocking(playlist.id, kind).forEach { add(AddedDatesStore.key(kind, it.remoteId, it.url) to null) }
+                        }
+                    }
+                } else if (had(kind) > 0) {
+                    db.refresh().deleteOldBlocking(playlist.id, kind, lastOldId)
+                }
+            }
+            // Asked for again sooner than usual.
+            setMark("partly.${playlist.id}", if (kept.isEmpty()) null else now)
+        }
+
+        /** The films' and series' dates, given up here: they're a lot to hold through the guide. */
+        fun dates(): List<Pair<String, Long?>> = dates.values.flatten().also { dates.clear() }
 
         fun add(
             kind: String,
@@ -946,7 +1065,7 @@ class PlaylistRepository(
             added: Long? = null,
         ) {
             val isLive = kind == ChannelEntity.KIND_LIVE
-            if (!isLive) dates += AddedDatesStore.key(kind, remoteId, url) to added
+            if (!isLive) dates.getOrPut(kind) { ArrayList() } += AddedDatesStore.key(kind, remoteId, url) to added
             val info = if (isLive) ChannelVariants.analyse(name) else null
             rows.add(
                 ChannelEntity(
@@ -974,15 +1093,11 @@ class PlaylistRepository(
                 ),
             )
             total++
-            when (kind) {
-                ChannelEntity.KIND_LIVE -> live++
-                ChannelEntity.KIND_MOVIE -> movies++
-                ChannelEntity.KIND_SERIES -> series++
-            }
+            counts[kind] = count(kind) + 1
             if (rows.size >= BATCH_SIZE) flush()
         }
 
-        fun flush() {
+        private fun flush() {
             if (rows.isEmpty()) return
             db.channels().insertAllBlocking(rows.toList())
             rows.clear()
@@ -991,8 +1106,8 @@ class PlaylistRepository(
     }
 
     private fun <T> fetch(url: String, block: (InputStream) -> T): T {
-        // Downloaded already for this import: read from the file.
-        prefetched[url]?.let { file -> return file.inputStream().buffered(64 * 1024).use { block(it) } }
+        // Downloaded already for this import: read from the file (or known not to be there to download).
+        prefetched[url]?.let { ready -> return ready.getOrThrow().file.inputStream().buffered(64 * 1024).use { block(it) } }
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("The server answered with error ${response.code}.")
@@ -1023,6 +1138,13 @@ class PlaylistRepository(
 
     private companion object {
         const val BATCH_SIZE = 500
+        val KINDS = listOf(ChannelEntity.KIND_LIVE, ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)
+        val NAMES = mapOf(ChannelEntity.KIND_LIVE to "channels", ChannelEntity.KIND_MOVIE to "films", ChannelEntity.KIND_SERIES to "series")
+        /** Lists and guides are downloaded to files when there's at least this much room. */
+        const val ROOM_FOR_DOWNLOADS = 200L * 1024 * 1024
+        /** How many are downloaded side by side (an Xtream playlist has six). */
+        const val LANES = 6
+        const val RETRY_DOWNLOAD_MILLIS = 1_500L
         /** Rows cleared at a time when removing a playlist. */
         const val REMOVE_BATCH = 20_000
         const val GUIDE_BATCH = 1000
