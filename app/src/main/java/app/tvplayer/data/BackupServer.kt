@@ -1,5 +1,6 @@
 package app.tvplayer.data
 
+import app.tvplayer.core.sync.SyncLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,8 @@ import java.security.SecureRandom
 class BackupServer(
     private val backup: BackupRepository,
     private val scope: CoroutineScope,
+    /** The code this box syncs with, if it does. */
+    private val syncCode: () -> String? = { null },
     private val onEvent: (String) -> Unit,
 ) {
     private var socket: ServerSocket? = null
@@ -56,7 +59,7 @@ class BackupServer(
         val out = client.getOutputStream()
         when {
             method == "GET" && path == "/$code" -> send(out, 200, "text/html; charset=utf-8", PAGE.replace("CODE", code).toByteArray())
-            method == "GET" && path == "/$code/skyfall-backup.json" -> {
+            method == "GET" && isDownload(path) -> {
                 val text = runBlocking { backup.create() }
                 send(out, 200, "application/json", text.toByteArray(), "Content-Disposition: attachment; filename=\"skyfall-backup.json\"\r\n")
                 onEvent("A backup was downloaded to another device.")
@@ -85,6 +88,18 @@ class BackupServer(
             }
             else -> send(out, 404, "text/plain", "Not found".toByteArray())
         }
+    }
+
+    /**
+     * The backup's own address, or the same with the sync code in it. Both codes are on this page and look
+     * alike, so another box being set up may be given either. Only to download: loading a backup onto this
+     * box takes the code made for this visit.
+     */
+    private fun isDownload(path: String): Boolean {
+        if (path == "/$code/skyfall-backup.json") return true
+        val sync = SyncLock.normalise(syncCode() ?: return false)
+        val asked = path.removePrefix("/").removeSuffix("/skyfall-backup.json")
+        return sync.length == 6 && path == "/$asked/skyfall-backup.json" && SyncLock.normalise(asked) == sync
     }
 
     private fun readLine(input: BufferedInputStream): String? {
