@@ -1449,14 +1449,19 @@ private fun ProgrammeRow(
                             x += markPx + 6.dp.toPx()
                         }
                         val room = (end - x).toInt()
-                        if (room <= 4) return
-                        val text = measurer.measure(
+                        if (room <= 4 || name.isEmpty()) return
+                        val style = look.cellText.copy(color = tint)
+                        // The whole name first: that's the same whatever room there is, so it's laid out once
+                        // and kept. Only a name that doesn't fit is laid out for the room; while the guide
+                        // slides that changes every frame, so then it goes in steps.
+                        val whole = measurer.measure(text = name, style = style, maxLines = 1, softWrap = false)
+                        val text = if (whole.size.width <= room) whole else measurer.measure(
                             text = name,
-                            style = look.cellText.copy(color = tint),
+                            style = style,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             maxLines = 1,
                             softWrap = false,
-                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = room),
+                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = if (slide() != 0f && room > 16) room - room % 16 else room),
                         )
                         drawText(text, topLeft = Offset(x, (size.height - text.size.height) / 2))
                     }
