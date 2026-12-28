@@ -1,5 +1,6 @@
 package app.tvplayer.data
 
+import app.tvplayer.core.vod.OpenedLists
 import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.core.search.SearchPick
 import app.tvplayer.core.search.SearchText
@@ -32,6 +33,8 @@ class ChannelsRepository(
     private val added: AddedDatesStore? = null,
     /** Logos for channels the playlist gives none. */
     private val logoLibrary: LogoLibrary? = null,
+    /** How many titles, over all the categories opened, are kept in memory (fewer on a box with little of it). */
+    titlesKept: Int = 15_000,
 ) {
 
     @Volatile private var cached: Pair<LiveStamp, Lineup>? = null
@@ -88,8 +91,14 @@ class ChannelsRepository(
     suspend fun sport(now: Long = System.currentTimeMillis(), days: Int = 3): List<SportEvent> = withContext(Dispatchers.IO) {
         checkStamp()
         cachedSport()?.let { return@withContext it }
-        findSport(now, days).also { listCache["sport"] = now to it }
+        val (stamp, events) = unbroken(::currentStamp) { findSport(now, days) }
+        sportFound = SportFound(stamp, now, events)
+        events
     }
+
+    private class SportFound(val stamp: Long, val at: Long, val events: List<SportEvent>)
+
+    @Volatile private var sportFound: SportFound? = null
 
     private suspend fun findSport(now: Long, days: Int): List<SportEvent> = withContext(Dispatchers.IO) {
         val channels = lineup().channels.filter { it.guideId != null }
@@ -250,42 +259,60 @@ class ChannelsRepository(
         return programmes(channel, now, now + 12 * HOUR).take(2)
     }
 
-    // Films and series lists, and Sport, are kept in memory until a playlist changes, so the
-    // sections open straight away when you come back to them.
-    private val listCache = java.util.concurrent.ConcurrentHashMap<String, Any>()
-    @Volatile private var listStamp = Long.MIN_VALUE
+    // Films' and series' categories and the titles in those opened are kept in memory until a playlist
+    // changes, so the sections open straight away when you come back to them. After a change, a little of what
+    // was there before is still shown while the new is worked out.
+    private val lists = OpenedLists<Any>(titlesKept)
+
+    /** The titles of a list as shown, and the versions of those with several ([versionsKnown]). */
+    private class TitleList(val rows: List<VodRow>, val versions: Map<Long, List<VodRow>>, val order: Long)
 
     /** Changes whenever a playlist is added, removed or refreshed. */
-    private suspend fun currentStamp(): Long = withContext(Dispatchers.IO) {
+    private fun currentStamp(): Long {
         val playlists = db.playlists().getAllBlocking()
-        (playlists.sumOf { (it.refreshedAt ?: 0L) % 1_000_000_007L } * 31 + playlists.size) * 1_000_003L +
+        return (playlists.sumOf { (it.refreshedAt ?: 0L) % 1_000_000_007L } * 31 + playlists.size) * 1_000_003L +
             playlists.sumOf { it.id }
     }
 
-    // After a playlist changes, the lists from before are still shown while the new ones are worked out.
-    private val staleCache = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private fun checkStamp(): Long = currentStamp().also(lists::at)
 
-    private suspend fun checkStamp() {
-        val stamp = currentStamp()
-        if (stamp != listStamp) {
-            staleCache.putAll(listCache)
-            listCache.clear()
-            listStamp = stamp
+    /**
+     * What [read] finds, and the [stamp] it's good for. Something read in several goes can have a refresh land
+     * between them, and be half old and half new: it's read again then. (If that keeps happening, the stamp
+     * given is an old one, and whoever asks next has it read again.)
+     */
+    private suspend fun <S, T> unbroken(stamp: () -> S, read: suspend () -> T): Pair<S, T> {
+        var before = stamp()
+        var found = read()
+        repeat(2) {
+            val after = stamp()
+            if (after == before) return before to found
+            before = after
+            found = read()
         }
+        return before to found
     }
 
     /** What [groups] returned last time, for showing at once while it's checked. */
     @Suppress("UNCHECKED_CAST")
-    fun cachedGroups(kind: String): List<GroupCount>? = (listCache["g|$kind"] ?: staleCache["g|$kind"]) as? List<GroupCount>
+    fun cachedGroups(kind: String): List<GroupCount>? = lists.known("g|$kind") as? List<GroupCount>
 
-    @Suppress("UNCHECKED_CAST")
-    fun cachedInGroup(kind: String, group: String?): List<VodRow>? =
-        (listCache["i|$kind|$group"] ?: staleCache["i|$kind|$group"]) as? List<VodRow>
+    fun cachedInGroup(kind: String, group: String?): List<VodRow>? = (lists.known("i|$kind|$group") as? TitleList)?.rows
+
+    /** The first [count] of a category, if they or the whole of it have been read before. */
+    fun cachedFirstInGroup(kind: String, group: String?, count: Int): List<VodRow>? =
+        cachedInGroup(kind, group)?.take(count) ?: (lists.known("f|$kind|$group|$count") as? TitleList)?.rows
 
     @Suppress("UNCHECKED_CAST")
     suspend fun groups(kind: String): List<GroupCount> = withContext(Dispatchers.IO) {
         checkStamp()
-        (listCache["g|$kind"] as? List<GroupCount>)?.let { return@withContext it }
+        (lists.fresh("g|$kind") as? List<GroupCount>)?.let { return@withContext it }
+        val (stamp, found) = unbroken(::currentStamp) { readGroups(kind) }
+        lists.put(stamp, "g|$kind", found, titles = null)
+        found
+    }
+
+    private suspend fun readGroups(kind: String): List<GroupCount> {
         val groups = joined(db.channels().groupsByPlaylist(kind))
         val result = if (kind != ChannelEntity.KIND_SERIES) {
             groups
@@ -304,13 +331,11 @@ class ChannelsRepository(
             }
         }
         // "Recently added" first, when there are dates to go by.
-        val withRecent = if (result.isNotEmpty() && hasDates()) {
+        return if (result.isNotEmpty() && hasDates()) {
             listOf(GroupCount(RECENTLY_ADDED, result.sumOf { it.count }.coerceAtMost(RECENT_LIMIT))) + result
         } else {
             result
         }
-        listCache["g|$kind"] = withRecent
-        withRecent
     }
 
     /** The categories across every playlist, in the playlists' order; one several playlists have is counted once. */
@@ -320,7 +345,7 @@ class ChannelsRepository(
         return all.map { (name, count) -> GroupCount(name, count) }
     }
 
-    private suspend fun hasDates(): Boolean {
+    private fun hasDates(): Boolean {
         val store = added ?: return false
         return db.playlists().getAllBlocking().any { store.has(it.id) }
     }
@@ -370,71 +395,127 @@ class ChannelsRepository(
         for (i in 0 until n) order[i] = 0x7FFFFFFFL - (packed[n - 1 - i] and 0x7FFFFFFFL)
     }
 
-    @Suppress("UNCHECKED_CAST")
     suspend fun inGroup(kind: String, group: String?): List<VodRow> = withContext(Dispatchers.IO) {
         checkStamp()
-        (listCache["i|$kind|$group"] as? List<VodRow>)?.let { return@withContext it }
-        if (group == RECENTLY_ADDED) {
-            return@withContext gatherVersions(recentlyAdded(kind)).also { listCache["i|$kind|$group"] = it }
+        val key = "i|$kind|$group"
+        (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        val (stamp, rows) = unbroken(::currentStamp) {
+            when {
+                group == RECENTLY_ADDED -> recentlyAdded(kind)
+                kind == ChannelEntity.KIND_SERIES -> showsIn(db.channels().inGroup(kind, group))
+                else -> db.channels().inGroup(kind, group)
+            }
         }
-        val rows = db.channels().inGroup(kind, group)
-        val result = gatherVersions(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows)
-        listCache["i|$kind|$group"] = result
-        result
+        val list = gathered(rows)
+        // (Recently added is short, and where the sections open: it's always kept.)
+        lists.put(stamp, key, list, titles = if (group == RECENTLY_ADDED) null else rows.size)
+        list.rows
     }
 
-    /** Every version of a title gathered by [gatherVersions], best first, by the id of the one shown. */
-    private val versions = java.util.concurrent.ConcurrentHashMap<Long, List<VodRow>>()
+    /**
+     * The first [count] titles of a category, for a row of them, without reading and keeping the whole of it.
+     * Copies are gathered from the start of the category only, so a better copy much further down isn't found.
+     */
+    suspend fun firstInGroup(kind: String, group: String?, count: Int): List<VodRow> = withContext(Dispatchers.IO) {
+        checkStamp()
+        if (group == RECENTLY_ADDED) return@withContext inGroup(kind, group).take(count)
+        (lists.fresh("i|$kind|$group") as? TitleList)?.let { return@withContext it.rows.take(count) }
+        val key = "f|$kind|$group|$count"
+        (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        // Enough that a title's copies, or a show's episodes one by one, still leave a row's worth.
+        val most = count * 10
+        val (stamp, rows) = unbroken(::currentStamp) { db.channels().firstInGroup(kind, group, most) }
+        val first = gathered(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows).rows.take(count)
+        if (first.size < count && rows.size == most) return@withContext inGroup(kind, group).take(count)
+        // Not every version may be among those read, so a title's page looks for them itself.
+        lists.put(stamp, key, TitleList(first, emptyMap(), order = 0), titles = first.size)
+        first
+    }
+
+    /** The versions of titles shown outside a category (search, the library's rows), by the id of the one shown. */
+    private class Versions(val rows: List<VodRow>, val order: Long)
+
+    private val versions = object : LinkedHashMap<Long, Versions>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Versions>?) = size > VERSIONS_KEPT
+    }
+    private val gatherings = java.util.concurrent.atomic.AtomicLong()
 
     /**
      * Films or series with copies of the same title in other qualities or languages shown once, as the
      * best version (English, best quality); the others are kept for its page ([versionsOf]).
      */
     fun gatherVersions(rows: List<VodRow>): List<VodRow> {
+        val list = gathered(rows)
+        synchronized(versions) { list.versions.forEach { (id, all) -> versions[id] = Versions(all, list.order) } }
+        return list.rows
+    }
+
+    private fun gathered(rows: List<VodRow>): TitleList {
         val started = android.os.SystemClock.uptimeMillis()
         // Films with films and series with series; live channels are left as they are.
         val shown = HashSet<Long>()
+        val several = HashMap<Long, List<VodRow>>()
         for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
             VodVersions.gather(rows.filter { it.kind == kind }) { it.name }.forEach { (best, all) ->
-                if (all.size > 1) versions[best.id] = all
+                if (all.size > 1) several[best.id] = all
                 shown += best.id
             }
         }
-        return rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }.also {
-            app.tvplayer.ui.components.Timing.note("Versions gathered", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
-        }
+        val titles = rows.filter { it.kind == ChannelEntity.KIND_LIVE || it.id in shown }
+        app.tvplayer.ui.components.Timing.note("Versions gathered", "${rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        return TitleList(titles, several, gatherings.incrementAndGet())
     }
 
-    /** The versions known for [row] from a list it was shown in (empty when it has no others). */
-    fun versionsKnown(row: VodRow): List<VodRow> = versions[row.id].orEmpty()
+    /** The versions known for [row] from a list it was shown in, the latest (empty when it has no others). */
+    fun versionsKnown(row: VodRow): List<VodRow> {
+        var latest = synchronized(versions) { versions[row.id] }
+        lists.forEach { list ->
+            if (list is TitleList && list.order > (latest?.order ?: 0L)) {
+                list.versions[row.id]?.let { latest = Versions(it, list.order) }
+            }
+        }
+        return latest?.rows.orEmpty()
+    }
 
     /**
      * Every version of [row]'s title in the playlists, best first (English, best quality), [row] among
      * them: from the list it was shown in, else found by its name.
      */
     suspend fun versionsOf(row: VodRow): List<VodRow> = withContext(Dispatchers.IO) {
-        versions[row.id]?.let { return@withContext it }
-        val title = app.tvplayer.core.vod.DisplayName.of(row.name).title
+        versionsKnown(row).takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        val name = VodVersions.shown(row.name)
         val key = VodVersions.key(row.name)
-        val found = runCatching { search(title, gather = false) }.getOrDefault(emptyList())
+        val found = runCatching { search(name.title, gather = false) }.getOrDefault(emptyList())
             .filter { it.kind == row.kind && VodVersions.key(it.name) == key }
-        val year = app.tvplayer.core.vod.DisplayName.of(row.name).year
         val same = found.filter { other ->
-            val otherYear = app.tvplayer.core.vod.DisplayName.of(other.name).year
-            year == null || otherYear == null || otherYear == year
+            val otherYear = VodVersions.shown(other.name).year
+            name.year == null || otherYear == null || otherYear == name.year
         }
-        val all = VodVersions.best((same + row).distinctBy { it.id }) { it.name }
-        if (all.size > 1) all.forEach { versions[it.id] = all }
+        // A row from before a playlist was refreshed (a suggestion kept since, say) has an old number: it's the
+        // same copy as one of these, not another one.
+        val all = VodVersions.best((same.filter { it.id == row.id || !sameCopy(it, row) } + row).distinctBy { it.id }) { it.name }
+        if (all.size > 1) {
+            val order = gatherings.incrementAndGet()
+            synchronized(versions) { all.forEach { versions[it.id] = Versions(all, order) } }
+        }
         all
     }
 
+    /** Whether two rows are one playlist's same film or series, stored at different times. */
+    private fun sameCopy(a: VodRow, b: VodRow): Boolean = a.playlistId == b.playlistId && when {
+        a.kind != ChannelEntity.KIND_SERIES -> a.url == b.url
+        a.remoteId != null || b.remoteId != null -> a.remoteId == b.remoteId
+        // Listed episode by episode: one show each ([showsIn]), whichever episode stands for it.
+        else -> EpisodeNames.showKey(a.name) == EpisodeNames.showKey(b.name)
+    }
+
     /** Sport found last time, if it's less than 15 minutes old. */
-    @Suppress("UNCHECKED_CAST")
     fun cachedSport(): List<SportEvent>? {
-        val (at, events) = (listCache["sport"] as? Pair<Long, List<SportEvent>>) ?: return null
+        // (Not from before a playlist changed: the channels in it have new numbers.)
+        val found = sportFound?.takeIf { lists.isAt(it.stamp) } ?: return null
         val now = System.currentTimeMillis()
         // Drop events that have finished since.
-        return if (now - at < SPORT_FRESH_MILLIS) events.filter { it.stop > now } else null
+        return if (now - found.at < SPORT_FRESH_MILLIS) found.events.filter { it.stop > now } else null
     }
 
     companion object {
@@ -447,6 +528,10 @@ class ChannelsRepository(
         /** How many matches are read before quality copies and episodes are gathered up. */
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
+
+        /** How many titles' versions are remembered from outside the categories, and when memory is short. */
+        private const val VERSIONS_KEPT = 2_000
+        private const val VERSIONS_KEPT_SHORT = 300
 
         private const val HOUR = 3_600_000L
         private const val SPORT_FRESH_MILLIS = 15 * 60_000L
@@ -505,11 +590,20 @@ class ChannelsRepository(
 
     /**
      * Lets go of what can be read again, as Skyfall is in the background and the box is short of memory:
-     * Android then has less reason to close it. (The channel list and Home's own rows are kept.)
+     * Android then has less reason to close it. (The channel list and Home's own rows are kept, and so is what
+     * the screen left open may be showing: the category looked at last, and the latest titles' versions.)
      */
     fun giveBack() {
         searchIndex = null
-        staleCache.clear()
+        lists.giveBack()
+        synchronized(versions) {
+            val oldest = versions.entries.iterator()
+            while (versions.size > VERSIONS_KEPT_SHORT && oldest.hasNext()) {
+                oldest.next()
+                oldest.remove()
+            }
+        }
+        VodVersions.giveBack()
     }
 
     /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
