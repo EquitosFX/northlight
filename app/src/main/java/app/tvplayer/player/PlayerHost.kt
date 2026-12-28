@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -214,9 +216,9 @@ fun PlayerHost(
 
         if (mode == PlayerMode.FULL) SubtitleOverlay(cues = controller.cues, look = subtitleLook)
         if (mode == PlayerMode.FULL && controller.vod != null) {
-            VodLayer(controller = controller, subtitles = subtitles, metadata = metadata, intros = intros, onClose = onClose)
+            VodLayer(controller = controller, subtitles = subtitles, metadata = metadata, intros = intros, covered = backup != null, onClose = onClose)
         } else if (mode == PlayerMode.FULL) {
-            FullScreenLayer(controller = controller, subtitles = subtitles, onMinimise = onMinimise, onClose = onClose)
+            FullScreenLayer(controller = controller, subtitles = subtitles, covered = backup != null, onMinimise = onMinimise, onClose = onClose)
         } else {
             MiniLayer(onExpand = onExpand)
         }
@@ -235,7 +237,7 @@ fun PlayerHost(
                     else -> null
                 },
                 onMove = { by -> if (sound) controller.changeAudioDelay(by) else controller.changeSubtitleDelay(by) },
-                onPlayPause = { controller.togglePause() },
+                onMediaKey = { event -> mediaKey(event, controller) },
                 onDone = { controller.stopAdjusting() },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -285,10 +287,37 @@ fun PlayerHost(
     }
 }
 
+/**
+ * The remote's Play, Pause, Rewind and Forward keys (and Next and Previous, in a series), which do the same
+ * whatever's on the screen: over the picture, the controls, the channel list, or the menu with the small
+ * picture playing. True if it was one of them.
+ */
+internal fun mediaKey(event: KeyEvent, controller: LivePlayerController): Boolean {
+    val pressed = event.type == KeyEventType.KeyDown
+    val once = pressed && event.nativeKeyEvent.repeatCount == 0
+    val item = controller.vod
+    // Catch-up can only be asked for from a whole minute, so its quick skips are a minute.
+    val skip = if (item == null) LIVE_SKIP_MILLIS else if (item.catchup) CATCHUP_SKIP_MILLIS else SKIP_MILLIS
+    when (event.key) {
+        Key.MediaPlayPause -> if (once) controller.togglePause()
+        Key.MediaPlay -> if (once) controller.play()
+        Key.MediaPause -> if (once) controller.pause()
+        Key.MediaRewind -> if (pressed && (item != null || controller.liveSeekable || controller.canRewindIntoCatchup)) controller.seekBy(-skip)
+        Key.MediaFastForward -> if (pressed && (item != null || controller.liveSeekable)) controller.seekBy(skip)
+        // (Held, they ran through several episodes.)
+        Key.MediaNext -> if (item == null) return false else if (once) controller.skipEpisode(+1)
+        Key.MediaPrevious -> if (item == null) return false else if (once) controller.skipEpisode(-1)
+        else -> return false
+    }
+    return true
+}
+
 @Composable
 private fun FullScreenLayer(
     controller: LivePlayerController,
     subtitles: SubtitlesRepository,
+    /** The backup player is over it, and has the keys. */
+    covered: Boolean,
     onMinimise: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -333,8 +362,8 @@ private fun FullScreenLayer(
 
     // (While the sound or subtitles are being moved, the bar at the top has the keys.)
     val adjusting = controller.adjusting != null
-    LaunchedEffect(listOpen, controlsOpen, adjusting) {
-        if (!listOpen && !controlsOpen && !adjusting) runCatching { surfaceFocus.requestFocus() }
+    LaunchedEffect(listOpen, controlsOpen, adjusting, covered) {
+        if (!listOpen && !controlsOpen && !adjusting && !covered) runCatching { surfaceFocus.requestFocus() }
     }
 
     Box(
@@ -371,6 +400,7 @@ private fun FullScreenLayer(
                     }
                     return@onKeyEvent true
                 }
+                if (mediaKey(event, controller)) return@onKeyEvent true
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val browsed = browsing
                 if (browsed != null) {
@@ -410,7 +440,8 @@ private fun FullScreenLayer(
                         if (!controller.lineup.isEmpty) listOpen = true
                         true
                     }
-                    Key.DirectionRight -> {
+                    // (Two presses, not one held: a recording skipped to its end by holding Right comes here.)
+                    Key.DirectionRight -> if (event.nativeKeyEvent.repeatCount > 0) true else {
                         val now = android.os.SystemClock.uptimeMillis()
                         val before = controller.previousChannel
                         if (now - lastRight[0] < AGAIN_MILLIS && before != null && controller.backToPrevious()) {
@@ -432,16 +463,9 @@ private fun FullScreenLayer(
                         if (before != null && controller.backToPrevious()) say("Back to ${before.name}")
                         true
                     }
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        controller.togglePause()
-                        true
-                    }
-                    Key.MediaRewind -> {
-                        if (controller.liveSeekable || controller.canRewindIntoCatchup) controller.seekBy(-30_000)
-                        true
-                    }
-                    Key.MediaFastForward -> {
-                        if (controller.liveSeekable) controller.seekBy(30_000)
+                    // The remote's Guide key, where it has one: the guide, as Back does.
+                    Key.Guide -> {
+                        if (event.nativeKeyEvent.repeatCount == 0) onMinimise()
                         true
                     }
                     else -> false
@@ -501,6 +525,8 @@ private fun VodLayer(
     subtitles: SubtitlesRepository,
     metadata: MetadataRepository,
     intros: IntroRepository,
+    /** The backup player is over it, and has the keys. */
+    covered: Boolean,
     onClose: () -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -515,7 +541,8 @@ private fun VodLayer(
     BackHandler { onClose() }
     // The controls are up, or the bar for moving the sound or subtitles: that has the keys, and the rest keeps clear.
     val busy = controlsOpen || controller.adjusting != null
-    LaunchedEffect(busy) { if (!busy) runCatching { focus.requestFocus() } }
+    // (And taken back when the backup player goes, which had them.)
+    LaunchedEffect(busy, covered) { if (!busy && !covered) runCatching { focus.requestFocus() } }
 
     // Skip intro / recap and an early Up next, from TheIntroDB's timings.
     // Asked again once the length is known (SkipDB matches timings to the file's length).
@@ -596,10 +623,13 @@ private fun VodLayer(
             .fillMaxSize()
             .focusRequester(focus)
             .onKeyEvent { event ->
-                if (busy || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (busy) return@onKeyEvent false
+                if (mediaKey(event, controller)) return@onKeyEvent true
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     // OK opens the controls (pause, skip, subtitles, audio, next episode).
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    // (Once a press: held, it could skip an intro, open the controls and pause, one after the other.)
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (event.nativeKeyEvent.repeatCount > 0) true else {
                         when {
                             controller.status == PlaybackStatus.Failed -> controller.retry()
                             controller.status is PlaybackStatus.UpNext || controller.status is PlaybackStatus.StillWatching || upNext -> controller.skipEpisode(+1)
@@ -608,29 +638,23 @@ private fun VodLayer(
                         }
                         true
                     }
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        controller.togglePause()
-                        true
-                    }
-                    Key.MediaNext -> {
-                        controller.skipEpisode(+1)
-                        true
-                    }
-                    Key.MediaPrevious -> {
-                        controller.skipEpisode(-1)
-                        true
-                    }
                     // Catch-up can only be asked for from a whole minute, so its quick skips are a minute.
-                    Key.DirectionLeft, Key.MediaRewind -> {
-                        controller.seekBy(if (item.catchup) -60_000L else -SKIP_MILLIS)
+                    Key.DirectionLeft -> {
+                        controller.seekBy(if (item.catchup) -CATCHUP_SKIP_MILLIS else -SKIP_MILLIS)
                         true
                     }
-                    Key.DirectionRight, Key.MediaFastForward -> {
-                        controller.seekBy(if (item.catchup) 60_000L else SKIP_MILLIS)
+                    Key.DirectionRight -> {
+                        controller.seekBy(if (item.catchup) CATCHUP_SKIP_MILLIS else SKIP_MILLIS)
                         true
                     }
                     Key.DirectionUp, Key.DirectionDown, Key.Info -> {
-                        controlsOpen = true
+                        if (event.key == Key.DirectionUp && controller.status is PlaybackStatus.StillWatching) {
+                            // Carry on with this one: to its very end, rather than straight on to the next again.
+                            upNextDismissed = true
+                            controller.togglePause()
+                        } else {
+                            controlsOpen = true
+                        }
                         true
                     }
                     else -> false
@@ -976,7 +1000,7 @@ private fun StatusMessage(
         PlaybackStatus.NoChannels -> "No live channels yet.\nAdd a playlist in Settings › Playlists."
         PlaybackStatus.Finished -> "Finished · Back to return"
         is PlaybackStatus.UpNext -> "Next: ${status.title} in ${status.seconds} s\nOK to play now · Back to stop"
-        is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Play to carry on with this one · Back to stop"
+        is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Up to carry on with this one · Back to stop"
         is PlaybackStatus.LiveIdle -> "Still watching ${status.channel}?\nStopped after ${status.hours} hours without a press of the remote, to save your connection. OK to carry on"
         PlaybackStatus.Idle, PlaybackStatus.Playing -> null
     } ?: return
@@ -1020,16 +1044,56 @@ private fun ChannelListOverlay(
 ) {
     val colors = AppTheme.colors
     var showGroups by remember { mutableStateOf(false) }
-    val channels = controller.visibleChannels
+    val listed = controller.visibleChannels
+    // Favourites taken off while looking at Favourites stay in the list (without their star) until another
+    // group is chosen or it's closed, so the highlight keeps its place and a slip can be put right.
+    val favouritesSeen = remember(controller.group, showGroups) { HashSet<String>() }
+    val lineup = controller.lineup
+    val channels = remember(listed, favouritesSeen, lineup) {
+        if (controller.group == FAVOURITES_GROUP) {
+            favouritesSeen += listed.map { it.key }
+            if (listed.size == favouritesSeen.size) listed
+            else app.tvplayer.data.FavouriteOrder.sort(lineup.channels.filter { it.key in favouritesSeen })
+        } else {
+            listed
+        }
+    }
     val currentKey = controller.current?.key
     val startIndex = remember(channels) { channels.indexOfFirst { it.key == currentKey }.coerceAtLeast(0) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (startIndex - 3).coerceAtLeast(0))
     val itemFocus = remember { FocusRequester() }
 
+    // What's on now: read for the rows showing and a few either side, all at once, and again each minute.
+    var onNow by remember { mutableStateOf(emptyMap<Pair<Long, String>, ProgrammeEntity>()) }
+    var minute by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(ON_NOW_MILLIS)
+            minute++
+        }
+    }
+    LaunchedEffect(channels, minute) {
+        val read = HashSet<Pair<Long, String>>()
+        fun unread(from: Int, to: Int) = channels.subList(from.coerceIn(0, channels.size), to.coerceIn(0, channels.size))
+            .filter { channel -> channel.guideId?.let { (channel.playlistId to it) !in read } == true }
+        snapshotFlow { listState.firstVisibleItemIndex to listState.layoutInfo.visibleItemsInfo.size }.collect { (first, shown) ->
+            // (Before it's been laid out, about a screenful.)
+            val last = first + if (shown > 0) shown else 12
+            if (unread(first - 3, last + 3).isEmpty()) return@collect
+            val wanted = unread(first - 12, last + 12)
+            val found = controller.nowOnAll(wanted)
+            val ids = wanted.mapTo(HashSet()) { it.playlistId to it.guideId!! }
+            read += ids
+            // (One that has finished with nothing after it goes too.)
+            onNow = onNow - ids + found
+        }
+    }
+
     BackHandler { if (showGroups) showGroups = false else onDismiss() }
 
     // Put focus on the channel that is playing (or the first in a newly chosen group).
-    LaunchedEffect(channels, showGroups) {
+    // (Not each time the list itself changes: he may be part-way down it.)
+    LaunchedEffect(controller.group, showGroups, channels.isEmpty()) {
         if (!showGroups && channels.isNotEmpty()) {
             listState.scrollToItem((startIndex - 3).coerceAtLeast(0))
             withFrameNanos { }
@@ -1040,6 +1104,7 @@ private fun ChannelListOverlay(
     Row(
         modifier = modifier
             .fillMaxHeight()
+            .onPreviewKeyEvent { event -> mediaKey(event, controller) }
             .background(Brush.horizontalGradient(listOf(Color.Transparent, colors.scrim, colors.scrim)))
             .padding(start = 60.dp, end = 32.dp, top = 24.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1064,7 +1129,7 @@ private fun ChannelListOverlay(
         ) {
             Label(text = groupLabel(controller.group), style = AppType.headline)
             Label(
-                text = "${channels.size} channels · Left for groups · Right to add or remove a favourite",
+                text = "${listed.size} channels · Left for groups · Right to add or remove a favourite",
                 style = AppType.caption,
                 color = colors.textDim,
             )
@@ -1094,9 +1159,9 @@ private fun ChannelListOverlay(
                 itemsIndexed(channels, key = { _, channel -> channel.key }) { index, channel ->
                     ChannelRow(
                         channel = channel,
-                        controller = controller,
                         playing = channel.key == currentKey,
                         favourite = channel.key in controller.favourites,
+                        onNow = channel.guideId?.let { onNow[channel.playlistId to it] },
                         onClick = { onPick(channel) },
                         modifier = Modifier
                             .onPreviewKeyEvent { event ->
@@ -1115,16 +1180,13 @@ private fun ChannelListOverlay(
 @Composable
 private fun ChannelRow(
     channel: LineupChannel,
-    controller: LivePlayerController,
     playing: Boolean,
     favourite: Boolean,
+    onNow: ProgrammeEntity?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
-    val onNow by produceState<ProgrammeEntity?>(initialValue = null, channel.key) {
-        value = controller.nowOn(channel)
-    }
     FocusSurface(
         onClick = onClick,
         modifier = modifier
@@ -1151,10 +1213,9 @@ private fun ChannelRow(
             Column(modifier = Modifier.weight(1f)) {
                 Label(text = if (favourite) "★ ${channel.name}" else channel.name, style = AppType.title)
                 val group = channel.group
-                val programme = onNow
                 when {
-                    programme != null -> Label(
-                        text = programme.title,
+                    onNow != null -> Label(
+                        text = onNow.title,
                         style = AppType.caption,
                         color = if (playing) colors.accent else colors.textDim,
                     )
@@ -1236,7 +1297,11 @@ private const val NOTICE_MILLIS = 3_000L
 /** A second Right within this long of the first jumps back to the last channel. */
 private const val AGAIN_MILLIS = 4_000L
 private const val LOADING_DELAY_MILLIS = 600L
+/** How often the channel list looks again at what's on. */
+private const val ON_NOW_MILLIS = 60_000L
 private const val SKIP_MILLIS = 10_000L
+private const val CATCHUP_SKIP_MILLIS = 60_000L
+private const val LIVE_SKIP_MILLIS = 30_000L
 
 private const val UP_NEXT_SECONDS = 10
 

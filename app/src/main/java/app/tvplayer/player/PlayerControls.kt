@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -88,6 +89,7 @@ private enum class Panel { NONE, SUBTITLES, AUDIO, FIND, STREAMS, PICTURE, SPEED
  * rewind, fast-forward, back to live, subtitles, audio, and channels or the next episode.
  * They hide themselves after a few seconds without a key press (unless paused or a menu is open).
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun PlayerControls(
     controller: LivePlayerController,
@@ -169,8 +171,20 @@ fun PlayerControls(
         modifier = modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) touched++
-                false
+                val pressed = event.type == KeyEventType.KeyDown
+                if (pressed) touched++
+                when {
+                    mediaKey(event, controller) -> true
+                    // The remote's channel keys change channel from here too.
+                    live && (event.key == Key.ChannelUp || event.key == Key.ChannelDown) -> {
+                        if (pressed) {
+                            onHide()
+                            controller.zap(if (event.key == Key.ChannelUp) +1 else -1)
+                        }
+                        true
+                    }
+                    else -> false
+                }
             },
     ) {
         Column(
@@ -195,8 +209,10 @@ fun PlayerControls(
                 behind = behind,
                 startClock = controller.vod?.catchupPlan?.startMs,
                 focusRequester = timelineFocus,
+                playFocus = playFocus,
                 speed = controller.speed,
                 onSeek = { controller.seekToMedia(it, settled = true) },
+                onPlayPause = { controller.togglePause() },
             )
             // Two rows: playing (rewind, pause, forward) and, one press down, everything else. Each scrolls
             // sideways if it doesn't fit, so nothing is ever off the edge.
@@ -274,7 +290,8 @@ fun PlayerControls(
                                 }
                                 // OK again pauses (above, when the button is let go).
                                 Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                    okPressed = true
+                                    // (Not the repeats of the OK that opened the controls, still held.)
+                                    if (event.nativeKeyEvent.repeatCount == 0) okPressed = true
                                     true
                                 }
                                 else -> false
@@ -369,7 +386,18 @@ fun PlayerControls(
                     .width(360.dp)
                     // Frosted glass over the picture (solid enough that the buttons behind don't show through the words).
                     .glass(colors.groundBottom, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp), solid = 0.95f)
-                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                    // The highlight stays in here until something's chosen or Back closes it: past the last row it
+                    // went to buttons hidden underneath, where OK pressed them unseen.
+                    .focusProperties {
+                        exit = { direction ->
+                            when (direction) {
+                                FocusDirection.Left, FocusDirection.Right, FocusDirection.Up, FocusDirection.Down -> FocusRequester.Cancel
+                                else -> FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup(),
             ) {
                 when (panel) {
                     Panel.SUBTITLES -> Column(
@@ -455,9 +483,13 @@ private fun Timeline(
     /** For catch-up: the programme's start, so the marker can show the time of day. */
     startClock: Long?,
     focusRequester: FocusRequester,
+    /** Pause: where Down goes, not whichever button is under the middle of the bar. */
+    playFocus: FocusRequester,
     /** How fast it's playing, for when it will end. */
     speed: Float = 1f,
     onSeek: (Long) -> Unit,
+    /** OK, with no jump waiting to be made. */
+    onPlayPause: () -> Unit,
 ) {
     val colors = AppTheme.colors
     if (live && !seekable) {
@@ -486,6 +518,7 @@ private fun Timeline(
             .fillMaxWidth()
             .height(22.dp)
             .focusRequester(focusRequester)
+            .focusProperties { down = playFocus }
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || duration <= 0) return@onPreviewKeyEvent false
@@ -508,9 +541,12 @@ private fun Timeline(
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        pending?.takeIf { !jumped[0] }?.let {
+                        val target = pending
+                        if (target == null) {
+                            if (repeat == 0) onPlayPause()
+                        } else if (!jumped[0]) {
                             jumped[0] = true
-                            onSeek(it)
+                            onSeek(target)
                         }
                         true
                     }
@@ -1082,12 +1118,20 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
             message = e.message ?: "The search didn't work."
         }
     }
-    LaunchedEffect(results) { if (!results.isNullOrEmpty()) runCatching { focus.requestFocus() } }
+    LaunchedEffect(results) {
+        if (results.isNullOrEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Label(text = "OpenSubtitles", style = AppType.headline, modifier = Modifier.padding(bottom = 4.dp))
-        message?.let { Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3) }
         val list = results.orEmpty()
+        message?.let {
+            // (With nothing to choose yet, the keys wait here rather than going to the buttons underneath.)
+            val waiting = if (list.isEmpty()) Modifier.focusRequester(focus).focusable() else Modifier
+            Label(text = it, style = AppType.body, color = colors.accent, maxLines = 3, modifier = waiting)
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(list) { index, result ->
                 FocusSurface(

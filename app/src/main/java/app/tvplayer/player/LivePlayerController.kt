@@ -26,6 +26,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import app.tvplayer.core.player.KeptTrack
 import app.tvplayer.core.player.PictureRescue
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -190,7 +191,6 @@ class LivePlayerController(
             val replacement = next.copy(alternatives = item.alternatives.drop(1))
             queue = queue.map { if (it.url == item.url) replacement else it }
             vod = replacement
-            attempt = 0
             quietRetries = 0
             shortEnds = 0
             askedForRest = false
@@ -639,11 +639,29 @@ class LivePlayerController(
         val key = titleKey() ?: return
         val name = if (type == C.TRACK_TYPE_AUDIO) AUDIO else SUBS
         val format = option?.group?.getTrackFormat(option.index)
-        val value = if (format == null) OFF else format.language.orEmpty() + SEP + format.label.orEmpty()
+        val value = if (option == null || format == null) OFF else describe(format, place(player.currentTracks.groups.filter { it.type == type }, option.group, option.index))
+            .save(sound = type == C.TRACK_TYPE_AUDIO)
         titlePrefs.edit().putString(name + key, value).apply()
     }
 
-    /** Chooses the audio and subtitles kept for what's playing, as each kind of track turns up. */
+    /** Which of a kind's tracks this is, counting along them all. */
+    private fun place(groups: List<Tracks.Group>, group: Tracks.Group?, index: Int): Int =
+        groups.indexOf(group).let { at -> if (at < 0) -1 else groups.take(at).sumOf { it.length } + index }
+
+    private fun describe(format: Format, place: Int) = KeptTrack(
+        language = format.language.orEmpty(),
+        label = format.label.orEmpty(),
+        kind = format.sampleMimeType.orEmpty(),
+        channels = format.channelCount.coerceAtLeast(0),
+        roles = format.roleFlags,
+        place = place,
+        forced = format.isForced(),
+        written = format.sampleMimeType !in PICTURE_SUBTITLES,
+    )
+
+    /** Only the lines in another language, which a film can carry beside the full subtitles. */
+    private fun Format.isForced() = selectionFlags and C.SELECTION_FLAG_FORCED != 0 || label?.contains("forced", ignoreCase = true) == true
+
     /** The written subtitles to use instead of a selected picture track in the same language, if any. */
     private fun preferWritten(groups: List<Tracks.Group>): Pair<Tracks.Group, Int>? {
         var selected: Format? = null
@@ -652,7 +670,7 @@ class LivePlayerController(
         if (picked.sampleMimeType !in PICTURE_SUBTITLES) return null
         for (group in groups) for (i in 0 until group.length) {
             val format = group.getTrackFormat(i)
-            if (group.isTrackSupported(i) && format.sampleMimeType !in PICTURE_SUBTITLES && format.language == picked.language) return group to i
+            if (group.isTrackSupported(i) && format.sampleMimeType !in PICTURE_SUBTITLES && format.language == picked.language && format.isForced() == picked.isForced()) return group to i
         }
         return null
     }
@@ -660,6 +678,7 @@ class LivePlayerController(
     /** (The player puts a number in front of the marks it's given.) */
     private fun Format.isAdded(mark: String) = id == mark || id?.endsWith(":$mark") == true
 
+    /** Chooses the audio and subtitles kept for what's playing, as each kind of track turns up. */
     private fun applyRememberedTracks(tracks: Tracks) {
         val key = titleKey() ?: return
         val params = player.trackSelectionParameters.buildUpon()
@@ -695,19 +714,14 @@ class LivePlayerController(
                 }
                 continue
             }
-            val language = saved.substringBefore(SEP)
-            val label = saved.substringAfter(SEP, "")
+            val kept = KeptTrack.read(saved)
             var best: Pair<Tracks.Group, Int>? = null
             var bestScore = 0
             for (group in groups) {
                 for (i in 0 until group.length) {
                     if (!group.isTrackSupported(i)) continue
-                    val format = group.getTrackFormat(i)
-                    var score = 0
-                    if (language.isNotEmpty() && format.language.equals(language, ignoreCase = true)) score += 4
-                    if (label.isNotEmpty() && format.label == label) score += 2
-                    // Between equals, written subtitles (styled as set) over pictures of text.
-                    if (score > 0 && type == C.TRACK_TYPE_TEXT && format.sampleMimeType !in PICTURE_SUBTITLES) score += 1
+                    val track = describe(group.getTrackFormat(i), place(groups, group, i))
+                    val score = if (type == C.TRACK_TYPE_AUDIO) kept.soundMatch(track) else kept.subtitleMatch(track)
                     if (score > bestScore) {
                         bestScore = score
                         best = group to i
@@ -755,8 +769,13 @@ class LivePlayerController(
             sleepAt = null
             return
         }
-        val at = System.currentTimeMillis() + minutes * 60_000L
+        sleepUntil(System.currentTimeMillis() + minutes * 60_000L)
+    }
+
+    private fun sleepUntil(at: Long) {
         sleepAt = at
+        sleepJob?.cancel()
+        sleepWarning = false
         sleepJob = scope.launch {
             delay((at - System.currentTimeMillis() - 60_000L).coerceAtLeast(0))
             sleepWarning = true
@@ -789,6 +808,7 @@ class LivePlayerController(
                 androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
                 boxPicture.showsFourK
                 offline()
+                filmHttp()
             }
         }
         if (!stopped) player
@@ -813,8 +833,6 @@ class LivePlayerController(
             scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
             scope.launch { settings.backupPlayer.collect { backupAllowed = it } }
             scope.launch { settings.askStillWatching.collect { askStillWatching = it } }
-            scope.launch { settings.soundLanguage.collect { soundLanguage = it } }
-            scope.launch { settings.subtitlesShown.collect { subtitlesShown = it } }
             scope.launch { settings.liveIdleHours.collect { liveIdleHours = it } }
             // Follows the setting, whether it's changed here or in Settings › Player.
             scope.launch {
@@ -869,6 +887,34 @@ class LivePlayerController(
 
     init {
         scope.launch { channels.favouriteKeys.collect { favourites = it } }
+        // (Not left until the player is made: the first thing played would start before they were known.)
+        scope.launch {
+            settings.soundLanguage.collect {
+                // (Told again whenever any setting is saved: only a new choice matters.)
+                if (it != soundLanguage) {
+                    soundLanguage = it
+                    languagesChanged()
+                }
+            }
+        }
+        scope.launch {
+            settings.subtitlesShown.collect {
+                // (Told again whenever any setting is saved: only a new choice matters.)
+                if (it != subtitlesShown) {
+                    subtitlesShown = it
+                    languagesChanged()
+                }
+            }
+        }
+    }
+
+    /** The languages chosen in Settings, for what's already playing too. (A track chosen by hand stays.) */
+    private fun languagesChanged() {
+        if (tracksFor == null || !made.isInitialized()) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(soundLanguage.ifEmpty { null })
+            .setPreferredTextLanguage(subtitlesShown.ifEmpty { null })
+            .build()
     }
 
     fun toggleFavourite(channel: LineupChannel) {
@@ -1024,6 +1070,7 @@ class LivePlayerController(
         backupTriedFor = null
         savedPlace = null
         playedUrl = null
+        decoderFailedFor = null
         quietRetries = 0
         shortEnds = 0
         askedForRest = false
@@ -1234,6 +1281,16 @@ class LivePlayerController(
         // Carrying on with this one after being asked whether anyone's still watching.
         if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
         controlsToken++
+    }
+
+    /** The remote's Play key: only ever plays. */
+    fun play() {
+        if (paused || status is PlaybackStatus.LiveIdle) togglePause()
+    }
+
+    /** The remote's Pause key: only ever pauses. */
+    fun pause() {
+        if (!paused && status !is PlaybackStatus.LiveIdle) togglePause()
     }
 
     /** Whether live TV can be rewound and fast-forwarded right now. */
@@ -2152,8 +2209,9 @@ class LivePlayerController(
         }
     }
 
-    /** What's on [channel] now, for the channel list. */
-    suspend fun nowOn(channel: LineupChannel): ProgrammeEntity? = channels.nowAndNext(channel).firstOrNull()
+    /** What's on now on several channels, for the channel list, by playlist and guide id. */
+    suspend fun nowOnAll(list: List<LineupChannel>): Map<Pair<Long, String>, ProgrammeEntity> =
+        app.tvplayer.ui.components.attempt { channels.nowOnAll(list.map { it.playlistId to it.guideId }) }.getOrDefault(emptyMap())
 
     /** Keeps [nowNext] up to date for as long as [channel] is playing. */
     private fun followGuide(channel: LineupChannel) {
@@ -2268,6 +2326,9 @@ class LivePlayerController(
     /** The app came back: pick the stream up again at the live point. */
     fun onStart() {
         awakeSince = android.os.SystemClock.uptimeMillis()
+        // The sleep timer doesn't count while the box itself is asleep. Its time has gone by: that was last
+        // night's. Otherwise it's set again for what's left.
+        sleepAt?.let { at -> if (at <= System.currentTimeMillis()) cancelSleep() else sleepUntil(at) }
         if (!stopped) return
         stopped = false
         // The backup player carries on by itself.
@@ -2925,21 +2986,54 @@ class LivePlayerController(
      */
     private suspend fun waitForFilm(wait: Long) {
         fun come() = maxOf(player.bufferedPosition, 0L) to (loads.allocator.totalBytesAllocated)
-        var waited = 0L
         var before = come()
+        var waited = minOf(wait, FIRST_LOOK_MILLIS)
+        var lookedAt = 0L
+        var dark = 0L
+        delay(waited)
         while (true) {
-            delay(wait)
-            // (Paused, there's nobody waiting for it.)
-            while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
             if (state != Player.STATE_BUFFERING && state != Player.STATE_IDLE) return
-            waited += wait
-            val now = come()
-            val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
-            before = now
-            if (coming && waited < SLOW_FILM_MILLIS) continue
-            return recover(CopyFailure.SILENT)
+            // (Paused, there's nobody waiting for it.)
+            if (player.playWhenReady) {
+                // Plenty has come and none of it shows: it's the decoder that's stuck, not the connection.
+                if (state == Player.STATE_BUFFERING && pictureWaiting()) dark += TICK_MILLIS
+                if (dark >= FILM_STUCK_MILLIS) return noFilmPicture("loaded, but the decoder gave nothing")
+                if (waited - lookedAt >= wait) {
+                    lookedAt = waited
+                    val now = come()
+                    val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
+                    before = now
+                    if (!coming || waited >= SLOW_FILM_MILLIS) return recover(CopyFailure.SILENT)
+                }
+                waited += TICK_MILLIS
+            }
+            delay(TICK_MILLIS)
         }
+    }
+
+    /** Whether a film has a picture this box should be able to show, and some of it loaded, but none has been seen. */
+    private fun pictureWaiting(): Boolean = !firstFrameSeen && player.bufferedPosition - player.currentPosition >= 3_000 &&
+        player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected && it.isSupported }
+
+    /** The film whose decoder has failed once part-way: it's given one more go. */
+    private var decoderFailedFor: String? = null
+
+    /**
+     * The box's decoder gave up on a film's picture: asking the provider for it again won't help, so the next
+     * way of showing it is tried at once. (Once per film, if it had been showing, it's simply started again.)
+     */
+    private fun decoderGaveUp(error: PlaybackException): Boolean {
+        val item = vod ?: return false
+        if (error.errorCode !in DECODER_ERRORS || error !is androidx.media3.exoplayer.ExoPlaybackException) return false
+        if (!MimeTypes.isVideo(error.rendererFormat?.sampleMimeType) || player.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return false
+        if (firstFrameSeen && decoderFailedFor != item.url) {
+            decoderFailedFor = item.url
+            return false
+        }
+        cancelRecovery()
+        noFilmPicture("the decoder failed")
+        return true
     }
 
     private var idleJob: Job? = null
@@ -3014,7 +3108,8 @@ class LivePlayerController(
             while (isActive) {
                 delay(1_000)
                 val counters = player.videoDecoderCounters
-                val shouldMove = player.playbackState == Player.STATE_READY && player.playWhenReady &&
+                // (Not while the voice assistant has the sound: the player waits for it, and nothing's stuck.)
+                val shouldMove = player.isPlaying &&
                     status == PlaybackStatus.Playing && player.videoFormat != null &&
                     // Before there's been a picture at all, [watchForPicture] and [watchForFilmPicture] decide.
                     // (Nudging it then kept starting their wait again, and a film sat black for ever.)
@@ -3080,7 +3175,7 @@ class LivePlayerController(
         val unit = java.util.concurrent.TimeUnit.SECONDS
         return http.newBuilder().readTimeout(seconds.toLong(), unit).connectTimeout(8, unit).build().also { filmClient = seconds to it }
     }
-    private var filmClient: Pair<Int, OkHttpClient>? = null
+    @Volatile private var filmClient: Pair<Int, OkHttpClient>? = null
 
     private fun sourceFor(
         url: String,
@@ -3209,8 +3304,8 @@ class LivePlayerController(
     }
 
     private inner class Listener : Player.Listener {
-        /** Word of the last channel, while the next is being fetched. */
-        private val old: Boolean get() = handingOver && vod == null
+        /** Word of the last thing played, while what's been chosen is being fetched. */
+        private val old: Boolean get() = coming
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (old) return
@@ -3269,6 +3364,7 @@ class LivePlayerController(
                 return
             }
             noteTrouble(error)
+            if (decoderGaveUp(error)) return
             // Not there at all; or not video, twice running (a busy provider can answer with a page of text once).
             // Part-way through something that was playing, it's asked for again first.
             val dead = vod != null && !begun &&
@@ -3350,7 +3446,7 @@ class LivePlayerController(
         const val COPY = "copy|"
         const val SUBS = "subs|"
         const val OFF = "off"
-        const val SEP = "\u0001"
+        const val SEP = KeptTrack.SEP
         const val MAX_BOOST_DB = 12
         const val PICK = "pick|"
         const val SEEN = "seen|"
@@ -3363,6 +3459,19 @@ class LivePlayerController(
         /** The longest a film that's still coming in is waited for before it's asked for again. */
         const val SLOW_FILM_MILLIS = 45_000L
         const val FILM_SILENCE_SECONDS = 12
+
+        /** How long a film's picture can be loaded without any of it showing, and how soon and often that's looked at. */
+        const val FILM_STUCK_MILLIS = 6_000L
+        const val FIRST_LOOK_MILLIS = 4_000L
+        const val TICK_MILLIS = 500L
+
+        /** (Not a decoder taken by another app: that one comes back.) */
+        val DECODER_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        )
 
         /** The same for a picture the box says it can't decode: just long enough to be sure. */
         const val FILM_HOPELESS_MILLIS = 1_000L
