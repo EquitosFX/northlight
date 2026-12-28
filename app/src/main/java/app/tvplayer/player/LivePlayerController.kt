@@ -2759,11 +2759,35 @@ class LivePlayerController(
         // (Settings › Player › Picture stops).
         val wait = StallWait.saved(context).millis
         stallJob = scope.launch {
+            if (vod != null) return@launch waitForFilm(wait)
             delay(wait)
             // Paused before it had loaded: there's nobody waiting for it yet.
             while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
             if (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) recover(CopyFailure.SILENT)
+        }
+    }
+
+    /**
+     * A film, episode or past programme that's loading. One that's still coming in, if slowly, is given longer:
+     * throwing away what had come and asking again only put it back to nothing.
+     */
+    private suspend fun waitForFilm(wait: Long) {
+        fun come() = maxOf(player.bufferedPosition, 0L) to (loads.allocator.totalBytesAllocated)
+        var waited = 0L
+        var before = come()
+        while (true) {
+            delay(wait)
+            // (Paused, there's nobody waiting for it.)
+            while (!player.playWhenReady) delay(1_000)
+            val state = player.playbackState
+            if (state != Player.STATE_BUFFERING && state != Player.STATE_IDLE) return
+            waited += wait
+            val now = come()
+            val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
+            before = now
+            if (coming && waited < SLOW_FILM_MILLIS) continue
+            return recover(CopyFailure.SILENT)
         }
     }
 
@@ -2894,6 +2918,19 @@ class LivePlayerController(
         }
     }
 
+    /**
+     * For films: a connection that goes silent is given up on in seconds rather than a minute, so the player
+     * carries on from the same byte over a new one while what it has loaded still plays. (Never sooner than a
+     * stopped picture is, in Settings, so a provider that's slow to answer is waited for as before.)
+     */
+    private fun filmHttp(): OkHttpClient {
+        val seconds = maxOf(FILM_SILENCE_SECONDS, StallWait.saved(context).seconds)
+        filmClient?.let { (of, client) -> if (of == seconds) return client }
+        val unit = java.util.concurrent.TimeUnit.SECONDS
+        return http.newBuilder().readTimeout(seconds.toLong(), unit).connectTimeout(8, unit).build().also { filmClient = seconds to it }
+    }
+    private var filmClient: Pair<Int, OkHttpClient>? = null
+
     private fun sourceFor(
         url: String,
         userAgent: String?,
@@ -2902,7 +2939,11 @@ class LivePlayerController(
         /** For catch-up: how much of the programme there is, so it needn't be looked up before playing. */
         catchupLength: Long? = null,
     ): MediaSource {
-        val calls = if (catchupLength == null) http else okhttp3.Call.Factory { request -> http.newCall(request).also(catchupCalls::add) }
+        val calls: okhttp3.Call.Factory = when {
+            catchupLength != null -> okhttp3.Call.Factory { request -> http.newCall(request).also(catchupCalls::add) }
+            vod != null -> filmHttp()
+            else -> http
+        }
         val data = OkHttpDataSource.Factory(calls).setUserAgent(userAgent ?: USER_AGENT)
         referrer?.let { data.setDefaultRequestProperties(mapOf("Referer" to it)) }
 
@@ -3178,6 +3219,10 @@ class LivePlayerController(
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
         const val FILM_NO_PICTURE_MILLIS = 8_000L
+
+        /** The longest a film that's still coming in is waited for before it's asked for again. */
+        const val SLOW_FILM_MILLIS = 45_000L
+        const val FILM_SILENCE_SECONDS = 12
 
         /** The same for a picture the box says it can't decode: just long enough to be sure. */
         const val FILM_HOPELESS_MILLIS = 1_000L
