@@ -11,6 +11,7 @@ import app.tvplayer.core.sync.SyncMerge
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.FavouriteEntity
 import app.tvplayer.data.db.ProgressEntity
+import app.tvplayer.ui.components.attempt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.map
@@ -47,6 +49,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Another of the viewer's boxes, found on the home network. */
 data class SyncPeer(val name: String, val host: String, val port: Int, val lastSynced: Long? = null)
@@ -116,6 +119,31 @@ class SyncRepository(
         nudges.value++
     }
 
+    /** Bumps when the network's discovery finds a box, which may be one already synced with. */
+    private val arrivals = MutableStateFlow(0)
+
+    private val leaving = AtomicInteger()
+    @Volatile private var lastLeft: Pair<String, Long>? = null
+
+    /**
+     * A film or episode was paused or stopped at [positionMs]: the other boxes hear once, about now, so
+     * it can be picked up there. (While it plays, its place only goes with the regular sync.) Pausing and
+     * then stopping at the same place counts once. It has its own job, not [run]'s, because leaving
+     * Skyfall in the middle of a film ends [run] at that very moment.
+     */
+    fun placeLeft(url: String, positionMs: Long) {
+        val code = codeState.value ?: return
+        val place = url to positionMs
+        if (place == lastLeft) return
+        lastLeft = place
+        val turn = leaving.incrementAndGet()
+        scope.launch {
+            // The place itself is saved in this time, and only the last of several quick presses counts.
+            delay(PLACE_SETTLE_MILLIS)
+            if (turn == leaving.get() && codeState.value == code) syncAll(SyncLock(code))
+        }
+    }
+
     /**
      * While Skyfall is open: offers this box to the others, finds them, and syncs every couple of
      * minutes and soon after any change. Returns when cancelled (Skyfall closed or syncing turned off).
@@ -139,17 +167,27 @@ class SyncRepository(
                 val nsd = runCatching { context.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
                 val registration = nsd?.let { register(it, server.localPort, syncLock.group) }
                 val discovery = nsd?.let { discover(it, syncLock.group) }
-                // Changes here: favourites, their order, My list, Continue watching.
+                // Changes here: favourites, their order, My list, Continue watching. What each holds to begin
+                // with is dropped: the sync at opening (below) takes that.
                 launch {
                     merge(
-                        channels.favouriteKeys.map { 0 },
-                        myList.watchlist.map { 0 },
-                        FavouriteOrder.order.map { 0 },
-                        db.progress().observeRecent().map { 0 },
-                    ).drop(4).debounce(CHANGE_SETTLE_MILLIS).collect { if (System.currentTimeMillis() - appliedAt > CHANGE_SETTLE_MILLIS) nudge() }
+                        db.favourites().observeKeys().distinctUntilChanged().drop(1),
+                        myList.watchlist.drop(1),
+                        FavouriteOrder.order.drop(1),
+                        // Which titles, not how far through: a film saves its place every ten seconds, and
+                        // each save would otherwise be a sync on every box. In any order, or two boxes both
+                        // playing would keep setting each other off.
+                        channels.continueWatching.map { list -> list.mapTo(HashSet()) { it.url } }.distinctUntilChanged().drop(1),
+                    ).debounce(CHANGE_SETTLE_MILLIS)
+                        // Not what a sync has just brought in (heard of a moment after it was written).
+                        .collect { if (System.currentTimeMillis() - appliedAt > CHANGE_SETTLE_MILLIS + ECHO_MILLIS) nudge() }
+                }
+                // (Both start with a value that isn't a request.)
+                launch {
+                    nudges.drop(1).debounce(1_000).collect { syncAll(syncLock) }
                 }
                 launch {
-                    nudges.debounce(1_000).collect { syncAll(syncLock) }
+                    arrivals.drop(1).debounce(1_000).collect { syncAll(syncLock, newcomersOnly = true) }
                 }
                 try {
                     while (isActive) {
@@ -221,10 +259,10 @@ class SyncRepository(
                     val host = info.host?.hostAddress
                     if (host != null && info.serviceName != ownName) {
                         val name = info.serviceName.split(' ', limit = 3).getOrNull(2).orEmpty().ifBlank { "Another box" }
-                        val found = SyncPeer(name, host, info.port)
+                        val found = SyncPeer(name, host, info.port, peerState.value.firstOrNull { it.host == host }?.lastSynced)
                         peerState.value = (peerState.value.filterNot { it.host == host } + found).sortedBy { it.name }
                         rememberPeer(found)
-                        nudge()
+                        arrivals.value++
                     }
                     done.countDown()
                 }
@@ -246,19 +284,30 @@ class SyncRepository(
 
     // ---- Swapping changes ----
 
-    private suspend fun syncAll(syncLock: SyncLock) = withContext(Dispatchers.IO) {
+    /** One sync at a time, however many things ask for one. */
+    private val syncing = Mutex()
+
+    /** Syncs with every box known, or ([newcomersOnly]) just those not synced with in the last couple of minutes. */
+    private suspend fun syncAll(syncLock: SyncLock, newcomersOnly: Boolean = false) = syncing.withLock {
+        withContext(Dispatchers.IO) { syncEach(syncLock, newcomersOnly) }
+    }
+
+    private suspend fun syncEach(syncLock: SyncLock, newcomersOnly: Boolean) {
+        val now = System.currentTimeMillis()
         val targets = (peerState.value + knownPeers()).distinctBy { it.host }
+            .filterNot { newcomersOnly && it.lastSynced != null && now - it.lastSynced in 0..EVERY_MILLIS }
         if (targets.isEmpty()) {
+            // Found by the network, but the sync at opening had already been to them.
+            if (newcomersOnly) return
             statusState.value = "Looking for your other boxes… Turn on syncing with this code on them too."
-            return@withContext
+            return
         }
         var reached = 0
         for (peer in targets) {
-            val ok = runCatching { exchangeWith(peer, syncLock) }.getOrDefault(false)
+            val ok = attempt { exchangeWith(peer, syncLock) }.getOrDefault(false)
             if (ok) {
                 reached++
-                val now = System.currentTimeMillis()
-                val updated = peer.copy(lastSynced = now)
+                val updated = peer.copy(lastSynced = System.currentTimeMillis())
                 peerState.value = (peerState.value.filterNot { it.host == peer.host } + updated).sortedBy { it.name }
             }
         }
@@ -346,9 +395,10 @@ class SyncRepository(
         val favourites = db.favourites().allKeys().mapNotNull { portable(it, tags) }.associateWith { "" }
         val order = FavouriteOrder.order.value.mapNotNull { portable(it, tags) }
         val list = myList.watchlist.value.associate { it.key to MyListJson.encodeWatchlist(listOf(it)) }
-        val progress = db.progress().all().associate { it.url to encodeProgress(it) }
+        val places = db.progress().all()
+        val progress = places.associate { it.url to encodeProgress(it) }
         val addedAt = myList.watchlist.value.associate { it.key to it.addedAt }
-        val updatedAt = db.progress().all().associate { it.url to it.updatedAt }
+        val updatedAt = places.associate { it.url to it.updatedAt }
         val week = now - PRUNE_MILLIS
         val state = State(
             favourites = SyncMerge.prune(SyncMerge.stamp(load("favourites"), favourites, now, owns = owns), week),
@@ -416,6 +466,8 @@ class SyncRepository(
                 db.progress().delete(url)
             }
         }
+        // Again now it's all written: on a slow box that can take a while.
+        appliedAt = System.currentTimeMillis()
     }
 
     private fun encodeProgress(p: ProgressEntity): String = buildJsonArray {
@@ -442,19 +494,27 @@ class SyncRepository(
         )
     }.getOrNull()
 
-    private fun load(name: String): Map<String, SyncEntry> = runCatching {
-        SyncMerge.decode(SyncMerge.parse(File(dir, "$name.json").readText()))
-    }.getOrDefault(emptyMap())
+    /** What each file holds, so one is read once and written only when it changes. Used under [lock]. */
+    private val kept = HashMap<String, Map<String, SyncEntry>>()
+
+    private fun load(name: String): Map<String, SyncEntry> = kept.getOrPut(name) {
+        runCatching { SyncMerge.decode(SyncMerge.parse(File(dir, "$name.json").readText())) }.getOrDefault(emptyMap())
+    }
+
+    /** Files whose last write failed (a full box): tried again at the next sync. */
+    private val unwritten = HashSet<String>()
 
     private fun save(state: State) {
         dir.mkdirs()
         for ((name, map) in listOf("favourites" to state.favourites, "order" to state.order, "list" to state.list, "progress" to state.progress)) {
-            runCatching {
-                val file = File(dir, "$name.json")
+            if (kept[name] == map && name !in unwritten) continue
+            kept[name] = map
+            val written = runCatching {
                 val temp = File(dir, "$name.json.tmp")
                 temp.writeText(SyncMerge.encode(map).toString())
-                temp.renameTo(file)
-            }
+                temp.renameTo(File(dir, "$name.json"))
+            }.getOrDefault(false)
+            if (written) unwritten -= name else unwritten += name
         }
     }
 
@@ -484,6 +544,8 @@ class SyncRepository(
         const val MAX_BODY = 20_000_000
         const val EVERY_MILLIS = 120_000L
         const val CHANGE_SETTLE_MILLIS = 5_000L
+        const val ECHO_MILLIS = 1_000L
+        const val PLACE_SETTLE_MILLIS = 1_500L
         const val PRUNE_MILLIS = 30L * 24 * 3_600_000L
         val BYTES = "application/octet-stream".toMediaType()
     }
