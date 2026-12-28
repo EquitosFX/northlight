@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,15 +31,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.tvplayer.core.player.GatheredSkips
+import app.tvplayer.core.player.Reopenings
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -114,6 +120,11 @@ private class BackupEngine(private val vlc: LibVLC, private val player: MediaPla
 
     fun <T> ask(what: (MediaPlayer) -> T): T? = if (gone) null else runCatching { what(player) }.getOrNull()
 
+    /** Plays on after a pause (not before anything's been opened, which it does by itself). */
+    fun carryOn() {
+        if (media != null) ask { it.play() }
+    }
+
     /** How many pictures it has shown, or null before anything's open. */
     fun picturesShown(): Int? = if (gone) null else runCatching { media?.stats?.displayedPictures }.getOrNull()
 
@@ -185,6 +196,17 @@ fun BackupPlayerLayer(
     var software by remember(stream) { mutableStateOf(false) }
     // Goes up each time the same stream is opened afresh.
     var round by remember(stream) { mutableIntStateOf(0) }
+    // It has come to an end or failed: nothing's open until it's opened afresh.
+    var over by remember(stream) { mutableStateOf(false) }
+    var hasPlayed by remember(stream) { mutableStateOf(false) }
+    val reopenings = remember(stream) { Reopenings() }
+    // Where a run of skips has got to, until the player is there itself.
+    var skipTo by remember(stream) { mutableStateOf<Long?>(null) }
+    val scope = rememberCoroutineScope()
+    // Catch-up can only be asked for from a whole minute, so its quick skips are a minute (as in the normal player).
+    val skipMillis = if (stream.catchup) 60_000L else 10_000L
+    val skipJob = remember { arrayOfNulls<Job>(1) }
+    val reopenJob = remember { arrayOfNulls<Job>(1) }
     val current = androidx.compose.runtime.rememberUpdatedState(onCouldNot)
     val shown = androidx.compose.runtime.rememberUpdatedState(onPictureShown)
 
@@ -202,6 +224,51 @@ fun BackupPlayerLayer(
             BackupEngine(vlc, MediaPlayer(vlc), runCatching { VLCVideoLayout(context) }.getOrNull())
         }.onFailure { problem = "The backup player isn't available on this device." }.getOrNull()
     }
+
+    /** Opens the same stream again from where it was. */
+    fun openAgain() {
+        reopenJob[0]?.cancel()
+        problem = null
+        over = false
+        round++
+    }
+
+    /** A live channel's stream stopped: opened again after a moment, a few times over, before saying so. */
+    fun dropped() {
+        val wait = reopenings.next() ?: return couldNot()
+        state = "Opening with the backup player…"
+        bannerToken++
+        reopenJob[0]?.cancel()
+        reopenJob[0] = scope.launch {
+            delay(wait)
+            openAgain()
+        }
+    }
+
+    /**
+     * Left and Right, gathered into one jump made once they stop: each press used to ask the provider
+     * afresh, and most were lost because VLC's clock doesn't move until it's there.
+     */
+    fun skip(by: Long) {
+        if (stream.live || engine == null || engine.ask { it.isSeekable } != true) return
+        skipTo = GatheredSkips.press(skipTo, position, by, length)
+        skipJob[0]?.cancel()
+        skipJob[0] = scope.launch {
+            delay(SKIP_GATHER_MILLIS)
+            val to = skipTo ?: return@launch
+            engine.ask { it.time = to }
+            // (Landing well short, on a whole picture: its place isn't held on the screen for ever.)
+            var waited = 0L
+            while (waited < SKIP_SETTLE_MILLIS && !GatheredSkips.arrived(to, position)) {
+                delay(100)
+                waited += 100
+            }
+            // Paused, the clock says nothing until it plays again.
+            if (paused) position = to
+            skipTo = null
+        }
+    }
+
     val layout = engine?.layout
 
     DisposableEffect(engine) {
@@ -214,6 +281,7 @@ fun BackupPlayerLayer(
                     if (stream.subtitleDelayMs != 0) engine.ask { it.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
                     layout?.keepScreenOn = true
                     playing = true
+                    hasPlayed = true
                     // Opened again after being left paused: its picture turns up, and it waits there.
                     if (paused) engine.ask { it.pause() }
                     state = if (software) "Playing with the backup player (by the box's processor, which can be jerky in 4K)" else "Playing with the backup player"
@@ -227,15 +295,33 @@ fun BackupPlayerLayer(
                 // (Opened part-way in, it can say nought before it has got there.)
                 MediaPlayer.Event.TimeChanged -> if (event.timeChanged > 0) position = event.timeChanged
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
-                MediaPlayer.Event.EncounteredError -> couldNot()
-                MediaPlayer.Event.EndReached -> if (!stream.live) {
-                    if (length > 0) onPlace(length, length)
-                    onEnded()
+                MediaPlayer.Event.EncounteredError -> {
+                    over = true
+                    playing = false
+                    if (stream.live && (hasPlayed || reopenings.trying)) dropped() else couldNot()
+                }
+                MediaPlayer.Event.EndReached -> {
+                    over = true
+                    playing = false
+                    when {
+                        // (A stream that can't be paused is ended instead: OK opens it again.)
+                        paused -> Unit
+                        // The server closed it: its last picture used to stay there for ever.
+                        stream.live -> dropped()
+                        else -> {
+                            if (length > 0) onPlace(length, length)
+                            onEnded()
+                        }
+                    }
                 }
             }
         }
         engine.ask { it.setEventListener(listener) }
         onDispose {
+            skipJob[0]?.cancel()
+            skipTo?.let { position = it }
+            skipTo = null
+            reopenJob[0]?.cancel()
             playing = false
             engine.letGo()
         }
@@ -255,7 +341,10 @@ fun BackupPlayerLayer(
                     setHWDecoderEnabled(!software, false)
                 }
             }
-        }.onFailure { couldNot() }
+        }.onFailure {
+            over = true
+            couldNot()
+        }
     }
 
     // Whether there's anything to see: sound alone for ten seconds means this way can't show it.
@@ -266,6 +355,7 @@ fun BackupPlayerLayer(
             delay(500)
             if (!playing) continue
             played += 500
+            if (played >= STEADY_MILLIS) reopenings.startAgain()
             if (engine == null) return@LaunchedEffect
             if (!seen) {
                 val pictures = engine.picturesShown() ?: continue
@@ -306,13 +396,17 @@ fun BackupPlayerLayer(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> if (engine != null) {
+                    skipTo?.let { position = it }
+                    skipTo = null
+                    skipJob[0]?.cancel()
+                    reopenJob[0]?.cancel()
                     if (!stream.live && playing) onPlace(position, length)
                     playing = false
                     engine.letGo()
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_START -> if (engine?.gone == true) {
-                    problem = null
-                    round++
+                    reopenings.startAgain()
+                    openAgain()
                 }
                 else -> Unit
             }
@@ -340,16 +434,26 @@ fun BackupPlayerLayer(
                 bannerToken++
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        paused = playing && !paused
-                        engine.ask { if (paused) it.pause() else it.play() }
+                        // Once a press: held, it used to pause and play over and over.
+                        if (event.nativeKeyEvent.repeatCount == 0) {
+                            paused = playing && !paused
+                            when {
+                                !over -> if (paused) engine.ask { it.pause() } else engine.carryOn()
+                                // (Already being opened again, it's left to it.)
+                                reopenJob[0]?.isActive != true -> {
+                                    reopenings.startAgain()
+                                    openAgain()
+                                }
+                            }
+                        }
                         true
                     }
                     Key.DirectionLeft, Key.MediaRewind -> {
-                        if (!stream.live) engine.ask { if (it.isSeekable) it.time = (it.time - 10_000).coerceAtLeast(0) }
+                        skip(-skipMillis)
                         true
                     }
                     Key.DirectionRight, Key.MediaFastForward -> {
-                        if (!stream.live) engine.ask { if (it.isSeekable) it.time = it.time + 10_000 }
+                        skip(skipMillis)
                         true
                     }
                     // The same way round as the main player: Up is the next channel.
@@ -359,7 +463,7 @@ fun BackupPlayerLayer(
                     }
                     Key.DirectionDown, Key.ChannelDown -> {
                         if (onNormalPlayer != null && !stream.live) {
-                            onNormalPlayer(engine.ask { it.time }?.takeIf { it > 0 } ?: position)
+                            onNormalPlayer(skipTo ?: engine.ask { it.time }?.takeIf { it > 0 } ?: position)
                             return@onPreviewKeyEvent true
                         }
                         onZap?.invoke(-1)
@@ -392,9 +496,9 @@ fun BackupPlayerLayer(
             ) {
                 Label(text = stream.title, style = AppType.headline, maxLines = 1)
                 Label(text = problem ?: state, style = AppType.title, color = if (problem != null) colors.accent else colors.textDim, maxLines = 3)
-                val times = if (!stream.live && length > 0) "  ·  ${clockText(position)} / ${clockText(length)}" else ""
+                val times = if (!stream.live && length > 0) "  ·  ${clockText(skipTo ?: position)} / ${clockText(length)}" else ""
                 Label(
-                    text = (if (stream.live) "Up/Down change channel" else "Left/Right skip 10 s") +
+                    text = (if (stream.live) "Up/Down change channel" else if (stream.catchup) "Left/Right skip 1 min" else "Left/Right skip 10 s") +
                         (if (onNormalPlayer != null && !stream.live) "  ·  Down: back to the normal player" else "") +
                         "  ·  OK ${if (playing) "pauses" else "plays"}  ·  Back to close$times",
                     style = AppType.label,
@@ -421,6 +525,13 @@ private fun notePicture(stream: BackupStream, software: Boolean) = app.tvplayer.
 
 private const val NO_PICTURE_MILLIS = 10_000L
 private const val CHOSEN_MILLIS = 60_000L
+
+/** Presses this close together are one skip, and how long its place is shown while VLC gets there. */
+private const val SKIP_GATHER_MILLIS = 260L
+private const val SKIP_SETTLE_MILLIS = 2_000L
+
+/** A live channel that has played this long is trusted again: its drops are counted from nought. */
+private const val STEADY_MILLIS = 30_000L
 
 private fun clockText(millis: Long): String {
     val s = millis / 1000
