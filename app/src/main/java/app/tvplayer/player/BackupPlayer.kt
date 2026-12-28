@@ -103,6 +103,46 @@ internal fun vlcSubtitleOptions(look: app.tvplayer.data.SubtitleLook): List<Stri
 }
 
 /**
+ * One opening of VLC: its engine, its player and the view it draws in. Used from the screen's thread only.
+ * Everything asked of the player goes through [ask], which does nothing once it's been let go of.
+ */
+private class BackupEngine(private val vlc: LibVLC, private val player: MediaPlayer, val layout: VLCVideoLayout?) {
+    private var media: Media? = null
+    private var hold: BackupHold.Hold? = null
+    var gone = false
+        private set
+
+    fun <T> ask(what: (MediaPlayer) -> T): T? = if (gone) null else runCatching { what(player) }.getOrNull()
+
+    /** How many pictures it has shown, or null before anything's open. */
+    fun picturesShown(): Int? = if (gone) null else runCatching { media?.stats?.displayedPictures }.getOrNull()
+
+    fun open(make: (LibVLC) -> Media) {
+        if (gone) return
+        hold = BackupHold.take()
+        val opened = make(vlc)
+        media = opened
+        player.media = opened
+        player.play()
+    }
+
+    /**
+     * Lets go of everything. Stopping waits for VLC's reading and decoding to finish, which on a dead
+     * connection takes seconds, so only the view is dealt with here and the rest is done on another thread.
+     */
+    fun letGo() {
+        if (gone) return
+        gone = true
+        layout?.keepScreenOn = false
+        runCatching { player.setEventListener(null) }
+        runCatching { player.detachViews() }
+        val opened = media
+        media = null
+        (hold ?: BackupHold.take()).letGo(listOf({ player.stop() }, { opened?.release() }, { player.release() }, { vlc.release() }))
+    }
+}
+
+/**
  * The backup player: VLC's engine, used when the normal player can't play a stream. It copes with
  * streams that are slightly out of spec, unusual codecs and odd server behaviour. OK pauses, Left and
  * Right skip 10 seconds (films), Up and Down change channel (live), Back closes it.
@@ -142,28 +182,31 @@ fun BackupPlayerLayer(
     var software by remember(stream) { mutableStateOf(false) }
     val current = androidx.compose.runtime.rememberUpdatedState(onCouldNot)
     val shown = androidx.compose.runtime.rememberUpdatedState(onPictureShown)
-    val media = remember(stream, software) { arrayOfNulls<Media>(1) }
 
-    // VLC's engine and player live as long as this layer.
+    fun couldNot() {
+        if (!current.value()) problem = "The backup player couldn't play it either." + (firstProblem?.let { " $it." } ?: " It may be off air.")
+    }
+
+    // VLC's engine, player and view live as long as this layer, or until it's opened another way.
     val engine = remember(stream, software) {
         runCatching {
             // (Its counts of pictures shown are kept on: they say whether there's anything on screen.)
             val basic = arrayListOf("--network-caching=2000", "--http-reconnect")
             // If this box's VLC won't take the subtitle options, it still opens without them.
             val vlc = runCatching { LibVLC(context, ArrayList(basic + vlcSubtitleOptions(subtitleLook))) }.getOrElse { LibVLC(context, basic) }
-            vlc to MediaPlayer(vlc)
+            BackupEngine(vlc, MediaPlayer(vlc), runCatching { VLCVideoLayout(context) }.getOrNull())
         }.onFailure { problem = "The backup player isn't available on this device." }.getOrNull()
     }
-    val layout = remember(stream, software) { runCatching { VLCVideoLayout(context) }.getOrNull() }
+    val layout = engine?.layout
 
-    DisposableEffect(engine, layout) {
-        val (vlc, player) = engine ?: return@DisposableEffect onDispose { }
-        if (layout != null) player.attachViews(layout, null, false, false)
-        player.setEventListener { event ->
+    DisposableEffect(engine) {
+        if (engine == null) return@DisposableEffect onDispose { }
+        if (layout != null) engine.ask { it.attachViews(layout, null, false, false) }
+        val listener = MediaPlayer.EventListener { event ->
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
-                    if (stream.audioDelayMs != 0) runCatching { player.setAudioDelay(stream.audioDelayMs * 1_000L) }
-                    if (stream.subtitleDelayMs != 0) runCatching { player.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
+                    if (stream.audioDelayMs != 0) engine.ask { it.setAudioDelay(stream.audioDelayMs * 1_000L) }
+                    if (stream.subtitleDelayMs != 0) engine.ask { it.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
                     layout?.keepScreenOn = true
                     playing = true
                     state = if (software) "Playing with the backup player (by the box's processor, which can be jerky in 4K)" else "Playing with the backup player"
@@ -176,54 +219,54 @@ fun BackupPlayerLayer(
                 MediaPlayer.Event.Buffering -> if (event.buffering < 100f) state = "Buffering… ${event.buffering.toInt()}%"
                 MediaPlayer.Event.TimeChanged -> position = event.timeChanged
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
-                MediaPlayer.Event.EncounteredError -> if (!current.value()) problem = "The backup player couldn't play it either." +
-                    (firstProblem?.let { " $it." } ?: " It may be off air.")
+                MediaPlayer.Event.EncounteredError -> couldNot()
                 MediaPlayer.Event.EndReached -> if (!stream.live) {
                     if (length > 0) onPlace(length, length)
                     onEnded()
                 }
             }
         }
-        val opened = Media(vlc, Uri.parse(stream.url)).apply {
-            stream.userAgent?.let { addOption(":http-user-agent=$it") }
-            stream.referrer?.let { addOption(":http-referrer=$it") }
-            // (Opened a second time, it carries on from where the first got to.)
-            val from = if (software && position > 0) position else stream.startMs
-            if (from > 0 && !stream.live) addOption(":start-time=${from / 1000}")
-            setHWDecoderEnabled(!software, false)
-        }
-        player.media = opened
-        media[0] = opened
-        player.play()
+        engine.ask { it.setEventListener(listener) }
         onDispose {
-            runCatching {
-                player.setEventListener(null)
-                player.stop()
-                player.detachViews()
-                media[0]?.release()
-                media[0] = null
-                player.release()
-                vlc.release()
-            }
+            playing = false
+            engine.letGo()
         }
     }
 
+    // Opened once the last stream has been let go of (many providers allow one connection).
+    LaunchedEffect(engine) {
+        if (engine == null) return@LaunchedEffect
+        BackupHold.awaitFree()
+        runCatching {
+            engine.open { vlc ->
+                Media(vlc, Uri.parse(stream.url)).apply {
+                    stream.userAgent?.let { addOption(":http-user-agent=$it") }
+                    stream.referrer?.let { addOption(":http-referrer=$it") }
+                    // (Opened a second time, it carries on from where the first got to.)
+                    val from = if (software && position > 0) position else stream.startMs
+                    if (from > 0 && !stream.live) addOption(":start-time=${from / 1000}")
+                    setHWDecoderEnabled(!software, false)
+                }
+            }
+        }.onFailure { couldNot() }
+    }
+
     // Whether there's anything to see: sound alone for ten seconds means this way can't show it.
-    LaunchedEffect(stream, software) {
+    LaunchedEffect(engine) {
         var played = 0L
         var seen = false
         while (true) {
             delay(500)
             if (!playing) continue
             played += 500
-            val player = engine?.second ?: return@LaunchedEffect
+            if (engine == null) return@LaunchedEffect
             if (!seen) {
-                val pictures = runCatching { media[0]?.stats?.displayedPictures }.getOrNull() ?: continue
+                val pictures = engine.picturesShown() ?: continue
                 if (pictures > 0) {
                     seen = true
                     notePicture(stream, software)
                     shown.value(played)
-                } else if (played >= NO_PICTURE_MILLIS && runCatching { player.videoTracksCount }.getOrDefault(0) > 0) {
+                } else if (played >= NO_PICTURE_MILLIS && (engine.ask { it.videoTracksCount } ?: 0) > 0) {
                     if (!software) {
                         state = "No picture yet: trying another way…"
                         bannerToken++
@@ -251,11 +294,10 @@ fun BackupPlayerLayer(
     // Pressing Home stops the backup player's sound too; it carries on when Skyfall comes back.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(engine, lifecycle) {
-        val player = engine?.second
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> runCatching { player?.pause() }
-                androidx.lifecycle.Lifecycle.Event.ON_START -> runCatching { if (player?.isPlaying == false) player.play() }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> engine?.ask { it.pause() }
+                androidx.lifecycle.Lifecycle.Event.ON_START -> engine?.ask { if (!it.isPlaying) it.play() }
                 else -> Unit
             }
         }
@@ -278,19 +320,19 @@ fun BackupPlayerLayer(
             .focusRequester(focus)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val player = engine?.second ?: return@onPreviewKeyEvent false
+                if (engine == null) return@onPreviewKeyEvent false
                 bannerToken++
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        if (player.isPlaying) player.pause() else player.play()
+                        engine.ask { if (it.isPlaying) it.pause() else it.play() }
                         true
                     }
                     Key.DirectionLeft, Key.MediaRewind -> {
-                        if (!stream.live && player.isSeekable) player.time = (player.time - 10_000).coerceAtLeast(0)
+                        if (!stream.live) engine.ask { if (it.isSeekable) it.time = (it.time - 10_000).coerceAtLeast(0) }
                         true
                     }
                     Key.DirectionRight, Key.MediaFastForward -> {
-                        if (!stream.live && player.isSeekable) player.time = player.time + 10_000
+                        if (!stream.live) engine.ask { if (it.isSeekable) it.time = it.time + 10_000 }
                         true
                     }
                     // The same way round as the main player: Up is the next channel.
@@ -300,7 +342,7 @@ fun BackupPlayerLayer(
                     }
                     Key.DirectionDown, Key.ChannelDown -> {
                         if (onNormalPlayer != null && !stream.live) {
-                            onNormalPlayer(player.time.coerceAtLeast(0))
+                            onNormalPlayer(engine.ask { it.time }?.takeIf { it > 0 } ?: position)
                             return@onPreviewKeyEvent true
                         }
                         onZap?.invoke(-1)
