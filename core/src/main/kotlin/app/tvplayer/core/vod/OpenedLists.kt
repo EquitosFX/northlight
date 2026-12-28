@@ -49,7 +49,8 @@ class OpenedLists<V : Any>(private val most: Int) {
     fun put(then: Long, key: String, value: V, titles: Int?) {
         if (then != stamp) return
         lists.remove(key)?.let { held -= it.titles ?: 0 }
-        old.remove(key)
+        // (One that's always kept may still be on screen as it was: its versions are looked up here.)
+        if (titles != null) old.remove(key)
         val entry = Entry(value, titles)
         lists[key] = entry
         held += titles ?: 0

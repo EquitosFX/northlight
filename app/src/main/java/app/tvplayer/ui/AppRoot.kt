@@ -554,9 +554,9 @@ fun AppRoot(
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
         // there no longer jumps to that other screen.
         for (state in listOf(filmsState, seriesState)) {
-            state.trail.clear()
             if (state.returnTo != null) {
                 state.returnTo = null
+                state.trail.clear()
                 state.series = null
                 state.film = null
             }
@@ -884,8 +884,7 @@ fun AppRoot(
                 // Back from it returns to Home, not to the Films or Series library.
                 val from = dest
                 openTitle(row)
-                filmsState.returnTo = from
-                seriesState.returnTo = from
+                (if (row.kind == ChannelEntity.KIND_SERIES) seriesState else filmsState).returnTo = from
             }
             vod != null -> playVod(vod)
             key != null -> playKey(key, tile.list)

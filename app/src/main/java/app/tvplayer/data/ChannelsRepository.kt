@@ -172,7 +172,10 @@ class ChannelsRepository(
 
     /** Several of them at once, in the order asked for (null for one that isn't in the playlists any more). */
     suspend fun findTitles(items: List<WatchItem>): List<VodRow?> = withContext(Dispatchers.IO) {
-        if (items.isEmpty()) return@withContext emptyList()
+        if (items.isEmpty()) emptyList() else unbroken(::currentStamp) { findTitlesOnce(items) }.second
+    }
+
+    private suspend fun findTitlesOnce(items: List<WatchItem>): List<VodRow?> = withContext(Dispatchers.IO) {
         val stamp = currentStamp()
         val known = byAddress?.takeIf { it.stamp == stamp } ?: ByAddress(stamp).also { byAddress = it }
         val found = arrayOfNulls<VodRow>(items.size)
@@ -547,13 +550,13 @@ class ChannelsRepository(
         (lists.fresh("i|$kind|$group") as? TitleList)?.let { return@withContext it.rows.take(count) }
         val key = "f|$kind|$group|$count"
         (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
-        // Enough that a title's copies, or a show's episodes one by one, still leave a row's worth.
-        val most = count * 10
-        val (stamp, rows) = unbroken(::currentStamp) { db.channels().firstInGroup(kind, group, most) }
-        val first = gathered(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows).rows.take(count)
-        if (first.size < count && rows.size == most) return@withContext inGroup(kind, group).take(count)
-        // Not every version may be among those read, so a title's page looks for them itself.
-        lists.put(stamp, key, TitleList(first, emptyMap(), order = 0), titles = first.size)
+        // Read whole, as a title stands where its best copy is, and that can be anywhere in the category; only
+        // the row itself is kept.
+        val (stamp, rows) = unbroken(::currentStamp) { db.channels().inGroup(kind, group) }
+        val whole = gathered(if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows)
+        val first = whole.rows.take(count)
+        val ids = first.mapTo(HashSet()) { it.id }
+        lists.put(stamp, key, TitleList(first, whole.versions.filterKeys { it in ids }, whole.order), titles = first.size)
         first
     }
 

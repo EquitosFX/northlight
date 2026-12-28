@@ -347,12 +347,12 @@ fun VodScreen(
         if (items == null) return@LaunchedEffect
         withFrameNanos { }
         if (autoFocus()) {
-            var there = state.returnToGrid && runCatching { gridFocus.requestFocus() }.isSuccess
+            var there = state.returnToGrid && runCatching { gridFocus.requestFocus() }.getOrDefault(false)
             if (state.returnToGrid && !there && state.lastIndex < items.size) {
                 // The posters have changed since, and the one picked isn't among those showing: down to it first.
                 runCatching { gridState.scrollToItem(state.lastIndex) }
                 withFrameNanos { }
-                there = runCatching { gridFocus.requestFocus() }.isSuccess
+                there = runCatching { gridFocus.requestFocus() }.getOrDefault(false)
             }
             if (!there) runCatching { groupFocus.requestFocus() }
         }

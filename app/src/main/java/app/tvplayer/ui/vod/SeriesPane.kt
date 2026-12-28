@@ -278,7 +278,7 @@ internal fun SeriesPane(
     /** Down to the episode to watch next, its season's row made first if it isn't there yet. False when it can't be gone to. */
     fun toNextEpisode(): Boolean {
         if (reaching[0]?.isActive == true) return true
-        if (runCatching { episodeRowFocus.requestFocus() }.isSuccess) return true
+        if (runCatching { episodeRowFocus.requestFocus() }.getOrDefault(false)) return true
         if (upAt < made) return false
         need(upAt + ROWS_AHEAD)
         reaching[0] = pageScope.launch { reach(episodeRowFocus) }
@@ -581,7 +581,8 @@ private const val ROWS_AHEAD = 3
 /** Moves the highlight to [there], waiting a few frames for it if its row is only now being made. */
 private suspend fun reach(there: FocusRequester): Boolean {
     repeat(12) {
-        if (runCatching { there.requestFocus() }.isSuccess) return true
+        // (It answers false, rather than failing, when there's nothing there yet.)
+        if (runCatching { there.requestFocus() }.getOrDefault(false)) return true
         withFrameNanos { }
     }
     return false

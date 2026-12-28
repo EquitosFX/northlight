@@ -1330,10 +1330,11 @@ private fun ProgrammeRow(
         if (empty) return onPlay()
         val p = selected() ?: return
         // The time this moment: the guide's own waits for a quiet moment to move on, and could still
-        // have something that's just started down as to come.
+        // have something that's just started down as to come. (What it still shows as on now plays too.)
+        val shownAt = now
         val now = System.currentTimeMillis()
         when {
-            now in p.start until p.stop -> onPlay()
+            now in p.start until p.stop || shownAt in p.start until p.stop -> onPlay()
             Catchup.available(channel.catchupDays, p.start, p.stop, now) -> onCatchup(p)
             p.start > now -> onRemind(p)
         }

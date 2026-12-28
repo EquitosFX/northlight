@@ -293,7 +293,9 @@ class SyncRepository(
 
     private suspend fun syncEach(syncLock: SyncLock, newcomersOnly: Boolean) {
         val now = System.currentTimeMillis()
-        val targets = (peerState.value + knownPeers()).distinctBy { it.host }
+        // (Newcomers are only those the network has just shown: an old address of a box isn't one.)
+        val known = if (newcomersOnly) peerState.value else peerState.value + knownPeers()
+        val targets = known.distinctBy { it.host }
             .filterNot { newcomersOnly && it.lastSynced != null && now - it.lastSynced in 0..EVERY_MILLIS }
         if (targets.isEmpty()) {
             // Found by the network, but the sync at opening had already been to them.
@@ -371,6 +373,13 @@ class SyncRepository(
     private suspend fun refresh(): SyncState {
         val now = System.currentTimeMillis()
         val names = names()
+        val before = prefs.getStringSet(SETTLED, null)
+        if (before != null) {
+            // Nothing from the other boxes is waiting for these, so what's missing here was taken off here.
+            val waiting = load("favourites").keys.mapTo(HashSet()) { it.substringBefore('|') }
+            val ready = names.tags.filterValues { it !in waiting }.map { (id, tag) -> "$id|$tag" }
+            if (!before.containsAll(ready)) prefs.edit().putStringSet(SETTLED, before + ready).apply()
+        }
         val mine = names.owned(prefs.getStringSet(SETTLED, null))
         val owns: (String) -> Boolean = { it.substringBefore('|') in mine }
         val favourites = db.favourites().allKeys().mapNotNull(names::portable).associateWith { "" }

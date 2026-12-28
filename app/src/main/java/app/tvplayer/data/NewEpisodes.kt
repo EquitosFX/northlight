@@ -45,8 +45,13 @@ class NewEpisodes(
                 prefs.edit().putLong(CHECKED_AT + item.key, System.currentTimeMillis()).apply()
                 continue
             }
-            val episodes = attempt { playlists.seriesDetails(row) }.getOrNull()?.episodes.orEmpty()
-            val newest = NewestEpisode.of(episodes.map { it.season to it.number }) ?: continue
+            val episodes = (attempt { playlists.seriesDetails(row) }.getOrNull() ?: continue).episodes
+            val newest = NewestEpisode.of(episodes.map { it.season to it.number })
+            if (newest == null) {
+                // The provider answered, but lists no episodes: looked at again in four hours like the rest.
+                prefs.edit().putLong(CHECKED_AT + item.key, System.currentTimeMillis()).apply()
+                continue
+            }
             val before = NewestEpisode.decode(prefs.getString(NEWEST + item.key, null))
             // (Up to now only how many there were was kept: that's gone by this once.)
             val count = prefs.getInt(COUNT + item.key, -1)

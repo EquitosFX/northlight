@@ -169,13 +169,6 @@ interface ChannelDao {
     )
     suspend fun inGroup(kind: String, group: String?): List<VodRow>
 
-    /** The start of the same, for a row of a few. */
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE $IN_PLAYLISTS kind = :kind AND groupName IS :group ORDER BY playlistId, position LIMIT :limit",
-    )
-    suspend fun firstInGroup(kind: String, group: String?, limit: Int): List<VodRow>
-
     /**
      * Just enough of every film or series to look up when it was added: the provider's id, or the address
      * where there's no id. In the order they were stored (the playlist's), which needs no sorting, by the page.
