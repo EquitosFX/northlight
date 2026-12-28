@@ -27,6 +27,17 @@ class SyncNames(
     /** This box's key for another box's [name], or null when that playlist isn't on this box. */
     fun local(name: String): String? = ids[name.substringBefore('|')]?.let { "$it|" + name.substringAfter('|') }
 
+    /** Which playlists are here, to remember once the other boxes' favourites on them have been put in place. */
+    val settled: Set<String> = tags.mapTo(HashSet()) { (id, tag) -> "$id|$tag" }
+
+    /**
+     * The tags of playlists here whose missing favourites were taken off here. On a playlist added since
+     * [before] (null: not known, so all count) they are only not here yet: counting those as taken off
+     * would take them off every box.
+     */
+    fun owned(before: Set<String>?): Set<String> =
+        tags.entries.filter { (id, tag) -> before == null || "$id|$tag" in before }.mapTo(HashSet()) { it.value }
+
     companion object {
         fun tag(type: String, address: String, username: String?): String {
             val text = listOf(type, address.trim().trimEnd('/').lowercase(), username.orEmpty().trim()).joinToString("|")

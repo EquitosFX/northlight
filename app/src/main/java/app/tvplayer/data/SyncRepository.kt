@@ -371,7 +371,7 @@ class SyncRepository(
     private suspend fun refresh(): SyncState {
         val now = System.currentTimeMillis()
         val names = names()
-        val mine = names.tags.values.toSet()
+        val mine = names.owned(prefs.getStringSet(SETTLED, null))
         val owns: (String) -> Boolean = { it.substringBefore('|') in mine }
         val favourites = db.favourites().allKeys().mapNotNull(names::portable).associateWith { "" }
         val order = FavouriteOrder.order.value.mapNotNull(names::portable)
@@ -413,6 +413,7 @@ class SyncRepository(
             if (entry.present && localKey !in have) db.favourites().add(FavouriteEntity(localKey, now))
             if (!entry.present && localKey in have) db.favourites().remove(localKey)
         }
+        if (names.settled != prefs.getStringSet(SETTLED, null)) prefs.edit().putStringSet(SETTLED, names.settled).apply()
         // Their order.
         val order = state.order["order"]
         val wanted = if (order?.present == true) order.value.lines().mapNotNull(names::local) else emptyList()
@@ -504,6 +505,7 @@ class SyncRepository(
     private companion object {
         const val CODE = "code"
         const val PEERS = "peers"
+        const val SETTLED = "settled_playlists"
         const val PORT = 8688
         const val SERVICE = "_skyfall._tcp."
         const val MAX_BODY = 20_000_000

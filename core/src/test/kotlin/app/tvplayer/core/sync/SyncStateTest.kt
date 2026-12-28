@@ -24,7 +24,8 @@ class SyncStateTest {
 
     /** As SyncRepository does it: what's here, and what was last agreed. */
     private open inner class NewBox(val name: String, tags: Map<Long, String>) : Box {
-        val names = SyncNames(tags)
+        var names = SyncNames(tags)
+        var settled: Set<String>? = null
         val favourites = LinkedHashSet<String>()
         val places = HashMap<String, Pair<Long, String>>()
         val habits = HashMap<String, String>()
@@ -32,7 +33,7 @@ class SyncStateTest {
         var now = 1_000L
 
         fun refresh() {
-            val mine = names.tags.values.toSet()
+            val mine = names.owned(settled)
             agreed = agreed.copy(
                 favourites = SyncMerge.stamp(agreed.favourites, favourites.mapNotNull(names::portable).associateWith { "" }, now) { it.substringBefore('|') in mine },
                 progress = SyncMerge.stamp(agreed.progress, places.mapValues { it.value.second }, now, stampOf = { url, _ -> places.getValue(url).first }),
@@ -52,6 +53,7 @@ class SyncStateTest {
             agreed = agreed.merge(SyncState.from(theirs))
             habits += SyncState.habits(theirs, names)
             for ((key, entry) in agreed.favourites) names.local(key)?.let { if (entry.present) favourites += it else favourites -= it }
+            settled = names.settled
             for ((url, entry) in agreed.progress) if (entry.present) places[url] = entry.at to entry.value else places -= url
             return agreed.toJson(name, habits, names)
         }
@@ -137,6 +139,30 @@ class SyncStateTest {
         val before = shield.agreed
         exchange(bedroom, shield)
         assertEquals(before, shield.agreed)
+    }
+
+    @Test
+    fun aPlaylistAddedAfterSyncingStartedGetsItsFavouritesInsteadOfWipingThem() {
+        val shield = NewBox("Shield", mapOf(1L to sky))
+        shield.favourites += "1|bbc one"
+        val bedroom = NewBox("Bedroom", emptyMap())
+        exchange(bedroom, shield)
+        bedroom.names = SyncNames(mapOf(1L to sky))
+        bedroom.now = 2_000
+        exchange(bedroom, shield)
+        assertEquals(setOf("1|bbc one"), shield.favourites)
+        assertEquals(setOf("1|bbc one"), bedroom.favourites)
+        // Removed and added again between two syncs: the same.
+        bedroom.names = SyncNames(mapOf(2L to sky))
+        bedroom.favourites.clear()
+        bedroom.now = 3_000
+        exchange(shield, bedroom)
+        assertEquals(setOf("2|bbc one"), bedroom.favourites)
+        // Taken off there after that: off everywhere.
+        bedroom.favourites.clear()
+        bedroom.now = 4_000
+        exchange(shield, bedroom)
+        assertTrue(shield.favourites.isEmpty())
     }
 
     @Test
