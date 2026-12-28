@@ -27,7 +27,9 @@ import app.tvplayer.ui.mylist.MyListScreen
 import app.tvplayer.core.mylist.Reminders
 import app.tvplayer.core.mylist.Reminder
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import app.tvplayer.ui.movienight.MovieNightState
 import app.tvplayer.ui.movienight.MovieNightScreen
 import androidx.compose.foundation.layout.width
@@ -759,9 +761,13 @@ fun AppRoot(
 
     val lists = playlistList
     // Nothing here yet (or the very first playlist is still coming in): Home is the set-up page.
-    val importing by container.playlists.importState.collectAsStateWithLifecycle()
+    // (Only whether one is loading: the state itself carries a running count that changes every few hundred
+    // titles, and reading it here worked this whole screen out again each time.)
+    val importing by remember {
+        container.playlists.importState.map { it is app.tvplayer.data.ImportState.Working }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = container.playlists.importState.value is app.tvplayer.data.ImportState.Working)
     val settingUp = lists != null &&
-        (lists.isEmpty() || (importing is app.tvplayer.data.ImportState.Working && lists.all { it.liveCount + it.movieCount + it.seriesCount == 0 }))
+        (lists.isEmpty() || (importing && lists.all { it.liveCount + it.movieCount + it.seriesCount == 0 }))
     // Its first button has the highlight from the start, not the menu. When the channels are in, Home's does.
     val wasSettingUp = remember { booleanArrayOf(false) }
     LaunchedEffect(settingUp, startupPending) {
