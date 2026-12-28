@@ -138,6 +138,13 @@ class AppContainer(context: Context) {
 
     val settings = SettingsRepository(appContext)
 
+    /**
+     * Whether Skyfall has opened where Settings › Appearance › Start on says. Kept here, not with the screen:
+     * the screen's own notes come back after Android has cleared Skyfall from memory, but opening it then is
+     * a fresh start.
+     */
+    @Volatile var startHandled = false
+
     /** Home as it was last time ([app.tvplayer.ui.home.LastHome]), being read from the moment Skyfall starts. */
     private val lastHomeFile = java.io.File(appContext.noBackupFilesDir, "last-home.json")
     @Volatile private var lastHomeReadAt = 0L
