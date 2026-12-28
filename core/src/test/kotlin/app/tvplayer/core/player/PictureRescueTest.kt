@@ -18,6 +18,14 @@ class PictureRescueTest {
         assertEquals(Step.BACKUP_PLAYER, next(profile = 5))
     }
 
+    /** The backup player shows profile 5 in green and purple, so any other copy is better. */
+    @Test fun profileFiveGoesToAnotherCopyWhenThereIsOne() {
+        assertEquals(Step.OTHER_COPY, next(profile = 5, copies = 1))
+        assertEquals(Step.OTHER_COPY, next(profile = 5, copies = 1, backup = false))
+        assertEquals(Step.BACKUP_PLAYER, next(profile = 5, copies = 0))
+        assertEquals(Step.BACKUP_PLAYER, next(profile = 8, plain = true, copies = 1))
+    }
+
     @Test fun theBackupPlayerComesBeforeALesserCopy() {
         assertEquals(Step.BACKUP_PLAYER, next(copies = 3))
         assertEquals(Step.OTHER_COPY, next(backup = false, copies = 3))

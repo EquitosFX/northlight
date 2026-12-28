@@ -28,9 +28,16 @@ object PictureRescue {
     ): Step = when {
         dolbyProfile in WITH_ORDINARY_PICTURE && !alreadyPlain -> Step.PLAIN_DOLBY
         fourK && !boxShowsFourK && otherCopies > 0 -> Step.OTHER_COPY
+        oddColoursInBackup(dolbyProfile) && otherCopies > 0 -> Step.OTHER_COPY
         backupReady -> Step.BACKUP_PLAYER
         else -> Step.OTHER_COPY
     }
+
+    /**
+     * Dolby Vision the backup player shows in the wrong colours (green and purple): there's no ordinary
+     * picture in profile 5, and VLC doesn't know how to turn it into one. A picture showing isn't a success.
+     */
+    fun oddColoursInBackup(dolbyProfile: Int?): Boolean = dolbyProfile == 5
 
     /** The profile from a format's codec name: 7 for "dvhe.07.06", 8 for "hev1.08.06". Null if it isn't Dolby Vision. */
     fun dolbyProfile(mime: String?, codecs: String?): Int? =
