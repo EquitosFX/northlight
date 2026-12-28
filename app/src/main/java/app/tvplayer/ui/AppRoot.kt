@@ -191,6 +191,8 @@ fun AppRoot(
             // (However it was chosen: from its page, or by Up next and Next episode in the player.)
             player.onStarted = { item -> container.watched.record(item.title, item.url) }
             player.onFinished = { item -> container.watched.finished(item.url) }
+            // Paused or stopped: the viewer's other boxes can pick it up from there.
+            player.onPlaceLeft = { item, at -> container.sync.placeLeft(item.url, at) }
             player.onWatchTime = { item, millis -> container.watched.addWatchTime(item.title, millis) }
         }
     }
