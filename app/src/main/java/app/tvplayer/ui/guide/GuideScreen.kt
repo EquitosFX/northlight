@@ -10,6 +10,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawBehind
 import app.tvplayer.ui.components.fadeBottomEdge
 import app.tvplayer.ui.components.MeasureOpen
+import app.tvplayer.ui.components.attempt
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
@@ -165,7 +166,7 @@ class GuideMemory {
     suspend fun warmUp(channels: ChannelsRepository) {
         val loaded = channels.lineup()
         programmes.checkStamp(channels.programmeStamp())
-        val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
+        val favs = attempt { channels.favouriteKeys.first() }.getOrDefault(emptySet())
         favourites = favs
         val start = group?.takeIf { it == FAVOURITES || it in loaded.groups }
         val now = System.currentTimeMillis()
@@ -270,7 +271,7 @@ fun GuideScreen(
         // A TV guide downloaded since the programmes were read: read them afresh.
         programmeCache.checkStamp(channels.programmeStamp())
         val read = android.os.SystemClock.uptimeMillis()
-        val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
+        val favs = attempt { channels.favouriteKeys.first() }.getOrDefault(emptySet())
         memory.favourites = favs
         val opening = openingOf(loaded, memory, watching, favs)
         group = opening.group
@@ -933,7 +934,7 @@ private fun Header(
         } else {
             app.tvplayer.data.db.ChannelEntity.KIND_MOVIE
         }
-        value = runCatching { metadata?.lookup(p.title, kind)?.backdrop?.replace("/w1280/", "/w300/") }.getOrNull()
+        value = attempt { metadata?.lookup(p.title, kind)?.backdrop?.replace("/w1280/", "/w300/") }.getOrNull()
     }
     Row(modifier = modifier.fillMaxWidth().height(124.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
     Column(
@@ -1824,7 +1825,7 @@ internal class ProgrammeCache {
 
     /** Reads the programmes for [rows] together; already-read ones cost nothing. */
     suspend fun prefetch(channels: ChannelsRepository, rows: List<LineupChannel>, origin: Long) {
-        runCatching {
+        attempt {
             coroutineScope { rows.filter { get(it, origin) == null }.map { async { load(channels, it, origin) } }.awaitAll() }
         }
     }
