@@ -451,8 +451,8 @@ fun GuideScreen(
             // stays parked: it goes to the first channel.
             delay(JUMP_GIVE_UP_MILLIS)
             if (jumpState.value === pending) {
-                if (holdingForJump) runCatching { entryFocus.requestFocus() }
                 jumpState.value = null
+                if (holdingForJump) runCatching { entryFocus.requestFocus() }
             }
         }
     }
@@ -1461,7 +1461,13 @@ private fun ProgrammeRow(
                         // The whole name first: that's the same whatever room there is, so it's laid out once
                         // and kept. Only a name that doesn't fit is laid out for the room; while the guide
                         // slides that changes every frame, so then it goes in steps.
-                        val whole = measurer.measure(text = name, style = style, maxLines = 1, softWrap = false)
+                        val whole = measurer.measure(
+                            text = name,
+                            style = style,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                         val text = if (whole.size.width <= room) whole else measurer.measure(
                             text = name,
                             style = style,
