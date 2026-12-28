@@ -1167,8 +1167,8 @@ fun AppRoot(
         }
         val name = saved.title.substringBefore(" · ")
         val kind = if (EPISODE_SUFFIX.containsMatchIn(saved.title)) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
-        container.metadata.peek(name, kind)?.let { value = it }
-        val found = container.metadata.lookup(name, kind)
+        container.metadata.peekPlayed(name, kind)?.let { value = it }
+        val found = container.metadata.lookupPlayed(name, kind)
         // (Offline, what Home remembers of it stays.)
         if (found != null || last?.heroFor != saved.url) value = found
     }
@@ -1645,7 +1645,7 @@ fun AppRoot(
                             value = progress.mapNotNull { saved ->
                                 val isEpisode = EPISODE_SUFFIX.containsMatchIn(saved.title)
                                 val info = runCatching {
-                                    container.metadata.lookup(
+                                    container.metadata.lookupPlayed(
                                         saved.title.substringBefore(" · "),
                                         if (isEpisode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE,
                                     )
