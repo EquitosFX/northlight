@@ -1546,6 +1546,8 @@ class LivePlayerController(
         status = PlaybackStatus.Loading
         catchupJob = scope.launch {
             delay(if (settled) CATCHUP_GAP_MILLIS else CATCHUP_SETTLE_MILLIS)
+            // (Skipped straight after the backup player: its connection may still be closing.)
+            BackupHold.awaitFree()
             pendingCatchup = null
             quietRetries = 0
             askedForRest = false
