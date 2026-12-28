@@ -10,11 +10,16 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.drawBehind
 import app.tvplayer.ui.components.fadeBottomEdge
 import app.tvplayer.ui.components.MeasureOpen
+import app.tvplayer.ui.components.attempt
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.platform.testTag
@@ -74,6 +79,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,7 +169,7 @@ class GuideMemory {
     suspend fun warmUp(channels: ChannelsRepository) {
         val loaded = channels.lineup()
         programmes.checkStamp(channels.programmeStamp())
-        val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
+        val favs = attempt { channels.favouriteKeys.first() }.getOrDefault(emptySet())
         favourites = favs
         val start = group?.takeIf { it == FAVOURITES || it in loaded.groups }
         val now = System.currentTimeMillis()
@@ -172,7 +178,12 @@ class GuideMemory {
 }
 
 /** The programme the viewer is on, for the header. A null programme means the channel has no guide data. */
-private data class Focused(val channel: LineupChannel, val programme: ProgrammeEntity?)
+private data class Focused(
+    val channel: LineupChannel,
+    val programme: ProgrammeEntity?,
+    /** Its programmes are still being read, so nothing is said about them yet. */
+    val waiting: Boolean = false,
+)
 
 /** Whether what's on now can be watched from its beginning: the channel keeps catch-up. */
 private fun canRestart(on: Focused): Boolean {
@@ -182,6 +193,9 @@ private fun canRestart(on: Focused): Boolean {
 
 /** Up or Down in the grid: the row to move to, and the time whose programme to land on there. */
 private data class Jump(val row: Int, val time: Long)
+
+/** Up or Down to [row]: the [count] rows beyond it are read before they're reached. */
+private class Ahead(val row: Int, val down: Boolean, val count: Int)
 
 /**
  * The TV guide: an information header for the focused programme, then channels down the side and
@@ -263,7 +277,7 @@ fun GuideScreen(
         // A TV guide downloaded since the programmes were read: read them afresh.
         programmeCache.checkStamp(channels.programmeStamp())
         val read = android.os.SystemClock.uptimeMillis()
-        val favs = runCatching { channels.favouriteKeys.first() }.getOrDefault(emptySet())
+        val favs = attempt { channels.favouriteKeys.first() }.getOrDefault(emptySet())
         memory.favourites = favs
         val opening = openingOf(loaded, memory, watching, favs)
         group = opening.group
@@ -429,20 +443,25 @@ fun GuideScreen(
     val focusedRow = remember { intArrayOf(-1) }
     val movingVertically = remember { booleanArrayOf(false) }
     val jumpState = remember { mutableStateOf<Jump?>(null) }
+    // How to put the highlight straight onto each channel's row (by its key), for those drawn.
+    val landers = remember { HashMap<String, (Long) -> Boolean>() }
     // Focus parked while Back takes the grid back to now; the listings stay open meanwhile.
     var holdingForJump by remember { mutableStateOf(false) }
-    LaunchedEffect(jumpState.value) {
-        val pending = jumpState.value
-        if (pending == null) {
-            holdingForJump = false
-            return@LaunchedEffect
-        }
-        // A move that can't land (that row has nothing to land on) is let go of, and focus never
-        // stays parked: it goes to the first channel.
-        delay(JUMP_GIVE_UP_MILLIS)
-        if (jumpState.value === pending) {
-            jumpState.value = null
-            if (holdingForJump) runCatching { entryFocus.requestFocus() }
+    LaunchedEffect(Unit) {
+        // Watched from here rather than read by the screen itself, so a move up or down doesn't run the
+        // whole guide again. (Both together: a move that starts and lands between two looks still ends the holding.)
+        snapshotFlow { jumpState.value to holdingForJump }.collectLatest { (pending, _) ->
+            if (pending == null) {
+                holdingForJump = false
+                return@collectLatest
+            }
+            // A move that can't land (that row has nothing to land on) is let go of, and focus never
+            // stays parked: it goes to the first channel.
+            delay(JUMP_GIVE_UP_MILLIS)
+            if (jumpState.value === pending) {
+                jumpState.value = null
+                if (holdingForJump) runCatching { entryFocus.requestFocus() }
+            }
         }
     }
     val rowsList = remember(group) { LazyListState(firstVisibleItemIndex = (entryIndex - 2).coerceAtLeast(0)) }
@@ -471,6 +490,32 @@ fun GuideScreen(
     // Opened straight onto the playing channel (from a shortcut rather than the menu): focus goes there.
     val autoFocusGuide = LocalAutoFocus.current
     LaunchedEffect(Unit) { if (listings && autoFocusGuide()) openAfterSwitch++ }
+    // The rows Up and Down are heading for are read before they're reached, so they show filled in and
+    // can take the highlight at once. Only the latest move counts: held presses don't pile up.
+    val ahead = remember { Channel<Ahead>(Channel.CONFLATED) }
+    val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
+    LaunchedEffect(Unit) {
+        for (move in ahead) {
+            val all = latestRows
+            val next = if (move.down) move.row + 1..move.row + move.count else move.row - 1 downTo move.row - move.count
+            programmeCache.prefetch(channels, next.mapNotNull { all.getOrNull(it) }, originFor(windowState.longValue))
+        }
+    }
+    // Once the highlight has rested: the hours either side and the days either side, for the channels
+    // showing, so moving along or changing day finds them ready too.
+    LaunchedEffect(earliest, liveStart) {
+        snapshotFlow { focusedState.value to originFor(windowState.longValue) }.collectLatest { (on, from) ->
+            if (on == null) return@collectLatest
+            delay(REST_MILLIS)
+            val all = latestRows
+            val showing = latestList.layoutInfo.visibleItemsInfo.mapNotNull { all.getOrNull(it.index) }
+            for (other in listOf(from + CHUNK, from - CHUNK, from + DAY, from - DAY)) {
+                // (Not where the guide can't go.)
+                if (other + SPAN <= earliest || other >= liveStart + 7 * DAY) continue
+                programmeCache.prefetch(channels, showing, other)
+            }
+        }
+    }
     val favouriteScope = rememberCoroutineScope()
     // What OK was held on, whose choices are showing.
     var heldOn by remember { mutableStateOf<Focused?>(null) }
@@ -594,7 +639,7 @@ fun GuideScreen(
             },
     ) {
         if (look.details) {
-            Header(focusedState = focusedState, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
+            Header(focusedState = focusedState, minute = now, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
         }
         DayBar(
             earliest = earliest,
@@ -696,15 +741,27 @@ fun GuideScreen(
                     val down = event.key == Key.DirectionDown
                     val to = (from + if (down) step else -step).coerceIn(0, rows.lastIndex)
                     if (to == from) return@onPreviewKeyEvent from != 0 || down
+                    ahead.trySend(Ahead(to, down, if (native.repeatCount > 0) HELD_AHEAD_ROWS else PREFETCH_ROWS))
                     movingVertically[0] = true
-                    jumpState.value = Jump(to, jumpState.value?.time ?: anchor[0])
-                    // A row off screen is scrolled in first (to the bottom going down, the top going up);
-                    // on screen, landing on it brings it fully into view.
+                    val jump = Jump(to, jumpState.value?.time ?: anchor[0])
+                    val key = rows[to].key
                     val visible = rowsList.layoutInfo.visibleItemsInfo
+                    // On screen with its programmes there: the highlight moves now, in the next picture drawn.
+                    // (Landing on a row brings it fully into view.)
+                    if (visible.any { it.index == to && it.key == key } && landers[key]?.invoke(jump.time) == true) {
+                        jumpState.value = null
+                        return@onPreviewKeyEvent true
+                    }
+                    // Otherwise the row lands it itself, once it can.
+                    jumpState.value = jump
+                    // A row off screen is scrolled in first (to the bottom going down, the top going up).
                     if (visible.none { it.index == to }) {
                         val shown = visible.size.coerceAtLeast(2)
                         gridScope.launch {
+                            // (Unless another press has overtaken this one.)
+                            if (jumpState.value != jump) return@launch
                             rowsList.scrollToItem(if (down) (to - shown + 2).coerceAtLeast(0) else to)
+                            if (jumpState.value == jump && landers[key]?.invoke(jump.time) == true) jumpState.value = null
                         }
                     }
                     true
@@ -722,8 +779,8 @@ fun GuideScreen(
                     now = now,
                     earliest = earliest,
                     entry = if (index == entryIndex) entryFocus else null,
-                    onFocus = { programme ->
-                        focusedState.value = Focused(channel, programme)
+                    onFocus = { programme, waiting ->
+                        focusedState.value = Focused(channel, programme, waiting)
                         focusedRow[0] = index
                         // Moving along a row (not up or down) sets the moment Up and Down keep to.
                         if (!movingVertically[0]) {
@@ -738,6 +795,7 @@ fun GuideScreen(
                         movingVertically[0] = false
                     },
                     jumpState = jumpState,
+                    landers = landers,
                     index = index,
                     onShift = onShift,
                     onDayJump = onDayJump,
@@ -902,6 +960,8 @@ private fun Categories(
 @Composable
 private fun Header(
     focusedState: androidx.compose.runtime.State<Focused?>,
+    /** The guide's time, moved on every minute or so: the details are worked out again with it. */
+    minute: Long,
     reminders: Set<String>,
     favourites: Set<String>,
     metadata: app.tvplayer.data.MetadataRepository? = null,
@@ -921,7 +981,7 @@ private fun Header(
         } else {
             app.tvplayer.data.db.ChannelEntity.KIND_MOVIE
         }
-        value = runCatching { metadata?.lookup(p.title, kind)?.backdrop?.replace("/w1280/", "/w300/") }.getOrNull()
+        value = attempt { metadata?.lookup(p.title, kind)?.backdrop?.replace("/w1280/", "/w300/") }.getOrNull()
     }
     Row(modifier = modifier.fillMaxWidth().height(124.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
     Column(
@@ -950,6 +1010,7 @@ private fun Header(
                 maxLines = 1,
             )
         }
+        if (focused.waiting) return@Column
         if (programme == null) {
             Label(text = "No programme information", style = GuideTitleText)
             Label(text = "Press OK to watch this channel.", style = GuideBodyText, color = colors.textDim)
@@ -969,7 +1030,8 @@ private fun Header(
             programme.subTitle,
             programme.category,
         ).joinToString(" · ")
-        val now = System.currentTimeMillis()
+        // (To the second: the guide's own time waits for a quiet moment to move on.)
+        val now = maxOf(minute, System.currentTimeMillis())
         val hint = when {
             now in programme.start until programme.stop -> if ((channel.catchupDays ?: 0) > 0) "On now · OK to watch · hold OK to watch from the start" else "On now · OK to watch"
             programme.stop <= now && Catchup.available(channel.catchupDays, programme.start, programme.stop, now) ->
@@ -1082,7 +1144,8 @@ private fun GuideRow(
     now: Long,
     earliest: Long,
     entry: FocusRequester?,
-    onFocus: (ProgrammeEntity?) -> Unit,
+    /** The programme highlighted (null for none), and whether that's only because they're still being read. */
+    onFocus: (ProgrammeEntity?, Boolean) -> Unit,
     onShift: (Long) -> Unit,
     onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
@@ -1091,6 +1154,7 @@ private fun GuideRow(
     onRemind: (ProgrammeEntity) -> Unit,
     notWorking: Boolean = false,
     jumpState: androidx.compose.runtime.MutableState<Jump?>? = null,
+    landers: MutableMap<String, (Long) -> Boolean>? = null,
     index: Int = -1,
     cache: ProgrammeCache? = null,
     /** Changes when a newer TV guide has been found: the programmes are read again. */
@@ -1102,16 +1166,21 @@ private fun GuideRow(
     val colors = AppTheme.colors
     // Only the row being moved to notices the move.
     val jumpTime by remember(jumpState, index) { derivedStateOf { jumpState?.value?.takeIf { it.row == index }?.time } }
+    val jumpWanted: (Long) -> Boolean = { time -> jumpState?.value == Jump(index, time) }
     val onJumped: () -> Unit = { if (jumpState?.value?.row == index) jumpState.value = null }
     // Several hours either side of what's in view, loaded once and laid out once: moving along the
     // grid just slides them, with nothing rebuilt or loaded until a few hours further on.
     // Already read (the category's first screenful is read before it's shown): there from the first frame.
-    var programmes by remember { mutableStateOf(cache?.get(channel, origin)) }
-    var loadedOrigin by remember { mutableLongStateOf(if (programmes != null) origin else Long.MIN_VALUE) }
+    // Looked for again as the guide moves on, so hours or a day read ahead show in the same frame.
+    val known = remember(channel.key, origin, newerGuide) { cache?.get(channel, origin) }
+    var loaded by remember { mutableStateOf(known) }
+    var loadedOrigin by remember { mutableLongStateOf(if (known != null) origin else Long.MIN_VALUE) }
     LaunchedEffect(channel.key, origin, newerGuide) {
-        programmes = cache?.load(channels, channel, origin) ?: channels.programmes(channel, origin, origin + SPAN)
+        loaded = cache?.load(channels, channel, origin) ?: channels.programmes(channel, origin, origin + SPAN)
         loadedOrigin = origin
     }
+    // (Until the new hours are read, the last ones stay: neighbouring hours overlap.)
+    val programmes = if (loadedOrigin == origin) loaded else known ?: loaded
 
     Row(
         modifier = Modifier
@@ -1156,8 +1225,10 @@ private fun GuideRow(
             reminders = reminders,
             entry = entry,
             jumpTime = jumpTime,
-            ready = loadedOrigin == origin,
+            ready = loadedOrigin == origin || known != null,
+            jumpWanted = jumpWanted,
             onJumped = onJumped,
+            landers = landers,
             onFocus = onFocus,
             onShift = onShift,
             onDayJump = onDayJump,
@@ -1199,8 +1270,12 @@ private fun ProgrammeRow(
     jumpTime: Long?,
     /** The programmes shown are the ones for [origin] (not the last place's, still loading). */
     ready: Boolean,
+    /** Whether that move is still waiting to land (it may have landed already, or gone on elsewhere). */
+    jumpWanted: (Long) -> Boolean,
     onJumped: () -> Unit,
-    onFocus: (ProgrammeEntity?) -> Unit,
+    /** Where the row offers a way to put the highlight straight onto it, by its channel's key. */
+    landers: MutableMap<String, (Long) -> Boolean>?,
+    onFocus: (ProgrammeEntity?, Boolean) -> Unit,
     onShift: (Long) -> Unit,
     onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
@@ -1222,7 +1297,10 @@ private fun ProgrammeRow(
     val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 48)
     val latestList by androidx.compose.runtime.rememberUpdatedState(list)
     val latestOnFocus by androidx.compose.runtime.rememberUpdatedState(onFocus)
-    val empty = list != null && list.isEmpty()
+    // Another day, whose programmes aren't read yet: that's not the same as having none.
+    val waiting = !ready && list != null && list.isEmpty()
+    val latestWaiting by androidx.compose.runtime.rememberUpdatedState(waiting)
+    val empty = list != null && list.isEmpty() && !waiting
 
     fun inView(p: ProgrammeEntity): Boolean {
         val w = window()
@@ -1231,7 +1309,16 @@ private fun ProgrammeRow(
     fun selected(): ProgrammeEntity? = latestList?.firstOrNull { it.id == selectedId }
     fun select(p: ProgrammeEntity?) {
         selectedId = p?.id
-        if (focused) latestOnFocus(p)
+        if (focused) latestOnFocus(p, false)
+    }
+    // Highlighted without a time to keep to: what's on now, or the first programme in view.
+    fun arrive() {
+        val current = selected()
+        if (current == null || !inView(current)) {
+            val all = latestList.orEmpty()
+            selectedId = (all.firstOrNull { now in it.start until it.stop && inView(it) } ?: all.firstOrNull(::inView) ?: all.firstOrNull())?.id
+        }
+        latestOnFocus(selected(), latestWaiting)
     }
     // What's on at [time] among the programmes in view (or the nearest after it).
     fun at(time: Long): ProgrammeEntity? {
@@ -1242,6 +1329,9 @@ private fun ProgrammeRow(
     fun act() {
         if (empty) return onPlay()
         val p = selected() ?: return
+        // The time this moment: the guide's own waits for a quiet moment to move on, and could still
+        // have something that's just started down as to come.
+        val now = System.currentTimeMillis()
         when {
             now in p.start until p.stop -> onPlay()
             Catchup.available(channel.catchupDays, p.start, p.stop, now) -> onCatchup(p)
@@ -1249,15 +1339,49 @@ private fun ProgrammeRow(
         }
     }
 
-    // Up or Down landing here: the programme at the moment being kept to.
+    // Up or Down landing here: the programme at the moment being kept to. Whether the highlight is now
+    // here; not until the programmes are the ones for where the guide is (it may have just moved on).
+    // Everything is read as it is at the time, as this is called long after the row was built.
+    val readyFor by androidx.compose.runtime.rememberUpdatedState(if (ready) origin else Long.MIN_VALUE)
+    fun land(time: Long): Boolean {
+        if (latestList == null || readyFor != originFor(window())) return false
+        selectedId = at(time)?.id
+        // Already here (moved in time on the same channel): the details at the top follow.
+        if (focused) latestOnFocus(selected(), false)
+        runCatching { requester.requestFocus() }
+        return focused
+    }
+    if (landers != null) {
+        DisposableEffect(landers, channel.key) {
+            val mine: (Long) -> Boolean = { time -> land(time) }
+            landers[channel.key] = mine
+            onDispose { if (landers[channel.key] === mine) landers.remove(channel.key) }
+        }
+    }
+    // A move that couldn't land as the button was pressed (the row was off screen or still being read,
+    // or Back or a day's jump, with focus parked meanwhile) lands from here.
     if (jumpTime != null && list != null && ready) {
         LaunchedEffect(jumpTime) {
-            withFrameNanos { }
-            selectedId = if (empty) null else at(jumpTime)?.id
-            // Already here (moved in time on the same channel): the details at the top follow.
-            if (focused) latestOnFocus(if (empty) null else selected())
-            runCatching { requester.requestFocus() }
-            onJumped()
+            repeat(LANDING_TRIES) {
+                if (!jumpWanted(jumpTime)) return@LaunchedEffect
+                if (land(jumpTime)) {
+                    onJumped()
+                    return@LaunchedEffect
+                }
+                withFrameNanos { }
+            }
+            // (Never landed: it's let go of after a moment, and focus goes to the first channel if it was parked.)
+        }
+    }
+
+    // Highlighted while its programmes were being read: now they're here, one of them is.
+    val waited = remember(channel.key) { booleanArrayOf(false) }
+    if (waiting) {
+        SideEffect { waited[0] = true }
+    } else if (waited[0]) {
+        LaunchedEffect(Unit) {
+            waited[0] = false
+            if (focused && selected() == null) arrive()
         }
     }
 
@@ -1292,13 +1416,7 @@ private fun ProgrammeRow(
                     focused = state.isFocused
                     if (state.isFocused) {
                         app.tvplayer.ui.components.KeyTrace.focusMoved()
-                        // Arriving without a time to keep to: what's on now, or the first programme in view.
-                        val current = selected()
-                        if (!empty && (current == null || !inView(current))) {
-                            val all = latestList.orEmpty()
-                            selectedId = (all.firstOrNull { now in it.start until it.stop && inView(it) } ?: all.firstOrNull(::inView) ?: all.firstOrNull())?.id
-                        }
-                        latestOnFocus(if (empty) null else selected())
+                        arrive()
                     }
                 }
                 .onPreviewKeyEvent { event ->
@@ -1416,19 +1534,30 @@ private fun ProgrammeRow(
                             x += markPx + 6.dp.toPx()
                         }
                         val room = (end - x).toInt()
-                        if (room <= 4) return
-                        val text = measurer.measure(
+                        if (room <= 4 || name.isEmpty()) return
+                        val style = look.cellText.copy(color = tint)
+                        // The whole name first: that's the same whatever room there is, so it's laid out once
+                        // and kept. Only a name that doesn't fit is laid out for the room; while the guide
+                        // slides that changes every frame, so then it goes in steps.
+                        val whole = measurer.measure(
                             text = name,
-                            style = look.cellText.copy(color = tint),
+                            style = style,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             maxLines = 1,
                             softWrap = false,
-                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = room),
+                        )
+                        val text = if (whole.size.width <= room) whole else measurer.measure(
+                            text = name,
+                            style = style,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            maxLines = 1,
+                            softWrap = false,
+                            constraints = androidx.compose.ui.unit.Constraints(maxWidth = if (slide() != 0f && room > 16) room - room % 16 else room),
                         )
                         drawText(text, topLeft = Offset(x, (size.height - text.size.height) / 2))
                     }
                     if (shown.isEmpty()) {
-                        cell(0f, size.width, "No programme information", past = false, live = false, catchup = false, reminder = false, highlighted = focused, textFrom = 0f)
+                        cell(0f, size.width, if (waiting) "" else "No programme information", past = false, live = false, catchup = false, reminder = false, highlighted = focused, textFrom = 0f)
                         return@drawBehind
                     }
                     for (p in shown) {
@@ -1726,6 +1855,12 @@ private const val CATEGORY_SETTLE_MILLIS = 130L
 /** How many rows' programmes are read before a category is shown: a screenful and a little more. */
 private const val PREFETCH_ROWS = 12
 
+/** How many rows are read ahead with Up or Down held, when they go by up to three at a time. */
+private const val HELD_AHEAD_ROWS = 24
+
+/** How long the highlight rests before the hours and days either side are read. */
+private const val REST_MILLIS = 300L
+
 /** How long the categories take to slide away or back. */
 private const val PANEL_MILLIS = 170
 
@@ -1774,14 +1909,21 @@ internal class ProgrammeCache {
         if (channel.guideId == null) emptyList() else synchronized(map) { map[key(channel, origin)] }
 
     suspend fun load(channels: ChannelsRepository, channel: LineupChannel, origin: Long): List<ProgrammeEntity> =
-        get(channel, origin) ?: channels.programmes(channel, origin, origin + SPAN).also { found ->
-            synchronized(map) { map[key(channel, origin)] = found }
+        get(channel, origin) ?: run {
+            val asOf = synchronized(map) { stamp }
+            channels.programmes(channel, origin, origin + SPAN).also { found ->
+                // (Not if a newer TV guide was noticed meanwhile: these are the old one's.)
+                synchronized(map) { if (stamp == asOf) map[key(channel, origin)] = found }
+            }
         }
 
     /** Reads the programmes for [rows] together; already-read ones cost nothing. */
     suspend fun prefetch(channels: ChannelsRepository, rows: List<LineupChannel>, origin: Long) {
-        runCatching {
-            coroutineScope { rows.filter { get(it, origin) == null }.map { async { load(channels, it, origin) } }.awaitAll() }
+        val unread = rows.filter { get(it, origin) == null }
+        if (unread.isEmpty()) return
+        attempt {
+            // Off the screen's thread, which would otherwise be called on after every row.
+            withContext(Dispatchers.IO) { unread.map { async { load(channels, it, origin) } }.awaitAll() }
         }
     }
 }
@@ -1791,6 +1933,9 @@ private const val SLIDE_MILLIS = 220
 
 /** The quickest the guide moves between channels with the button held down (a remote repeats about every 50 ms). */
 private const val HELD_MOVE_MILLIS = 40L
+
+/** How many frames a row tries to take the highlight for, once it has its programmes. */
+private const val LANDING_TRIES = 5
 
 /** How long a move up or down (or Back to now) is given to land before it's abandoned. */
 private const val JUMP_GIVE_UP_MILLIS = 1_500L
