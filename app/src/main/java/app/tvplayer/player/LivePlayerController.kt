@@ -874,14 +874,20 @@ class LivePlayerController(
         // (Not left until the player is made: the first thing played would start before they were known.)
         scope.launch {
             settings.soundLanguage.collect {
-                soundLanguage = it
-                languagesChanged()
+                // (Told again whenever any setting is saved: only a new choice matters.)
+                if (it != soundLanguage) {
+                    soundLanguage = it
+                    languagesChanged()
+                }
             }
         }
         scope.launch {
             settings.subtitlesShown.collect {
-                subtitlesShown = it
-                languagesChanged()
+                // (Told again whenever any setting is saved: only a new choice matters.)
+                if (it != subtitlesShown) {
+                    subtitlesShown = it
+                    languagesChanged()
+                }
             }
         }
     }
