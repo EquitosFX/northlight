@@ -11,6 +11,7 @@ import app.tvplayer.core.tmdb.TitleCleaner
 import app.tvplayer.core.tmdb.TmdbPerson
 import app.tvplayer.core.tmdb.TmdbParser
 import app.tvplayer.core.tmdb.TmdbUrls
+import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.MetadataEntity
@@ -538,10 +539,9 @@ class MetadataRepository(
                             emptyList()
                         }
                         if (results.isEmpty()) break
-                        val matches = results.map { index.match(TmdbCredit(it.title, it.year, type, null)) }
-                        val rows = titles(matches.filterNotNull().distinct()).associateBy { it.id }
+                        val copies = index.copies(results.map { TmdbCredit(it.title, it.year, type, null) })
                         results.forEachIndexed { order, item ->
-                            val row = matches[order]?.let(rows::get) ?: return@forEachIndexed
+                            val row = copies[order].firstOrNull() ?: return@forEachIndexed
                             val show = ChannelsRepository.asShow(row)
                             if (show.id in exclude) return@forEachIndexed
                             val watchedKey = type + "|" + TitleCleaner.clean(show.name).first.lowercase().filter(Char::isLetterOrDigit)
@@ -625,7 +625,7 @@ class MetadataRepository(
             }
         }
         if (found.size < count) {
-            titles(index.festive.take(FESTIVE_LOOKED_AT)).forEach(::add)
+            index.festiveRows().forEach(::add)
         }
         // (With TMDB out of reach, only these for now: asked again next time.)
         found.values.toList().also { if (answered) christmasFound = stamp to it }
@@ -633,9 +633,8 @@ class MetadataRepository(
 
     /** The playlists' own titles whose names say Christmas ("Elf", "A Christmas Carol"), for the Holiday Collection. */
     suspend fun christmasInPlaylists(count: Int = 30): List<VodRow> = withContext(Dispatchers.IO) {
-        titles(libraryIndex().festive.take(FESTIVE_LOOKED_AT)).asSequence()
-            .map { ChannelsRepository.asShow(it) }
-            .distinctBy { it.kind + "|" + app.tvplayer.core.vod.VodVersions.key(it.name) }
+        libraryIndex().festiveRows().asSequence()
+            .distinctBy { it.kind + "|" + VodVersions.key(it.name) }
             .take(count)
             .toList()
     }
@@ -737,7 +736,7 @@ class MetadataRepository(
                         }.orEmpty()
                         app.tvplayer.core.tmdb.Shelves.Source.RECENT -> recent
                         app.tvplayer.core.tmdb.Shelves.Source.FOUR_K -> if (documentaries) emptyList() else
-                            db.channels().fourK(kind).filter { app.tvplayer.core.vod.VodVersions.quality(it.name) == 4 }
+                            db.channels().fourK(kind).filter { VodVersions.quality(it.name) == 4 }
                     }.map { ChannelsRepository.asShow(it) }.filter { documentaries || (it.kind == ChannelEntity.KIND_SERIES) == series }
                 }
             }.awaitAll()
@@ -747,7 +746,7 @@ class MetadataRepository(
             val previous = savedShelves(kind)?.second.orEmpty()
             for (id in unanswered) found[id] = previous[id].orEmpty()
         }
-        val filled = app.tvplayer.core.tmdb.Shelves.fill(shelves, found) { app.tvplayer.core.vod.VodVersions.key(it.name) }
+        val filled = app.tvplayer.core.tmdb.Shelves.fill(shelves, found) { VodVersions.key(it.name) }
         shelvesWorkedOutAt[kind] = System.currentTimeMillis()
         // (And the rows are dated so that they're worked out again in an hour, not kept for their usual twelve.)
         val now = System.currentTimeMillis() - if (unanswered.isEmpty() && !becauseUnanswered.get()) 0L else SHELVES_RETRY_EARLIER_MS
@@ -805,8 +804,23 @@ class MetadataRepository(
         }
     }
 
-    /** The playlists' own films and series matching [credits], in their order. */
-    private suspend fun LibraryIndex.rows(credits: List<TmdbCredit>): List<VodRow> = titles(find(credits))
+    /** The playlists' copies of each of [credits], best first (English at the best quality); empty for one they haven't got. */
+    private suspend fun LibraryIndex.copies(credits: List<TmdbCredit>): List<List<VodRow>> {
+        val ids = credits.map(::matches)
+        val rows = titles(ids.flatten().distinct()).associateBy { it.id }
+        return ids.map { copies -> VodVersions.best(copies.mapNotNull(rows::get)) { it.name } }
+    }
+
+    /** The playlists' own films and series matching [credits], in their order, each once and as its best copy. */
+    private suspend fun LibraryIndex.rows(credits: List<TmdbCredit>): List<VodRow> =
+        copies(credits).mapNotNull { it.firstOrNull() }.distinctBy { it.id }
+
+    /** The playlists' titles whose names say Christmas, as shows and films, each as its best copy. */
+    private suspend fun LibraryIndex.festiveRows(): List<VodRow> {
+        val rows = titles(festive.take(FESTIVE_LOOKED_AT)).map { ChannelsRepository.asShow(it) }
+        val best = rows.groupBy { it.kind }.values.flatMap { of -> VodVersions.gather(of) { it.name }.map { (first, _) -> first.id } }.toSet()
+        return rows.filter { it.id in best }
+    }
 
     /** Titles by number, in the order asked for. */
     private suspend fun titles(ids: List<Long>): List<VodRow> {

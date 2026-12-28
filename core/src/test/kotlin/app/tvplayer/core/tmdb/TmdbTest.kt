@@ -181,6 +181,25 @@ class TmdbTest {
         assertEquals(6, index.size)
     }
 
+    /** The first copy of each. */
+    private fun LibraryIndex.find(credits: List<TmdbCredit>) = credits.mapNotNull { matches(it).firstOrNull() }.distinct()
+
+    @Test
+    fun everyCopyOfATitleIsFound() {
+        val dune = TmdbCredit("Harbour", 2021, "movie", null)
+        val copies = index(listOf("FR - Harbour (2021)" to false, "Harbour (2021) SD" to false, "Harbour" to true, "EN - Harbour (2021) [4K]" to false, "Harbour 4K" to false))
+        assertEquals(listOf(0L, 1L, 3L, 4L), copies.matches(dune))
+        // With a remake about, a copy that doesn't say its year could be either.
+        val remakes = index(listOf("Harbour" to false, "Harbour (1975)" to false, "Harbour (2021)" to false))
+        assertEquals(listOf(2L), remakes.matches(dune))
+        assertEquals(listOf(1L), remakes.matches(dune.copy(year = 1974)))
+        assertEquals(listOf(0L), remakes.matches(dune.copy(year = 1999)))
+        // Films a year apart: the right one, wherever it's listed.
+        assertEquals(listOf(1L), index(listOf("Harbour (2020)" to false, "Harbour (2021)" to false)).matches(dune))
+        assertTrue(copies.matches(dune.copy(title = "Low Tide")).isEmpty())
+        assertEquals(16, index(List(100) { "Harbour" to false }).matches(dune).size)
+    }
+
     private fun index(titles: List<Pair<String, Boolean>>) =
         LibraryIndex.Builder().also { b -> titles.forEachIndexed { i, (name, series) -> b.add(i.toLong(), name, series) } }.build()
 
