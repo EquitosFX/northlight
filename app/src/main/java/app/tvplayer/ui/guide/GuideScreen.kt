@@ -604,7 +604,7 @@ fun GuideScreen(
             },
     ) {
         if (look.details) {
-            Header(focusedState = focusedState, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
+            Header(focusedState = focusedState, minute = now, reminders = reminders, favourites = favourites, metadata = metadata, modifier = Modifier.padding(horizontal = SideMargin))
         }
         DayBar(
             earliest = earliest,
@@ -912,6 +912,8 @@ private fun Categories(
 @Composable
 private fun Header(
     focusedState: androidx.compose.runtime.State<Focused?>,
+    /** The guide's time, moved on every minute or so: the details are worked out again with it. */
+    minute: Long,
     reminders: Set<String>,
     favourites: Set<String>,
     metadata: app.tvplayer.data.MetadataRepository? = null,
@@ -980,7 +982,8 @@ private fun Header(
             programme.subTitle,
             programme.category,
         ).joinToString(" · ")
-        val now = System.currentTimeMillis()
+        // (To the second: the guide's own time waits for a quiet moment to move on.)
+        val now = maxOf(minute, System.currentTimeMillis())
         val hint = when {
             now in programme.start until programme.stop -> if ((channel.catchupDays ?: 0) > 0) "On now · OK to watch · hold OK to watch from the start" else "On now · OK to watch"
             programme.stop <= now && Catchup.available(channel.catchupDays, programme.start, programme.stop, now) ->
@@ -1270,6 +1273,9 @@ private fun ProgrammeRow(
     fun act() {
         if (empty) return onPlay()
         val p = selected() ?: return
+        // The time this moment: the guide's own waits for a quiet moment to move on, and could still
+        // have something that's just started down as to come.
+        val now = System.currentTimeMillis()
         when {
             now in p.start until p.stop -> onPlay()
             Catchup.available(channel.catchupDays, p.start, p.stop, now) -> onCatchup(p)
