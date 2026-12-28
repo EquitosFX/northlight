@@ -190,7 +190,6 @@ class LivePlayerController(
             val replacement = next.copy(alternatives = item.alternatives.drop(1))
             queue = queue.map { if (it.url == item.url) replacement else it }
             vod = replacement
-            attempt = 0
             quietRetries = 0
             shortEnds = 0
             askedForRest = false
