@@ -1252,14 +1252,13 @@ fun AppRoot(
         }
         // The titles watched most lately lead (time spent watching, fading over a fortnight), not just the last opened.
         val ranked = container.watched.ranked()
-        val fresh = rails(container.metadata.recommendations(ranked))
+        // (Films watched to the end aren't suggested again, nor by one row what another already has.)
+        val finished = container.watched.finishedUrls.value
+        val suggested = container.metadata.recommendations(ranked, finished = finished)
+        val fresh = rails(suggested)
         // And the genre watched most, weighted the same way: "More crime for you".
-        val genre = runCatching {
-            container.metadata.genrePicks(ranked) { title ->
-                val (minutes, at) = container.watched.watchTime(title)
-                val days = if (at > 0) (System.currentTimeMillis() - at) / 86_400_000.0 else 14.0
-                (if (minutes > 0) minutes.toDouble() else 10.0) * Math.pow(0.5, days / 14.0)
-            }
+        val genre = app.tvplayer.ui.components.attempt {
+            container.metadata.genrePicks(ranked, finished, shown = suggested.flatMap { it.second }) { container.watched.weight(it) }
         }.getOrNull()
         val genreRail = genre?.let { (name, rows) ->
             HomeRail(
