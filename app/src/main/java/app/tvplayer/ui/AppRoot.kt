@@ -1335,8 +1335,9 @@ fun AppRoot(
     val watchlist by container.myList.watchlist.collectAsStateWithLifecycle()
     val savedRail by produceState(initialValue = last?.myList.orEmpty(), watchlist, playlistList, newEpisodes) {
         if (playlistList == null) return@produceState
-        value = watchlist.mapNotNull { item ->
-            val row = container.channels.findTitle(item.kind, item.name, item.url) ?: return@mapNotNull null
+        // (Looked for in one go, not a title at a time.)
+        value = watchlist.zip(container.channels.findTitles(watchlist)).mapNotNull { (item, found) ->
+            val row = found ?: return@mapNotNull null
             Tile(
                 title = app.tvplayer.ui.components.Names.title(item.name),
                 caption = if (item.kind == "series") "Series" else "Film",
@@ -1359,8 +1360,8 @@ fun AppRoot(
         if (playlistList == null) return@produceState
         delay(3_000)
         val airing = runCatching { container.airingToday.today(watchlist) }.getOrDefault(emptyList())
-        value = airing.mapNotNull { soon ->
-            val row = container.channels.findTitle(soon.item.kind, soon.item.name, soon.item.url) ?: return@mapNotNull null
+        value = airing.zip(container.channels.findTitles(airing.map { it.item })).mapNotNull { (soon, found) ->
+            val row = found ?: return@mapNotNull null
             Tile(
                 title = app.tvplayer.ui.components.Names.title(soon.item.name),
                 caption = airingCaption(soon.episode),
