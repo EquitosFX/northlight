@@ -10,6 +10,8 @@ import androidx.media3.common.Format
 import androidx.media3.common.C
 import android.net.Uri
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +33,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import app.tvplayer.core.live.CopyFailure
+import app.tvplayer.core.live.FilmRetry
 import app.tvplayer.core.live.Lineup
 import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.core.live.NextStep
@@ -779,6 +782,7 @@ class LivePlayerController(
                 }
                 androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
                 boxPicture.showsFourK
+                offline()
             }
         }
         if (!stopped) player
@@ -1012,6 +1016,8 @@ class LivePlayerController(
         backupStartAt = null
         backupTriedFor = null
         savedPlace = null
+        playedUrl = null
+        quietRetries = 0
         backupAsked = false
         status = PlaybackStatus.Loading
         controlsToken++
@@ -1081,6 +1087,8 @@ class LivePlayerController(
     /** The backup player couldn't show it either: on to another copy if there is one (true). */
     fun backupCouldNot(): Boolean {
         val item = vod ?: return false
+        // (With no internet that says nothing about the film. It's opened again when the network's back.)
+        if (offline()) return false
         backupFirst.forget(item.url)
         if (item.alternatives.isEmpty()) return false
         fail(app.tvplayer.core.player.Trouble.NO_PICTURE)
@@ -1938,12 +1946,14 @@ class LivePlayerController(
         loadedUrl = null
     }
 
-    private fun recoverVod() {
+    /** [dead]: it isn't there, or isn't something that can be played. */
+    private fun recoverVod(dead: Boolean) {
         val item = vod ?: return
+        val offline = offline()
         // A catch-up request that fails straight away is usually the provider not having let go of the
         // last connection yet: try again quietly ("Tuning", not "Reconnecting").
         val plan = item.catchupPlan
-        if (plan != null && System.currentTimeMillis() - catchupAskedAt < QUIET_RETRY_WINDOW_MILLIS && quietRetries < 2) {
+        if (plan != null && !dead && !offline && System.currentTimeMillis() - catchupAskedAt < QUIET_RETRY_WINDOW_MILLIS && quietRetries < 2) {
             quietRetries++
             val from = catchupOffset
             status = PlaybackStatus.Loading
@@ -1954,20 +1964,41 @@ class LivePlayerController(
             }
             return
         }
-        quietRetries = 0
-        if (attempt < Reconnect.MAX_ATTEMPTS) {
-            attempt++
-            status = PlaybackStatus.Reconnecting(attempt)
-            val position = mediaPosition()
-            retryJob = scope.launch {
-                delay(Reconnect.delayMillis(attempt))
-                player.stop()
-                startVod(item, position)
+        // With no answer from anywhere, there's nothing wrong with this copy: it's kept, not swapped for another.
+        val unreachable = lastTrouble == app.tvplayer.core.player.Trouble.NETWORK && lastHttp == null
+        when (val step = FilmRetry.next(attempt, dead, offline, unreachable, played = playedUrl == item.url)) {
+            is NextStep.AskAgain -> {
+                attempt = if (offline) (attempt + 1).coerceAtMost(Reconnect.MAX_ATTEMPTS) else attempt + 1
+                status = PlaybackStatus.Reconnecting(attempt.coerceAtMost(Reconnect.MAX_ATTEMPTS))
+                val position = mediaPosition()
+                retryJob = scope.launch {
+                    delay(step.afterMillis)
+                    player.stop()
+                    startVod(item, position)
+                }
             }
-        } else {
-            player.stop()
-            fail()
+            NextStep.MoveOn -> {
+                player.stop()
+                fail()
+            }
         }
+    }
+
+    /** The film, episode or past programme that has got as far as playing. */
+    private var playedUrl: String? = null
+
+    /** Whether Android has found this box's internet to work (some home networks stop it finding out: its word isn't taken then). */
+    @Volatile private var saysOnline = false
+
+    /** Whether the box has no internet just now, as opposed to a provider that isn't answering. */
+    fun offline(): Boolean {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return runCatching {
+            val network = manager.activeNetwork ?: return true
+            val working = manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            if (working) saysOnline = true
+            saysOnline && !working
+        }.getOrDefault(false)
     }
 
     /** What's on [channel] now, for the channel list. */
@@ -2549,12 +2580,12 @@ class LivePlayerController(
     }
 
 
-    /** [how]: what the player saw go wrong (only live TV asks). */
-    private fun recover(how: CopyFailure = CopyFailure.DROPPED) {
+    /** [how]: what the player saw go wrong (only live TV asks); [dead]: a film or recording that asking again won't help. */
+    private fun recover(how: CopyFailure = CopyFailure.DROPPED, dead: Boolean = false) {
         if (stopped || backupActive) return
         if (vod != null) {
             cancelRecovery()
-            recoverVod()
+            recoverVod(dead)
             return
         }
         if (current == null) return
@@ -2994,6 +3025,12 @@ class LivePlayerController(
                     attempt = 0
                     quietRetries = 0
                     status = PlaybackStatus.Playing
+                    vod?.let { item ->
+                        playedUrl = item.url
+                        // (What went wrong before is over: it isn't why it stops next time.)
+                        lastTrouble = app.tvplayer.core.player.Trouble.UNKNOWN
+                        lastHttp = null
+                    }
                     updateStreamInfo()
                     markStart("enough loaded")
                     if (vod == null && !firstFrameSeen) watchForPicture()

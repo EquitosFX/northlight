@@ -116,6 +116,11 @@ fun PlayerHost(
     LaunchedEffect(controller.status, playingKey, mode) {
         if (!backupPlayer || mode != PlayerMode.FULL || backup != null) return@LaunchedEffect
         if (controller.status != PlaybackStatus.Failed || playingKey == null || playingKey in triedBackup) return@LaunchedEffect
+        // With no internet it could do no better, and it would then be left with it: it's started again when the network's back.
+        if (controller.offline()) {
+            while (controller.offline()) delay(2_000)
+            delay(5_000)
+        }
         triedBackup += playingKey
         val stream = controller.backupStream() ?: return@LaunchedEffect
         controller.releaseForBackup()
