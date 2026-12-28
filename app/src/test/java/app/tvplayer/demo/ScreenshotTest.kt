@@ -749,6 +749,86 @@ class ScreenshotTest {
         if (most > maxOf(before, after)) problems += "Changing day: $most channels briefly said they had no programmes ($before before, $after after)"
     }
 
+    /** One press of a key the walkthrough's own list doesn't have (Play, Pause...). */
+    private fun remoteKey(code: Int) {
+        rule.runOnUiThread {
+            val t = android.os.SystemClock.uptimeMillis()
+            sendKey(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, code, 0))
+            sendKey(android.view.KeyEvent(t, t + 40, android.view.KeyEvent.ACTION_UP, code, 0))
+        }
+        settle()
+    }
+
+    private fun openFilmControls() {
+        open(Dest.FILMS)
+        press("right", "right", "right", "ok")
+        expectFocus("Play", "Opening a film")
+        press("ok", "ok")
+        expectShown("30 s", "OK shows the film's controls")
+    }
+
+    /** The highlight can't leave an open panel for the buttons hidden under it. */
+    @Test fun playerPanelsKeepTheHighlight() {
+        openFilmControls()
+        press("down")
+        for ((name, inside) in listOf("Subtitles" to listOf("Off", "Find on OpenSubtitles"), "Audio" to listOf("Adjust sync", "Off", "louder", "Loudest"), "Speed" to listOf("Normal", "×"))) {
+            moveTo(name, if (name == "Subtitles") "left" else "right", max = 12, step = "Along to $name")
+            press("ok")
+            repeat(8) { press("down") }
+            press("left")
+            if (inside.none { focusedText().contains(it, ignoreCase = true) }) problems += "Down and Left in $name should stay in it, but went to \"${focusedText()}\""
+            press("back")
+            expectFocus(name, "Back closes $name and returns to its button")
+        }
+    }
+
+    /** Up to the progress bar and down again is Pause, not whichever button is under its middle. */
+    @Test fun playerDownFromTheBar() {
+        open(Dest.GUIDE)
+        press("right", "ok", "ok", "ok")
+        expectShown("Subtitles", "OK shows the player controls")
+        press("down", "up")
+        val pause = focusedText()
+        press("up", "down")
+        if (focusedText() != pause) problems += "Down from the progress bar should go to \"$pause\", but went to \"${focusedText()}\""
+    }
+
+    /** Pause and Play on the remote do what they say with the controls up. */
+    @Test fun playerMediaKeysWithControls() {
+        openFilmControls()
+        remoteKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        remoteKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        expectShown("30 s", "The controls stay up")
+        press("back")
+        expectShown("Paused", "Pause pauses, and a second Pause doesn't play")
+    }
+
+    /** A slow OK shows the controls and leaves it at that. */
+    @Test fun playerSlowOk() {
+        open(Dest.FILMS)
+        press("right", "right", "right", "ok", "ok")
+        expectShown("OK for controls", "The film's banner")
+        holdKey(android.view.KeyEvent.KEYCODE_DPAD_CENTER, repeats = 6)
+        expectShown("30 s", "A slow OK shows the controls")
+        if (focusedText().contains("Pause") || focusedText().contains("Play")) problems += "A slow OK should show the controls without pressing Pause"
+    }
+
+    /** Taking a favourite off in the player's Favourites list leaves the highlight on it, and Right puts it back. */
+    @Test fun playerFavouriteTakenOffKeepsItsPlace() {
+        open(Dest.GUIDE)
+        press("right", "ok", "ok", "left")
+        press("left")
+        moveTo("Favourites", "up", max = 20, step = "Up the groups to Favourites")
+        press("ok")
+        val before = focusedText()
+        val saved = savedFavourites()
+        press("right")
+        if (savedFavourites() == saved) problems += "Right should take the channel off Favourites"
+        if (focusedText().removePrefix("★ ").substringAfter("★ ") != before.substringAfter("★ ")) problems += "The highlight should stay on \"$before\", but went to \"${focusedText()}\""
+        press("right")
+        if (savedFavourites() != saved) problems += "Right again should put it back"
+    }
+
     @Test fun recents() {
         open(Dest.RECENTS)
         expectShown("Recent channels", "Recents")

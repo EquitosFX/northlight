@@ -1523,6 +1523,8 @@ fun AppRoot(
                     return@onPreviewKeyEvent true
                 }
                 // Holding Back while the small picture shows returns it to full screen.
+                // The remote's Play, Pause, Rewind and Forward keys, for the small picture.
+                if (mode == PlayerMode.MINI && app.tvplayer.player.mediaKey(event, controller)) return@onPreviewKeyEvent true
                 if (event.key != Key.Back) return@onPreviewKeyEvent false
                 // Back while a catch-up programme is still being got ready: he's changed his mind.
                 if (event.type == KeyEventType.KeyDown) giveUpCatchup()
