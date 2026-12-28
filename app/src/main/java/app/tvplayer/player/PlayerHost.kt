@@ -647,7 +647,13 @@ private fun VodLayer(
                         true
                     }
                     Key.DirectionUp, Key.DirectionDown, Key.Info -> {
-                        controlsOpen = true
+                        if (event.key == Key.DirectionUp && controller.status is PlaybackStatus.StillWatching) {
+                            // Carry on with this one: to its very end, rather than straight on to the next again.
+                            upNextDismissed = true
+                            controller.togglePause()
+                        } else {
+                            controlsOpen = true
+                        }
                         true
                     }
                     else -> false
@@ -993,7 +999,7 @@ private fun StatusMessage(
         PlaybackStatus.NoChannels -> "No live channels yet.\nAdd a playlist in Settings › Playlists."
         PlaybackStatus.Finished -> "Finished · Back to return"
         is PlaybackStatus.UpNext -> "Next: ${status.title} in ${status.seconds} s\nOK to play now · Back to stop"
-        is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Play to carry on with this one · Back to stop"
+        is PlaybackStatus.StillWatching -> "Are you still watching?\nOK to play ${status.title} · Up to carry on with this one · Back to stop"
         is PlaybackStatus.LiveIdle -> "Still watching ${status.channel}?\nStopped after ${status.hours} hours without a press of the remote, to save your connection. OK to carry on"
         PlaybackStatus.Idle, PlaybackStatus.Playing -> null
     } ?: return
