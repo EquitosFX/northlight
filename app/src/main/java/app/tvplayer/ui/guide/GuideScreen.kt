@@ -443,6 +443,8 @@ fun GuideScreen(
     val focusedRow = remember { intArrayOf(-1) }
     val movingVertically = remember { booleanArrayOf(false) }
     val jumpState = remember { mutableStateOf<Jump?>(null) }
+    // How to put the highlight straight onto each channel's row (by its key), for those drawn.
+    val landers = remember { HashMap<String, (Long) -> Boolean>() }
     // Focus parked while Back takes the grid back to now; the listings stay open meanwhile.
     var holdingForJump by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -741,14 +743,25 @@ fun GuideScreen(
                     if (to == from) return@onPreviewKeyEvent from != 0 || down
                     ahead.trySend(Ahead(to, down, if (native.repeatCount > 0) HELD_AHEAD_ROWS else PREFETCH_ROWS))
                     movingVertically[0] = true
-                    jumpState.value = Jump(to, jumpState.value?.time ?: anchor[0])
-                    // A row off screen is scrolled in first (to the bottom going down, the top going up);
-                    // on screen, landing on it brings it fully into view.
+                    val jump = Jump(to, jumpState.value?.time ?: anchor[0])
+                    val key = rows[to].key
                     val visible = rowsList.layoutInfo.visibleItemsInfo
+                    // On screen with its programmes there: the highlight moves now, in the next picture drawn.
+                    // (Landing on a row brings it fully into view.)
+                    if (visible.any { it.index == to && it.key == key } && landers[key]?.invoke(jump.time) == true) {
+                        jumpState.value = null
+                        return@onPreviewKeyEvent true
+                    }
+                    // Otherwise the row lands it itself, once it can.
+                    jumpState.value = jump
+                    // A row off screen is scrolled in first (to the bottom going down, the top going up).
                     if (visible.none { it.index == to }) {
                         val shown = visible.size.coerceAtLeast(2)
                         gridScope.launch {
+                            // (Unless another press has overtaken this one.)
+                            if (jumpState.value != jump) return@launch
                             rowsList.scrollToItem(if (down) (to - shown + 2).coerceAtLeast(0) else to)
+                            if (jumpState.value == jump && landers[key]?.invoke(jump.time) == true) jumpState.value = null
                         }
                     }
                     true
@@ -782,6 +795,7 @@ fun GuideScreen(
                         movingVertically[0] = false
                     },
                     jumpState = jumpState,
+                    landers = landers,
                     index = index,
                     onShift = onShift,
                     onDayJump = onDayJump,
@@ -1140,6 +1154,7 @@ private fun GuideRow(
     onRemind: (ProgrammeEntity) -> Unit,
     notWorking: Boolean = false,
     jumpState: androidx.compose.runtime.MutableState<Jump?>? = null,
+    landers: MutableMap<String, (Long) -> Boolean>? = null,
     index: Int = -1,
     cache: ProgrammeCache? = null,
     /** Changes when a newer TV guide has been found: the programmes are read again. */
@@ -1151,6 +1166,7 @@ private fun GuideRow(
     val colors = AppTheme.colors
     // Only the row being moved to notices the move.
     val jumpTime by remember(jumpState, index) { derivedStateOf { jumpState?.value?.takeIf { it.row == index }?.time } }
+    val jumpWanted: () -> Boolean = { jumpState?.value?.row == index }
     val onJumped: () -> Unit = { if (jumpState?.value?.row == index) jumpState.value = null }
     // Several hours either side of what's in view, loaded once and laid out once: moving along the
     // grid just slides them, with nothing rebuilt or loaded until a few hours further on.
@@ -1210,7 +1226,9 @@ private fun GuideRow(
             entry = entry,
             jumpTime = jumpTime,
             ready = loadedOrigin == origin || known != null,
+            jumpWanted = jumpWanted,
             onJumped = onJumped,
+            landers = landers,
             onFocus = onFocus,
             onShift = onShift,
             onDayJump = onDayJump,
@@ -1252,7 +1270,11 @@ private fun ProgrammeRow(
     jumpTime: Long?,
     /** The programmes shown are the ones for [origin] (not the last place's, still loading). */
     ready: Boolean,
+    /** Whether that move is still waiting to land (it may have landed already, or gone on elsewhere). */
+    jumpWanted: () -> Boolean,
     onJumped: () -> Unit,
+    /** Where the row offers a way to put the highlight straight onto it, by its channel's key. */
+    landers: MutableMap<String, (Long) -> Boolean>?,
     onFocus: (ProgrammeEntity?, Boolean) -> Unit,
     onShift: (Long) -> Unit,
     onDayJump: ((Int) -> Unit)? = null,
@@ -1317,15 +1339,38 @@ private fun ProgrammeRow(
         }
     }
 
-    // Up or Down landing here: the programme at the moment being kept to.
+    // Up or Down landing here: the programme at the moment being kept to. Whether the highlight is now
+    // here; not until the programmes are the ones for where the guide is (it may have just moved on).
+    // Everything is read as it is at the time, as this is called long after the row was built.
+    val readyFor by androidx.compose.runtime.rememberUpdatedState(if (ready) origin else Long.MIN_VALUE)
+    fun land(time: Long): Boolean {
+        if (latestList == null || readyFor != originFor(window())) return false
+        selectedId = at(time)?.id
+        // Already here (moved in time on the same channel): the details at the top follow.
+        if (focused) latestOnFocus(selected(), false)
+        runCatching { requester.requestFocus() }
+        return focused
+    }
+    if (landers != null) {
+        DisposableEffect(landers, channel.key) {
+            val mine: (Long) -> Boolean = { time -> land(time) }
+            landers[channel.key] = mine
+            onDispose { if (landers[channel.key] === mine) landers.remove(channel.key) }
+        }
+    }
+    // A move that couldn't land as the button was pressed (the row was off screen or still being read,
+    // or Back or a day's jump, with focus parked meanwhile) lands from here.
     if (jumpTime != null && list != null && ready) {
         LaunchedEffect(jumpTime) {
-            withFrameNanos { }
-            selectedId = if (empty) null else at(jumpTime)?.id
-            // Already here (moved in time on the same channel): the details at the top follow.
-            if (focused) latestOnFocus(selected(), false)
-            runCatching { requester.requestFocus() }
-            onJumped()
+            repeat(LANDING_TRIES) {
+                if (!jumpWanted()) return@LaunchedEffect
+                if (land(jumpTime)) {
+                    onJumped()
+                    return@LaunchedEffect
+                }
+                withFrameNanos { }
+            }
+            // (Never landed: it's let go of after a moment, and focus goes to the first channel if it was parked.)
         }
     }
 
@@ -1888,6 +1933,9 @@ private const val SLIDE_MILLIS = 220
 
 /** The quickest the guide moves between channels with the button held down (a remote repeats about every 50 ms). */
 private const val HELD_MOVE_MILLIS = 40L
+
+/** How many frames a row tries to take the highlight for, once it has its programmes. */
+private const val LANDING_TRIES = 5
 
 /** How long a move up or down (or Back to now) is given to land before it's abandoned. */
 private const val JUMP_GIVE_UP_MILLIS = 1_500L
