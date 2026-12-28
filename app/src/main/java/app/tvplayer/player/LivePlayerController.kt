@@ -2459,6 +2459,9 @@ class LivePlayerController(
         val choosing = preferPending && variantIndex == 0
         preferPending = false
         tuneJob?.cancel()
+        // (Nor anything still to come for the last one: a try, or a stall being waited out, would ask the
+        // provider a second time while this one is starting.)
+        cancelRecovery()
         pictureJob?.cancel()
         firstFrameSeen = false
         begun = false
