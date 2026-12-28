@@ -1139,7 +1139,8 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
                         if (busy) return@FocusSurface
                         busy = true
                         message = "Downloading…"
-                        scope.launch {
+                        // (The player may only be spoken to from the screen's own thread, wherever the download ended.)
+                        scope.launch(kotlinx.coroutines.Dispatchers.Main) {
                             try {
                                 val file = subtitles.download(result)
                                 controller.addSubtitles(file, result.language.ifBlank { subtitles.language() }, result.release)
