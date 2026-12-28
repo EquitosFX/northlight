@@ -1322,11 +1322,12 @@ fun AppRoot(
     LaunchedEffect(Unit) {
         while (true) {
             delay(120_000)
-            val found = runCatching { container.newEpisodes.check(container.myList.watchlist.value) }.getOrDefault(emptyList())
+            val found = app.tvplayer.ui.components.attempt { container.newEpisodes.check(container.myList.watchlist.value) }.getOrDefault(emptyList())
             if (found.isNotEmpty()) {
                 notice = if (found.size == 1) "New episodes of ${found.first()} · see My list" else "New episodes of ${found.size} series in My list"
             }
-            delay(NewEpisodes.CHECK_EVERY_MILLIS)
+            // (Each series is still only asked about every few hours, going by when it last was.)
+            delay(NewEpisodes.LOOK_EVERY_MILLIS)
         }
     }
 
