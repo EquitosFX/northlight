@@ -51,6 +51,9 @@ object CallSteps : EventListener.Factory {
             private var connectAt = 0L
             private var sentAt = 0L
 
+            /** Servers this request couldn't connect to. */
+            private val unreachable = ArrayList<InetAddress>()
+
             override fun dnsStart(call: Call, domainName: String) {
                 addressAt = SystemClock.uptimeMillis()
             }
@@ -66,10 +69,18 @@ object CallSteps : EventListener.Factory {
             override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
                 found.connectMillis += SystemClock.uptimeMillis() - connectAt
                 found.newConnections++
+                unreachable.clear()
             }
 
             override fun connectFailed(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?, ioe: java.io.IOException) {
                 found.connectMillis += SystemClock.uptimeMillis() - connectAt
+                inetSocketAddress.address?.let(unreachable::add)
+            }
+
+            // Only once every address was tried and none answered (not when a box without IPv6, say, always
+            // fails on the first), and not when it was stopped by hand.
+            override fun callFailed(call: Call, ioe: java.io.IOException) {
+                if (!call.isCanceled()) unreachable.forEach(ConnectAhead::forget)
             }
 
             override fun connectionAcquired(call: Call, connection: Connection) {

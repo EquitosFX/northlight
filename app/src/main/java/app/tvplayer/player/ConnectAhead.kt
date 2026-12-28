@@ -5,7 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -68,6 +70,19 @@ object ConnectAhead {
         }
     }
 
+    /** A server at [address] couldn't be connected to: looked up afresh next time, as the provider may have moved. */
+    fun forget(address: InetAddress) {
+        addresses.entries.removeIf { address in it.value.second }
+    }
+
+    /** The network has gone and come back: addresses are looked up afresh, and connections left from before let go of. */
+    suspend fun networkChanged(client: OkHttpClient) {
+        addresses.clear()
+        warmedAt.clear()
+        // (Closing one can wait on the network, so not on the screen's own thread.)
+        withContext(Dispatchers.IO) { runCatching { client.connectionPool.evictAll() } }
+    }
+
     /** Notes where a provider hands streams over to, from its redirects. */
     val noteHandOvers = Interceptor { chain ->
         val response = chain.proceed(chain.request())
@@ -84,6 +99,8 @@ object ConnectAhead {
     /** A stream at [url] has started: remembered, and its servers warmed again a little later for the next channel. */
     fun started(url: String, client: OkHttpClient) {
         lastUrl = url
+        // It took the connection left waiting: one is opened again, however lately that one was.
+        url.toHttpUrlOrNull()?.let { serversOf(it) }?.forEach { warmedAt.remove("${it.host}:${it.port}") }
         scope.launch {
             keep(url)
             kotlinx.coroutines.delay(4_000)
@@ -109,13 +126,18 @@ object ConnectAhead {
         scope.launch { runCatching { warm(url, client()) } }
     }
 
-    /** Warms the servers behind [url]: address looked up, and a connection opened and left waiting. */
-    fun warm(url: String, client: OkHttpClient) {
-        val parsed = url.toHttpUrlOrNull() ?: return
+    /** The front page of the server a stream is asked for from, and of the one it's handed over to. */
+    private fun serversOf(parsed: HttpUrl): List<HttpUrl> {
         val own = parsed.newBuilder().encodedPath("/").query(null).username("").password("").build()
         // (Kept by an earlier build as just a name: taken to be on the same port.)
         val other = handsOver[parsed.host]?.let { to -> if ("://" in to) to.toHttpUrlOrNull() else runCatching { own.newBuilder().host(to).build() }.getOrNull() }
-        for (root in listOfNotNull(own, other).distinct()) {
+        return listOfNotNull(own, other).distinct()
+    }
+
+    /** Warms the servers behind [url]: address looked up, and a connection opened and left waiting. */
+    fun warm(url: String, client: OkHttpClient) {
+        val parsed = url.toHttpUrlOrNull() ?: return
+        for (root in serversOf(parsed)) {
             val host = "${root.host}:${root.port}"
             val now = SystemClock.uptimeMillis()
             val last = warmedAt[host] ?: 0L
@@ -131,6 +153,9 @@ object ConnectAhead {
                         .newCall(Request.Builder().url(root).head().build())
                         .execute()
                         .close()
+                }.onFailure {
+                    // Nothing was left waiting: tried again before long, but not at every press while browsing.
+                    warmedAt.replace(host, now, now - REWARM_MILLIS + 5_000)
                 }
             }
         }
