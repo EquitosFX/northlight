@@ -221,26 +221,19 @@ interface ChannelDao {
     @Query("SELECT id, kind, name, remoteId FROM channels WHERE id > :after AND kind IN ('movie', 'series') ORDER BY id LIMIT :limit")
     suspend fun titleNames(after: Long, limit: Int): List<TitleName>
 
-    /** A film or series by its stream address (to find a saved title again). */
+    /** Films or series by their stream addresses, to find saved titles again (reading through every title, once). */
     @Query(
         "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE url = :url LIMIT 1",
+            "WHERE url IN (:urls) ORDER BY id",
     )
-    suspend fun vodByUrl(url: String): VodRow?
+    suspend fun vodByUrls(urls: List<String>): List<VodRow>
 
-    /** The same by name, through the name's key ([app.tvplayer.core.channels.ChannelVariants.keyOf]), which finds it at once. */
+    /** A film or series by name, through the name's key ([app.tvplayer.core.channels.ChannelVariants.keyOf]), which finds it at once. */
     @Query(
         "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
             "WHERE $IN_PLAYLISTS variantKey = :key AND kind = :kind AND name = :name",
     )
     suspend fun vodByKey(kind: String, key: String, name: String): List<VodRow>
-
-    /** A film or series by kind and name (reading through every title). */
-    @Query(
-        "SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels " +
-            "WHERE kind = :kind AND name = :name LIMIT 1",
-    )
-    suspend fun vodByName(kind: String, name: String): VodRow?
 
     /** Every series entry in a playlist; M3U playlists list one per episode. */
     @Query(

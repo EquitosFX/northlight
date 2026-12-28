@@ -12,6 +12,7 @@ import app.tvplayer.core.vod.EpisodeNames
 import app.tvplayer.core.live.Lineup
 import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.core.live.LineupRow
+import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.FavouriteEntity
@@ -160,22 +161,54 @@ class ChannelsRepository(
         return events.map { (key, event) -> event.copy(description = said[describedBy[key]]) }
     }
 
-    /** A saved film or series, found again by its address or else its name; series open as their show. */
     /** A film or series by its row id, if it's still in the playlists. */
     suspend fun vodRow(id: Long): VodRow? = withContext(Dispatchers.IO) {
         db.channels().vodRows(listOf(id)).firstOrNull()?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
     }
 
-    suspend fun findTitle(kind: String, name: String, url: String): VodRow? = withContext(Dispatchers.IO) {
-        val stored = if (kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
-        // By its name first, which is found at once. Only a title that's been renamed (or an episode, which
-        // goes by its show's name here) is looked for by its address, through the whole library.
-        val named = db.channels().vodByKey(stored, app.tvplayer.core.channels.ChannelVariants.keyOf(name), name)
-        val row = named.firstOrNull { it.url == url } ?: named.firstOrNull()
-            ?: (if (url.isNotEmpty()) db.channels().vodByUrl(url) else null)
-            ?: db.channels().vodByName(stored, name)
-        row?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it }
+    /** A saved film or series, found again by its name or else its address; series open as their show. */
+    suspend fun findTitle(kind: String, name: String, url: String): VodRow? =
+        findTitles(listOf(WatchItem(kind = kind, name = name, poster = null, url = url, addedAt = 0))).first()
+
+    /** Several of them at once, in the order asked for (null for one that isn't in the playlists any more). */
+    suspend fun findTitles(items: List<WatchItem>): List<VodRow?> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext emptyList()
+        val stamp = currentStamp()
+        val known = byAddress?.takeIf { it.stamp == stamp } ?: ByAddress(stamp).also { byAddress = it }
+        val found = arrayOfNulls<VodRow>(items.size)
+        // By name first, which is found at once. Only a title that's been renamed (or an episode, which goes by
+        // its show's name here) is looked for by its address, through the whole library: all of them in one go,
+        // and only once until a playlist changes.
+        val left = ArrayList<Int>()
+        for ((i, item) in items.withIndex()) {
+            val stored = if (item.kind == "series") ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
+            val named = db.channels().vodByKey(stored, app.tvplayer.core.channels.ChannelVariants.keyOf(item.name), item.name)
+            found[i] = named.firstOrNull { it.url == item.url } ?: named.firstOrNull()
+            if (found[i] == null && item.url.isNotEmpty()) left += i
+        }
+        if (left.isNotEmpty()) {
+            val at = HashMap<String, Long>()
+            left.forEach { i -> known.ids[items[i].url]?.let { at[items[i].url] = it } }
+            val unknown = left.map { items[it].url }.filter { it !in at }.distinct()
+            if (unknown.isNotEmpty()) {
+                // (Of several with one address, the first stored.)
+                for (some in unknown.chunked(500)) db.channels().vodByUrls(some).forEach { at.putIfAbsent(it.url, it.id) }
+                unknown.forEach { at.putIfAbsent(it, NOWHERE) }
+                // Not remembered if a playlist changed meanwhile.
+                if (currentStamp() == stamp) known.ids.putAll(at)
+            }
+            val rows = at.values.filter { it != NOWHERE }.chunked(500).flatMap { db.channels().vodRows(it) }.associateBy { it.url }
+            left.forEach { found[it] = rows[items[it].url] }
+        }
+        found.map { row -> row?.let { if (it.kind == ChannelEntity.KIND_SERIES) asShow(it) else it } }
     }
+
+    /** Where saved titles' addresses were found, until a playlist changes ([NOWHERE] for those that weren't). */
+    private class ByAddress(val stamp: Long) {
+        val ids = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    }
+
+    @Volatile private var byAddress: ByAddress? = null
 
     /** Changes whenever a playlist or TV guide has been downloaded again (an instant check). */
     suspend fun changeStamp(): app.tvplayer.data.db.LiveStamp = withContext(Dispatchers.IO) { db.playlists().stampBlocking() }
@@ -601,6 +634,7 @@ class ChannelsRepository(
         /** How many matches are read before quality copies and episodes are gathered up. */
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
+        private const val NOWHERE = -1L
         private const val NAMES_AT_A_TIME = 4_000
         private const val KEYS_AT_A_TIME = 4_000
         private const val ROWS_AT_A_TIME = 2_000
