@@ -188,6 +188,8 @@ fun AppRoot(
         // The player is only ever driven from the main thread.
         val mainScope = kotlinx.coroutines.CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
         LivePlayerController(context.applicationContext, container.http, container.channels, container.settings, mainScope).also { player ->
+            // (However it was chosen: from its page, or by Up next and Next episode in the player.)
+            player.onStarted = { item -> container.watched.record(item.title, item.url) }
             player.onFinished = { item -> container.watched.finished(item.url) }
             player.onWatchTime = { item, millis -> container.watched.addWatchTime(item.title, millis) }
         }
@@ -401,7 +403,6 @@ fun AppRoot(
 
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
         giveUpCatchup()
-        if (!item.catchup) container.watched.record(item.title, item.url)
         controller.playVod(item, episodes, startAt)
         mode = PlayerMode.FULL
         // An episode started on its own (Continue watching, Recents, the Shield's home screen): find
