@@ -995,6 +995,7 @@ class LivePlayerController(
         startMarks.clear()
         current = channel
         variantIndex = 0
+        offlineSince = 0L
         // A copy chosen to play first (in the controls' Stream list) goes to the front once its name is read.
         preferPending = true
         attempt = 0
@@ -1070,6 +1071,8 @@ class LivePlayerController(
         backupTriedFor = null
         savedPlace = null
         playedUrl = null
+        offlineSince = 0L
+        offlineTries = 0
         decoderFailedFor = null
         quietRetries = 0
         shortEnds = 0
@@ -1167,7 +1170,7 @@ class LivePlayerController(
     fun backupCouldNot(): Boolean {
         val item = vod ?: return false
         // (With no internet that says nothing about the film. It's opened again when the network's back.)
-        if (offline()) return false
+        if (unplugged()) return false
         backupFirst.forget(item.url)
         if (item.alternatives.isEmpty()) return false
         fail(app.tvplayer.core.player.Trouble.NO_PICTURE)
@@ -2083,7 +2086,7 @@ class LivePlayerController(
     /** [dead]: it isn't there, or isn't something that can be played. */
     private fun recoverVod(dead: Boolean) {
         val item = vod ?: return
-        val offline = offline()
+        val offline = waitForInternet()
         // A catch-up request that fails straight away is usually the provider not having let go of the
         // last connection yet: try again quietly ("Tuning", not "Reconnecting").
         val plan = item.catchupPlan
@@ -2100,10 +2103,13 @@ class LivePlayerController(
         }
         // With no answer from anywhere, there's nothing wrong with this copy: it's kept, not swapped for another.
         val unreachable = lastTrouble == app.tvplayer.core.player.Trouble.NETWORK && lastHttp == null
-        when (val step = FilmRetry.next(attempt, dead, offline, unreachable, played = playedUrl == item.url)) {
+        when (val step = FilmRetry.next(if (offline) offlineTries else attempt, dead, offline, unreachable, played = playedUrl == item.url)) {
             is NextStep.AskAgain -> {
-                attempt = if (offline) (attempt + 1).coerceAtMost(Reconnect.MAX_ATTEMPTS) else attempt + 1
-                status = PlaybackStatus.Reconnecting(attempt.coerceAtMost(Reconnect.MAX_ATTEMPTS))
+                if (offline) offlineTries++ else {
+                    offlineTries = 0
+                    attempt++
+                }
+                status = PlaybackStatus.Reconnecting((if (offline) offlineTries else attempt).coerceAtMost(Reconnect.MAX_ATTEMPTS))
                 val position = mediaPosition()
                 retryJob = scope.launch {
                     delay(step.afterMillis)
@@ -2125,8 +2131,32 @@ class LivePlayerController(
     /** Whether Android has found this box's internet to work (some home networks stop it finding out: its word isn't taken then). */
     @Volatile private var saysOnline = false
 
+    private var offlineSince = 0L
+
+    /** Tries made with no internet: they aren't held against the copy once it's back. */
+    private var offlineTries = 0
+
+    /** Not connected to any network at all. (When it is again, Android says so.) */
+    private fun unplugged(): Boolean = runCatching {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.let { it.activeNetwork == null } == true
+    }.getOrDefault(false)
+
+    /**
+     * [offline], unless the provider has just answered, which proves otherwise, or it's gone on so long that
+     * Android may simply be wrong (a router or VPN that blocks its test): then things take their usual course.
+     */
+    fun waitForInternet(): Boolean {
+        if (lastHttp != null || lastTrouble == app.tvplayer.core.player.Trouble.FORMAT || !offline()) {
+            offlineSince = 0L
+            return false
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (offlineSince == 0L) offlineSince = now
+        return now - offlineSince < if (unplugged()) UNPLUGGED_WAIT_MILLIS else NO_INTERNET_WAIT_MILLIS
+    }
+
     /** Whether the box has no internet just now, as opposed to a provider that isn't answering. */
-    fun offline(): Boolean {
+    private fun offline(): Boolean {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         return runCatching {
             val network = manager.activeNetwork ?: return true
@@ -2283,6 +2313,8 @@ class LivePlayerController(
     /** The same, but by itself: something paused stays paused. */
     private fun startOver() {
         clearTrouble()
+        offlineSince = 0L
+        offlineTries = 0
         vod?.let { item ->
             cancelRecovery()
             attempt = 0
@@ -3346,6 +3378,8 @@ class LivePlayerController(
                     status = PlaybackStatus.Playing
                     vod?.let { item ->
                         playedUrl = item.url
+                        offlineSince = 0L
+                        offlineTries = 0
                         // (What went wrong before is over: it isn't why it stops next time.)
                         lastTrouble = app.tvplayer.core.player.Trouble.UNKNOWN
                         lastHttp = null
@@ -3543,6 +3577,10 @@ class LivePlayerController(
         /** A past programme that stops with more than this still to come hasn't really finished. */
         const val REST_WORTH_MILLIS = 90_000L
         const val SHORT_ENDS = 2
+
+        /** How long "no internet" is believed: with no network at all, and with one that Android says leads nowhere. */
+        const val UNPLUGGED_WAIT_MILLIS = 10 * 60_000L
+        const val NO_INTERNET_WAIT_MILLIS = 2 * 60_000L
         const val COMING_IN_MILLIS = 10_000L
 
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */
