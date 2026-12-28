@@ -15,9 +15,11 @@ import app.tvplayer.core.update.ReleaseParser
 import app.tvplayer.core.update.UpdateException
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,7 +86,8 @@ class UpdateRepository(
         job = scope.launch {
             _state.value = UpdateState.Checking
             _state.value = try {
-                val update = withContext(Dispatchers.IO) { fetchLatest() }
+                // (Here because a check never runs beside a download.)
+                val update = withContext(Dispatchers.IO) { clearDownloads(); fetchLatest() }
                 prefs.edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply()
                 if (ReleaseParser.isNewer(update, currentBuild)) {
                     _available.value = update
@@ -97,6 +100,10 @@ class UpdateRepository(
                 UpdateState.Failed(e.message.orEmpty(), null)
             } catch (e: IOException) {
                 UpdateState.Failed("Couldn't reach GitHub. Check the TV box's internet connection and try again.", null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UpdateState.Failed("Couldn't check for updates (${e.javaClass.simpleName}). Try again later.", null)
             }
         }
     }
@@ -106,10 +113,13 @@ class UpdateRepository(
      * through while the repository is private. Never part of the app itself.
      */
     var token: String
-        get() = prefs.getString(TOKEN, "").orEmpty()
+        get() = usable(prefs.getString(TOKEN, "").orEmpty())
         set(value) {
-            prefs.edit().putString(TOKEN, value.trim()).apply()
+            prefs.edit().putString(TOKEN, usable(value)).apply()
         }
+
+    /** Only what a token can hold: an invisible or curly character pasted in with it can't be sent at all. */
+    private fun usable(token: String): String = token.filter { it in '!'..'~' }
 
     /** A request to GitHub, with the token when there is one. */
     private fun github(url: String, accept: String? = null): Request = Request.Builder().url(url).apply {
@@ -173,13 +183,27 @@ class UpdateRepository(
                 _state.value = UpdateState.Failed(e.message.orEmpty(), update)
             } catch (e: IOException) {
                 _state.value = UpdateState.Failed("The download stopped part-way. Check the connection and try again.", update)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = UpdateState.Failed("Couldn't install the update (${e.javaClass.simpleName}). Try again later.", update)
+            } finally {
+                // Android has its own copy by now (or it's no use): 45 MB this box can do with.
+                withContext(NonCancellable + Dispatchers.IO) { clearDownloads() }
             }
         }
     }
 
+    private val downloads get() = File(context.cacheDir, "updates")
+
+    /** Also done at each check, for what was left by a download cut short or by an earlier build. */
+    private fun clearDownloads() {
+        downloads.listFiles()?.forEach { it.delete() }
+    }
+
     private fun download(update: AvailableBuild): File {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
+        clearDownloads()
+        val dir = downloads.apply { mkdirs() }
         val file = File(dir, "skyfall-${update.build}.apk")
         _state.value = UpdateState.Downloading(update, 0f)
         http.newCall(fileRequest(update, update.apkUrl)).execute().use { response ->
