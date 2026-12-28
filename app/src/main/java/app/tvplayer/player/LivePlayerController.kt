@@ -179,7 +179,7 @@ class LivePlayerController(
         // is tried from the same point before giving up.
         val next = item?.alternatives?.firstOrNull()
         if (item != null && next != null) {
-            val at = backupPosition.takeIf { it > 0 } ?: mediaPosition().coerceAtLeast(0)
+            val at = mediaPosition().coerceAtLeast(0)
             backupEnded()
             app.tvplayer.ui.components.Timing.note("Film version", "${item.versionLabel ?: "First version"} wouldn't play; trying ${next.versionLabel ?: "another version"}")
             versionNotice = (if (item.catchupPlan != null) "That copy of the channel wouldn't play it, so trying " else "That version wouldn't play, so trying ") +
@@ -198,6 +198,8 @@ class LivePlayerController(
     /** Says what's wrong; the backup player takes over from here if it hasn't been tried. */
     private fun giveUp(why: app.tvplayer.core.player.Trouble, picture: String?) {
         val item = vod
+        // (A stall still being waited out would turn this back into "Reconnecting".)
+        cancelRecovery()
         if (made.isInitialized()) {
             // (The last channel may still be playing out what it had: it's this one that's failed.)
             if (handingOver) player.stop()
@@ -1081,6 +1083,7 @@ class LivePlayerController(
         // (The viewer's choice: this one isn't sent straight to the backup player again.)
         backupFirst.forget(item.url)
         normalHadNoPicture = false
+        cancelRecovery()
         startVod(item, atMs.coerceAtLeast(0))
     }
 
@@ -1186,13 +1189,46 @@ class LivePlayerController(
     /** What the backup player should open for what's playing (or failed to play). */
     suspend fun backupStream(): BackupStream? {
         vod?.let { item ->
-            val plan = item.catchupPlan
-            val url = if (plan != null) runCatching { plan.urlFrom(catchupOffset) }.getOrNull() ?: item.url else item.url
-            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else backupStartAt ?: mediaPosition(), audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
+            val at = mediaPosition()
+            // Catch-up is asked for from a whole minute, and the backup player counts from there.
+            val base = at - at % MINUTE
+            val past = item.catchupPlan?.let { plan -> runCatching { plan.urlFrom(base) }.getOrNull() }
+            backupBase = if (past != null) base else 0L
+            return withChoices(
+                BackupStream(
+                    past ?: item.url, item.title, item.userAgent, item.referrer, live = false, startMs = if (item.catchup) 0 else at,
+                    audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs, catchup = item.catchup,
+                ),
+            )
         }
         val channel = current ?: return null
-        val row = channels.row(channel.variantIds.first()) ?: return null
-        return BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
+        // (The copy that was being tried: the first in the list may be one this box can't show.)
+        val row = playingRow ?: channels.row(channel.variantIds.first()) ?: return null
+        return withChoices(BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs))
+    }
+
+    /** Where the stream last given out by [backupStream] starts, measured from a past programme's start (0 for anything else). */
+    var backupBase = 0L
+        private set
+
+    /** The sound, subtitles and picture size chosen for what's playing, for the backup player to follow. */
+    private fun withChoices(stream: BackupStream): BackupStream {
+        val key = titleKey()
+        val sound = key?.let { titlePrefs.getString(AUDIO + it, null) }?.takeIf { it != OFF }?.split(SEP)
+        val words = key?.let { titlePrefs.getString(SUBS + it, null) }
+        val chosen = words?.takeIf { it != OFF }?.split(SEP)
+        val name = chosen?.getOrNull(1)?.ifEmpty { null }
+        val language = chosen?.first()?.ifEmpty { null }
+        val file = if (chosen == null || stream.live) null else addedSubtitles.firstOrNull { it.name == name } ?: addedSubtitles.firstOrNull { it.language == language }
+        return stream.copy(
+            subtitles = listOfNotNull(file?.file),
+            audioLanguage = sound?.first()?.ifEmpty { null } ?: soundLanguage.ifEmpty { null },
+            audioName = sound?.getOrNull(1)?.ifEmpty { null },
+            subtitleLanguage = language ?: subtitlesShown.ifEmpty { null },
+            subtitleName = name,
+            subtitlesOff = words == OFF,
+            fit = pictureFit,
+        )
     }
 
     /** The backup player has what's playing: this one keeps out of its way (coming back to Skyfall used to start both). */
@@ -1200,7 +1236,7 @@ class LivePlayerController(
     private var backupPosition = -1L
     private var backupLength = 0L
 
-    /** Where the backup player has got to, so its place in a film or episode is kept like any other. */
+    /** Where the backup player has got to in the film, episode or past programme, so its place is kept like any other. */
     fun backupAt(positionMs: Long, lengthMs: Long) {
         if (!backupActive) return
         if (positionMs > 0) backupPosition = positionMs
@@ -1211,6 +1247,12 @@ class LivePlayerController(
         backupActive = false
         backupPosition = -1L
         backupLength = 0L
+        backupStartAt = null
+    }
+
+    /** The film's frame rate, from the backup player when it has the picture, so the TV can match it. */
+    fun backupFrameRate(fps: Float) {
+        if (backupActive) frameRate = fps
     }
 
     /** Changes when the network has come back, so the backup player reopens its stream. */
@@ -1244,11 +1286,21 @@ class LivePlayerController(
 
     /** Lets go of the stream (most providers allow one connection) while the backup player has it. */
     fun releaseForBackup() {
+        // (Its place until the backup player says where it's got to: that's kept, if it was already going.)
+        if (vod != null) backupStartAt = mediaPosition()
         backupActive = true
         backupPosition = -1L
         backupTriedFor = vod?.url
-        backupStartAt = null
+        loadedUrl = vod?.url
+        // (It plays from the start, whatever this one was doing.)
+        wantsPause = false
         stopTuning()
+        // Nothing here starts up again behind it: a stall being waited out, a try to come, a skip.
+        cancelRecovery()
+        pictureJob?.cancel()
+        catchupJob?.cancel()
+        pendingCatchup = null
+        forgetSkip()
         stopTimeshift()
         decodersAsUsual()
         player.stop()
@@ -1269,6 +1321,7 @@ class LivePlayerController(
     fun mediaPosition(): Long = when {
         // (The player still has the last thing, whose place it isn't.)
         vod != null && loadedUrl != vod?.url -> openAt ?: 0L
+        vod != null && backupActive -> backupPosition.takeIf { it > 0 } ?: backupStartAt ?: 0L
         else -> pendingCatchup ?: pendingSkip ?: ((if (vod?.catchupPlan != null) catchupOffset else 0L) + player.currentPosition.coerceAtLeast(0))
     }
 
@@ -1705,6 +1758,23 @@ class LivePlayerController(
         pendingCatchup = null
         forgetSkip()
         if (stopped) return
+        if (BackupHold.busy) {
+            // The backup player is still letting go of the account's one connection: a moment, at most.
+            loadedUrl = null
+            backupWait?.cancel()
+            backupWait = scope.launch {
+                BackupHold.awaitFree()
+                if (vod?.url == item.url && !stopped && !backupActive) load(item, from)
+            }
+            return
+        }
+        load(item, from)
+    }
+
+    private var backupWait: Job? = null
+
+    /** Hands [item] to the player. */
+    private fun load(item: VodItem, from: Long) {
         normalHadNoPicture = false
         if (item.catchupPlan == null && backupAllowed && backupTriedFor != item.url && backupFirst.has(item.url)) {
             // The normal player couldn't show this one last time.
@@ -2146,6 +2216,8 @@ class LivePlayerController(
             // The recording started for this, until it's taken up (or let go of, if something else is chosen first).
             var session: TimeshiftSession? = null
             try {
+                // (Only after the backup player, whose connection may still be closing.)
+                BackupHold.awaitFree()
                 // Everything up to asking the provider happens away from the screen's own thread, which is busy
                 // changing over to the picture just now: the provider is asked within a few thousandths of a second.
                 val ready = withContext(Dispatchers.IO) {
@@ -2459,7 +2531,7 @@ class LivePlayerController(
 
     /** [how]: what the player saw go wrong (only live TV asks). */
     private fun recover(how: CopyFailure = CopyFailure.DROPPED) {
-        if (stopped) return
+        if (stopped || backupActive) return
         if (vod != null) {
             cancelRecovery()
             recoverVod()
@@ -2689,6 +2761,7 @@ class LivePlayerController(
 
     private fun cancelRecovery() {
         retryJob?.cancel()
+        backupWait?.cancel()
         stallJob?.cancel()
         freezeJob?.cancel()
     }

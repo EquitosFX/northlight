@@ -239,6 +239,8 @@ fun PlayerHost(
             SleepWarning(modifier = Modifier.align(Alignment.TopEnd).padding(28.dp))
         }
         backup?.takeIf { mode == PlayerMode.FULL }?.let { stream ->
+            // (It counts from where its stream starts, which for a past programme is part-way in.)
+            val base = remember(stream) { controller.backupBase }
             BackupPlayerLayer(
                 firstProblem = controller.problem?.headline,
                 subtitleLook = subtitleLook,
@@ -253,7 +255,8 @@ fun PlayerHost(
                     backup = null
                     onClose()
                 },
-                onPlace = { at, length -> controller.backupAt(at, length) },
+                onPlace = { at, length -> if (at > 0) controller.backupAt(base + at, length) },
+                onFrameRate = { fps -> controller.backupFrameRate(fps) },
                 onPictureShown = { played -> controller.backupShowsPicture(played) },
                 // Nor could it: another copy of the film, if there is one.
                 onCouldNot = { controller.backupCouldNot().also { moved -> if (moved) backup = null } },
@@ -270,7 +273,7 @@ fun PlayerHost(
                 // A film or episode can go back to the normal player from where it got to.
                 onNormalPlayer = if (stream.live) null else { atMs: Long ->
                     backup = null
-                    controller.returnFromBackup(atMs)
+                    controller.returnFromBackup(base + atMs)
                 },
             )
         }
