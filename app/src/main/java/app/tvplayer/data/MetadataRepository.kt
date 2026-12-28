@@ -734,6 +734,8 @@ class MetadataRepository(
             // (Nothing found at all last time, say while a playlist was loading, counts as old too.)
             val stale = savedCount == 0 || byId.size < savedCount * 8 / 10
             shelvesFoundAt[kind] = newest
+            // (However lately they were worked out, that was for the playlist as it was.)
+            if (stale) shelvesWorkedOutAt.remove(kind)
             ((if (stale) 0L else at) to map).also { shelvesFound[kind] = it }
         }.getOrNull()
     }

@@ -2291,6 +2291,7 @@ class ScreenshotTest {
         expectHidden("OK for controls", "So is the film's banner")
         press("right", "right", "right")
         expectShown("0.15 seconds later", "Each press moves the subtitles a twentieth of a second")
+        play()
         expectShown("It came down off the ridge", "The subtitles can be seen as they're moved")
         shot("13h-subtitle-sync")
         press("left")

@@ -1112,9 +1112,11 @@ class LivePlayerController(
     private fun openVod(item: VodItem) {
         tuneJob?.cancel()
         tuneJob = scope.launch {
-            startVod(item, openAt ?: channels.progressFor(item.url)?.takeIf {
+            val left = if (openAt != null) null else channels.progressFor(item.url)?.takeIf {
                 !item.catchup && it.positionMs > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(it.positionMs, it.durationMs)
-            }?.positionMs ?: 0L)
+            }?.positionMs
+            // (Looked at again: it can have been moved along while that was found out.)
+            startVod(item, openAt ?: left ?: 0L)
         }
     }
 
@@ -1214,11 +1216,21 @@ class LivePlayerController(
     /** Jumps to [millis] in the film or episode (used by Skip intro). */
     fun seekTo(millis: Long) {
         if (vod == null) return
+        if (!opened) return openAtInstead(millis)
         val duration = player.duration
         forgetSkip()
         // (Exactly there: an intro's end is an exact place.)
         player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
         player.seekTo(if (duration > 0) millis.coerceIn(0, duration - 1_000) else millis.coerceAtLeast(0))
+    }
+
+    /** Whether the player has the film or episode chosen, and not still the last thing. */
+    private val opened: Boolean get() = loadedUrl == vod?.url
+
+    /** Moved along before it has even opened: that's where it opens. */
+    private fun openAtInstead(millis: Long) {
+        openAt = millis.coerceAtLeast(0)
+        controlsToken++
     }
 
     @Volatile private var askStillWatching = true
@@ -1497,6 +1509,7 @@ class LivePlayerController(
         controlsToken++
         val plan = vod?.catchupPlan
         if (plan == null) {
+            if (vod != null && !opened) return openAtInstead(target)
             val duration = player.duration
             var t = target.coerceAtLeast(0)
             if (duration > 0) t = t.coerceAtMost(if (vod == null) duration else duration - 1_000)
