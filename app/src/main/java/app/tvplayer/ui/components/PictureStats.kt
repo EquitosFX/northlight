@@ -10,8 +10,6 @@ import coil.fetch.Fetcher
 import coil.fetch.SourceResult
 import coil.request.ImageRequest
 import coil.request.Options
-import java.util.Collections
-import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  * test: whether scrolling stutters because of the pictures themselves (big files from the provider)
  * rather than anything on screen.
  */
-object PictureStats : EventListener {
+object PictureStats {
     val unpacked = AtomicInteger()
     val downloaded = AtomicInteger()
     val unpackMillis = AtomicLong()
@@ -39,8 +37,6 @@ object PictureStats : EventListener {
     /** Pictures held back while tiles flew past, and how many of those were still there to show afterwards. */
     val waited = AtomicInteger()
     val stayed = AtomicInteger()
-
-    private val started: MutableMap<ImageRequest, Long> = Collections.synchronizedMap(IdentityHashMap())
 
     fun reset() {
         unpacked.set(0)
@@ -69,19 +65,26 @@ object PictureStats : EventListener {
             (fromCopies.get().takeIf { it > 0 }?.let { "; $it from small copies" } ?: "") +
             ((waited.get() - stayed.get()).takeIf { it > 0 }?.let { "; $it flew past and weren't fetched" } ?: "")
 
-    override fun fetchEnd(request: ImageRequest, fetcher: Fetcher, options: Options, result: FetchResult?) {
-        if ((result as? SourceResult)?.dataSource == DataSource.NETWORK) downloaded.incrementAndGet()
-    }
+    /**
+     * Watches one picture being loaded. Each has its own, gone with it: one list for all of them kept hold of
+     * any picture that couldn't be read or was interrupted, and of the whole screen it was for.
+     */
+    class Watch : EventListener {
+        private var startedAt = 0L
 
-    override fun decodeStart(request: ImageRequest, decoder: Decoder, options: Options) {
-        started[request] = SystemClock.uptimeMillis()
-    }
+        override fun fetchEnd(request: ImageRequest, fetcher: Fetcher, options: Options, result: FetchResult?) {
+            if ((result as? SourceResult)?.dataSource == DataSource.NETWORK) downloaded.incrementAndGet()
+        }
 
-    override fun decodeEnd(request: ImageRequest, decoder: Decoder, options: Options, result: DecodeResult?) {
-        val from = started.remove(request) ?: return
-        val took = SystemClock.uptimeMillis() - from
-        unpacked.incrementAndGet()
-        unpackMillis.addAndGet(took)
-        longest.accumulateAndGet(took) { a, b -> maxOf(a, b) }
+        override fun decodeStart(request: ImageRequest, decoder: Decoder, options: Options) {
+            startedAt = SystemClock.uptimeMillis()
+        }
+
+        override fun decodeEnd(request: ImageRequest, decoder: Decoder, options: Options, result: DecodeResult?) {
+            val took = SystemClock.uptimeMillis() - startedAt
+            unpacked.incrementAndGet()
+            unpackMillis.addAndGet(took)
+            longest.accumulateAndGet(took) { a, b -> maxOf(a, b) }
+        }
     }
 }

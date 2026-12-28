@@ -44,7 +44,7 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         coil.ImageLoader.Builder(this)
             .respectCacheHeaders(false)
             // How many pictures load and how long they take to unpack, for the speed test.
-            .eventListener(app.tvplayer.ui.components.PictureStats)
+            .eventListenerFactory { app.tvplayer.ui.components.PictureStats.Watch() }
             // TMDB pictures are fetched at the size they're shown, not full size.
             .components {
                 add(app.tvplayer.ui.components.SmallerPictures)
