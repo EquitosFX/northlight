@@ -1012,6 +1012,7 @@ class LivePlayerController(
         backupStartAt = null
         backupTriedFor = null
         savedPlace = null
+        backupAsked = false
         status = PlaybackStatus.Loading
         controlsToken++
         openAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else null
@@ -1044,6 +1045,7 @@ class LivePlayerController(
         private set
 
     fun tryBackupPlayer() {
+        backupAsked = true
         backupWanted++
     }
 
@@ -1057,10 +1059,21 @@ class LivePlayerController(
     private var backupTriedFor: String? = null
     private var normalHadNoPicture = false
 
+    /** The film being shown as ordinary HDR because its Dolby Vision (this kind) was black. */
+    private var plainFor: Pair<String, Int>? = null
+
+    /** The backup player will show this film's colours wrong: a last resort, not one to remember. */
+    private var oddColours = false
+
+    /** The viewer chose the backup player, rather than it stepping in. */
+    private var backupAsked = false
+
     /** The backup player has a picture showing for what's playing: remembered, so it's used first next time. */
     fun backupShowsPicture(playedMillis: Long) {
         val item = vod ?: return
-        if (item.catchup || !(normalHadNoPicture || playedMillis >= BACKUP_CHOSEN_MILLIS) || backupFirst.has(item.url)) return
+        if (item.catchup || oddColours || backupFirst.has(item.url)) return
+        // (Stepping in because the connection was bad says nothing about the film.)
+        if (!normalHadNoPicture && !(backupAsked && playedMillis >= BACKUP_CHOSEN_MILLIS)) return
         backupFirst.remember(item.url)
         app.tvplayer.ui.components.Timing.note("Film picture", "${item.title}: shown by the backup player, which will be used first next time")
     }
@@ -1083,6 +1096,7 @@ class LivePlayerController(
         // (The viewer's choice: this one isn't sent straight to the backup player again.)
         backupFirst.forget(item.url)
         normalHadNoPicture = false
+        backupAsked = false
         cancelRecovery()
         startVod(item, atMs.coerceAtLeast(0))
     }
@@ -1751,6 +1765,8 @@ class LivePlayerController(
 
     private fun startVod(item: VodItem, from: Long) {
         openAt = from
+        boxPicture.film = item.url
+        oddColours = false
         newStream()
         pictureJob?.cancel()
         firstFrameSeen = false
@@ -1786,7 +1802,7 @@ class LivePlayerController(
             backupPosition = -1L
             loadedUrl = item.url
             keepPlace()
-            tryBackupPlayer()
+            backupWanted++
             return
         }
         loads.film = item.catchupPlan == null
@@ -2625,7 +2641,7 @@ class LivePlayerController(
                 val hopeless = player.currentTracks.groups.isNotEmpty() && video.none { it.isSupported(true) }
                 if (dark.passed(500, player.isPlaying, if (hopeless) FILM_HOPELESS_MILLIS else FILM_NO_PICTURE_MILLIS)) break
             }
-            noFilmPicture("nothing shown")
+            noFilmPicture(NOTHING_SHOWN)
         }
     }
 
@@ -2657,13 +2673,17 @@ class LivePlayerController(
         player.stop()
         when (step) {
             PictureRescue.Step.PLAIN_DOLBY -> {
-                boxPicture.usePlain(profile ?: return)
+                val kind = profile ?: return
+                boxPicture.usePlain(kind)
+                // (One that only kept stopping may just be damaged: it says nothing about the box.)
+                if (why == NOTHING_SHOWN) plainFor = item.url to kind
                 status = PlaybackStatus.Loading
                 // (Stopping cancels this check; the restart begins a new one.)
                 scope.launch { if (vod?.url == item.url) startVod(item, at) }
             }
             PictureRescue.Step.BACKUP_PLAYER -> {
                 normalHadNoPicture = true
+                oddColours = PictureRescue.oddColoursInBackup(profile)
                 giveUp(app.tvplayer.core.player.Trouble.NO_PICTURE, name)
             }
             PictureRescue.Step.OTHER_COPY -> fail(app.tvplayer.core.player.Trouble.NO_PICTURE, picture = name)
@@ -3071,6 +3091,8 @@ class LivePlayerController(
             if (vod?.catchup == true) noteCatchupPicture()
             firstFrameSeen = true
             pictureJob?.cancel()
+            plainFor?.let { (url, kind) -> if (vod?.url == url) boxPicture.plainShowed(kind) }
+            plainFor = null
             noteFilmPicture()
         }
 
@@ -3111,6 +3133,7 @@ class LivePlayerController(
         const val PICK = "pick|"
         const val SEEN = "seen|"
         const val NO_PICTURE_MILLIS = 7_000L
+        const val NOTHING_SHOWN = "nothing shown"
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
         const val FILM_NO_PICTURE_MILLIS = 8_000L
