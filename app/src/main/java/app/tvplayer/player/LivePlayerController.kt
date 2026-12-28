@@ -10,6 +10,8 @@ import androidx.media3.common.Format
 import androidx.media3.common.C
 import android.net.Uri
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +33,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import app.tvplayer.core.live.CopyFailure
+import app.tvplayer.core.live.FilmRetry
 import app.tvplayer.core.live.Lineup
 import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.core.live.NextStep
@@ -179,7 +182,7 @@ class LivePlayerController(
         // is tried from the same point before giving up.
         val next = item?.alternatives?.firstOrNull()
         if (item != null && next != null) {
-            val at = backupPosition.takeIf { it > 0 } ?: mediaPosition().coerceAtLeast(0)
+            val at = mediaPosition().coerceAtLeast(0)
             backupEnded()
             app.tvplayer.ui.components.Timing.note("Film version", "${item.versionLabel ?: "First version"} wouldn't play; trying ${next.versionLabel ?: "another version"}")
             versionNotice = (if (item.catchupPlan != null) "That copy of the channel wouldn't play it, so trying " else "That version wouldn't play, so trying ") +
@@ -187,6 +190,10 @@ class LivePlayerController(
             val replacement = next.copy(alternatives = item.alternatives.drop(1))
             queue = queue.map { if (it.url == item.url) replacement else it }
             vod = replacement
+            attempt = 0
+            quietRetries = 0
+            shortEnds = 0
+            askedForRest = false
             clearTrouble()
             status = PlaybackStatus.Loading
             startVod(replacement, at)
@@ -198,6 +205,8 @@ class LivePlayerController(
     /** Says what's wrong; the backup player takes over from here if it hasn't been tried. */
     private fun giveUp(why: app.tvplayer.core.player.Trouble, picture: String?) {
         val item = vod
+        // (A stall still being waited out would turn this back into "Reconnecting".)
+        cancelRecovery()
         if (made.isInitialized()) {
             // (The last channel may still be playing out what it had: it's this one that's failed.)
             if (handingOver) player.stop()
@@ -297,7 +306,7 @@ class LivePlayerController(
     /** The copy playing has got as far as playing (read by the player's loading threads too). */
     @Volatile private var begun = false
 
-    /** Live TV was paused by the viewer: a channel started again by itself stays paused. */
+    /** What's playing was paused by the viewer: started again by itself, it stays paused. */
     private var wantsPause = false
 
     /** An address to play directly rather than record, for now: it couldn't be recorded, or showed no picture that way. */
@@ -317,7 +326,11 @@ class LivePlayerController(
     private var stallJob: Job? = null
     private var guideJob: Job? = null
     private var progressJob: Job? = null
-    private var resumeAt = 0L
+    /** Where what's been chosen is to start, until the player has it; null while that's still being looked up. */
+    private var openAt: Long? = null
+
+    /** The film, episode or past programme the player (or the backup player) really has: its place is that one's. */
+    private var loadedUrl: String? = null
     private var queue: List<VodItem> = emptyList()
 
     /**
@@ -449,9 +462,11 @@ class LivePlayerController(
      */
     private fun titleKey(): String? {
         val item = vod
-        if (item != null) return "v|" + item.title.substringBefore(" · ").trim().lowercase()
+        if (item != null) return keyOf(item)
         return current?.key?.let { "c|$it" }
     }
+
+    private fun keyOf(item: VodItem) = "v|" + item.title.substringBefore(" · ").trim().lowercase()
 
     /** Whether lip sync and the boost are set for what's playing (rather than the everyday setting). */
     var soundIsOwn by mutableStateOf(false)
@@ -491,6 +506,7 @@ class LivePlayerController(
             // Speed belongs to the film or series it was set for: a new one starts at normal speed.
             if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
             speed = 1f
+            audioDelay.decodeForSpeed = false
         }
     }
 
@@ -505,6 +521,12 @@ class LivePlayerController(
     fun chooseSpeed(value: Float) {
         if (vod == null) return
         speed = value
+        // Surround sound sent to the soundbar undecoded only plays at normal speed: this box decodes it instead,
+        // so the film picks up from the same point. (Left so until the next title, as the boost is.)
+        if (value != 1f && !audioDelay.decodeForSpeed) {
+            audioDelay.decodeForSpeed = true
+            if (soundPassedThrough) startOver()
+        }
         player.setPlaybackSpeed(value)
         controlsToken++
     }
@@ -577,7 +599,7 @@ class LivePlayerController(
         val wantDecode = boostDb > 0
         if (wantDecode != audioDelay.decodeForBoost) {
             audioDelay.decodeForBoost = wantDecode
-            if (wantDecode && soundPassedThrough) retry()
+            if (wantDecode && soundPassedThrough) startOver()
         }
     }
 
@@ -765,6 +787,8 @@ class LivePlayerController(
                     androidx.media3.exoplayer.mediacodec.MediaCodecUtil.warmDecoderInfoCache(type, false, false)
                 }
                 androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
+                boxPicture.showsFourK
+                offline()
             }
         }
         if (!stopped) player
@@ -855,6 +879,7 @@ class LivePlayerController(
     /** [list] is the category it was chosen from (null for every channel): Up and Down stay in it. */
     fun open(channelId: Long?, key: String? = null, list: String? = null) {
         clearTrouble()
+        giveUpRewind()
         leaveVod()
         loadJob?.cancel()
         cancelRecovery()
@@ -915,6 +940,7 @@ class LivePlayerController(
         // (Not each one passed on the way: back goes to the one that was being watched.)
         if (after == 0L) current?.takeIf { it.key != channel.key }?.let { previousChannel = it }
         clearTrouble()
+        giveUpRewind()
         leaveVod()
         backupEnded()
         cancelRecovery()
@@ -957,10 +983,13 @@ class LivePlayerController(
     }
 
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
-    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
+    fun playVod(chosen: VodItem, episodes: List<VodItem> = listOf(chosen), startAt: Long? = null) {
+        val item = copyThatWorked(chosen)
         clearTrouble()
         versionNotice = null
         backupWanted = 0
+        // (A past programme's own job is what plays it, so only for anything else.)
+        if (!item.catchup) giveUpRewind()
         leaveVod()
         backupEnded()
         // (Timed from the press, unless this one started by itself.)
@@ -975,7 +1004,7 @@ class LivePlayerController(
         stopTimeshift()
         addedSubtitles = subtitlesKept(item)
         justAdded = null
-        queue = episodes
+        queue = if (item === chosen) episodes else episodes.map { if (it.url == chosen.url) item else it }
         loadJob?.cancel()
         stopTuning()
         playingRecording = false
@@ -987,18 +1016,54 @@ class LivePlayerController(
         nowNext = emptyList()
         streamInfo = null
         vod = item
+        // (After leaving the last one, whose place was saved just then: this is the later of the two.)
+        if (!item.catchup) onStarted?.invoke(item)
         attempt = 0
         frozenRounds = 0
         backupStartAt = null
         backupTriedFor = null
+        savedPlace = null
+        playedUrl = null
+        quietRetries = 0
+        shortEnds = 0
+        askedForRest = false
+        backupAsked = false
         status = PlaybackStatus.Loading
         controlsToken++
+        openAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else null
+        openVod(item)
+    }
+
+    /** The past programme just chosen can come from more than one copy of its channel. */
+    private var severalCopies = false
+
+    /**
+     * A past programme, from the copy of its channel that last showed one first: not every copy a provider
+     * lists has recordings, and one without used to be asked every time before the one that has.
+     */
+    private fun copyThatWorked(item: VodItem): VodItem {
+        severalCopies = item.catchup && item.alternatives.isNotEmpty()
+        if (!severalCopies) return item
+        val worked = titlePrefs.getString(COPY + keyOf(item), null) ?: return item
+        val all = listOf(item.copy(alternatives = emptyList())) + item.alternatives
+        val at = all.indexOfFirst { copy -> copy.catchupPlan?.let { directKey(it.liveUrl) } == worked }
+        return if (at <= 0) item else all[at].copy(alternatives = all.filterIndexed { i, _ -> i != at })
+    }
+
+    /** This copy has shown a past programme: kept (by a code, never the address) for next time. */
+    private fun noteCopyWorks() {
+        val item = vod?.takeIf { severalCopies } ?: return
+        val code = item.catchupPlan?.let { directKey(it.liveUrl) } ?: return
+        if (titlePrefs.getString(COPY + keyOf(item), null) != code) titlePrefs.edit().putString(COPY + keyOf(item), code).apply()
+    }
+
+    /** Opens [item] where it was chosen to start, or else where it was left. */
+    private fun openVod(item: VodItem) {
+        tuneJob?.cancel()
         tuneJob = scope.launch {
-            val saved = if (item.catchup) null else channels.progressFor(item.url)
-            resumeAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else saved?.positionMs?.takeIf { position ->
-                position > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(position, saved.durationMs)
-            } ?: 0L
-            startVod(item, resumeAt)
+            startVod(item, openAt ?: channels.progressFor(item.url)?.takeIf {
+                !item.catchup && it.positionMs > MIN_RESUME_MILLIS && !app.tvplayer.core.player.Finished.isOver(it.positionMs, it.durationMs)
+            }?.positionMs ?: 0L)
         }
     }
 
@@ -1018,6 +1083,7 @@ class LivePlayerController(
         private set
 
     fun tryBackupPlayer() {
+        backupAsked = true
         backupWanted++
     }
 
@@ -1031,10 +1097,21 @@ class LivePlayerController(
     private var backupTriedFor: String? = null
     private var normalHadNoPicture = false
 
+    /** The film being shown as ordinary HDR because its Dolby Vision (this kind) was black. */
+    private var plainFor: Pair<String, Int>? = null
+
+    /** The backup player will show this film's colours wrong: a last resort, not one to remember. */
+    private var oddColours = false
+
+    /** The viewer chose the backup player, rather than it stepping in. */
+    private var backupAsked = false
+
     /** The backup player has a picture showing for what's playing: remembered, so it's used first next time. */
     fun backupShowsPicture(playedMillis: Long) {
         val item = vod ?: return
-        if (item.catchup || !(normalHadNoPicture || playedMillis >= BACKUP_CHOSEN_MILLIS) || backupFirst.has(item.url)) return
+        if (item.catchup || oddColours || backupFirst.has(item.url)) return
+        // (Stepping in because the connection was bad says nothing about the film.)
+        if (!normalHadNoPicture && !(backupAsked && playedMillis >= BACKUP_CHOSEN_MILLIS)) return
         backupFirst.remember(item.url)
         app.tvplayer.ui.components.Timing.note("Film picture", "${item.title}: shown by the backup player, which will be used first next time")
     }
@@ -1042,6 +1119,8 @@ class LivePlayerController(
     /** The backup player couldn't show it either: on to another copy if there is one (true). */
     fun backupCouldNot(): Boolean {
         val item = vod ?: return false
+        // (With no internet that says nothing about the film. It's opened again when the network's back.)
+        if (offline()) return false
         backupFirst.forget(item.url)
         if (item.alternatives.isEmpty()) return false
         fail(app.tvplayer.core.player.Trouble.NO_PICTURE)
@@ -1057,6 +1136,8 @@ class LivePlayerController(
         // (The viewer's choice: this one isn't sent straight to the backup player again.)
         backupFirst.forget(item.url)
         normalHadNoPicture = false
+        backupAsked = false
+        cancelRecovery()
         startVod(item, atMs.coerceAtLeast(0))
     }
 
@@ -1107,6 +1188,7 @@ class LivePlayerController(
         val index = queue.indexOfFirst { it.url == vod?.url }
         val target = queue.getOrNull(index + 1) ?: return
         if (askStillWatching && idleMillis() > STILL_WATCHING_MS) {
+            wantsPause = true
             player.pause()
             status = PlaybackStatus.StillWatching(target.title)
         } else {
@@ -1132,6 +1214,12 @@ class LivePlayerController(
         playVod(target, queue)
     }
 
+    /** What was chosen hasn't reached the player yet, which still has the last thing. */
+    private val coming: Boolean get() = handingOver || (vod != null && loadedUrl != vod?.url)
+
+    /** Whether it's paused (what was just chosen, not the last thing still on the screen). */
+    val paused: Boolean get() = if (coming) wantsPause else !player.playWhenReady
+
     fun togglePause() {
         // By what it's meant to be doing, not whether a picture is moving this instant, so a press
         // while it's loading still pauses.
@@ -1139,10 +1227,10 @@ class LivePlayerController(
             retry()
             return
         }
-        // While a channel is being fetched it's that one that's meant, not the last one still on the screen.
-        val pause = if (handingOver) !wantsPause else player.playWhenReady
+        val pause = !paused
         wantsPause = pause
-        if (pause) player.pause() else if (!handingOver) player.play()
+        if (pause) player.pause() else if (!coming) player.play()
+        if (pause && vod != null) placeLeft()
         // Carrying on with this one after being asked whether anyone's still watching.
         if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
         controlsToken++
@@ -1155,13 +1243,46 @@ class LivePlayerController(
     /** What the backup player should open for what's playing (or failed to play). */
     suspend fun backupStream(): BackupStream? {
         vod?.let { item ->
-            val plan = item.catchupPlan
-            val url = if (plan != null) runCatching { plan.urlFrom(catchupOffset) }.getOrNull() ?: item.url else item.url
-            return BackupStream(url, item.title, item.userAgent, item.referrer, live = false, startMs = if (plan != null) 0 else backupStartAt ?: mediaPosition(), audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
+            val at = mediaPosition()
+            // Catch-up is asked for from a whole minute, and the backup player counts from there.
+            val base = at - at % MINUTE
+            val past = item.catchupPlan?.let { plan -> runCatching { plan.urlFrom(base) }.getOrNull() }
+            backupBase = if (past != null) base else 0L
+            return withChoices(
+                BackupStream(
+                    past ?: item.url, item.title, item.userAgent, item.referrer, live = false, startMs = if (item.catchup) 0 else at,
+                    audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs, catchup = item.catchup,
+                ),
+            )
         }
         val channel = current ?: return null
-        val row = channels.row(channel.variantIds.first()) ?: return null
-        return BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs)
+        // (The copy that was being tried: the first in the list may be one this box can't show.)
+        val row = playingRow ?: channels.row(channel.variantIds.first()) ?: return null
+        return withChoices(BackupStream(row.url, "${channel.number}  ${channel.name}", row.userAgent, row.referrer, live = true, audioDelayMs = audioDelayMs, subtitleDelayMs = subtitleDelayMs))
+    }
+
+    /** Where the stream last given out by [backupStream] starts, measured from a past programme's start (0 for anything else). */
+    var backupBase = 0L
+        private set
+
+    /** The sound, subtitles and picture size chosen for what's playing, for the backup player to follow. */
+    private fun withChoices(stream: BackupStream): BackupStream {
+        val key = titleKey()
+        val sound = key?.let { titlePrefs.getString(AUDIO + it, null) }?.takeIf { it != OFF }?.split(SEP)
+        val words = key?.let { titlePrefs.getString(SUBS + it, null) }
+        val chosen = words?.takeIf { it != OFF }?.split(SEP)
+        val name = chosen?.getOrNull(1)?.ifEmpty { null }
+        val language = chosen?.first()?.ifEmpty { null }
+        val file = if (chosen == null || stream.live) null else addedSubtitles.firstOrNull { it.name == name } ?: addedSubtitles.firstOrNull { it.language == language }
+        return stream.copy(
+            subtitles = listOfNotNull(file?.file),
+            audioLanguage = sound?.first()?.ifEmpty { null } ?: soundLanguage.ifEmpty { null },
+            audioName = sound?.getOrNull(1)?.ifEmpty { null },
+            subtitleLanguage = language ?: subtitlesShown.ifEmpty { null },
+            subtitleName = name,
+            subtitlesOff = words == OFF,
+            fit = pictureFit,
+        )
     }
 
     /** The backup player has what's playing: this one keeps out of its way (coming back to Skyfall used to start both). */
@@ -1169,7 +1290,7 @@ class LivePlayerController(
     private var backupPosition = -1L
     private var backupLength = 0L
 
-    /** Where the backup player has got to, so its place in a film or episode is kept like any other. */
+    /** Where the backup player has got to in the film, episode or past programme, so its place is kept like any other. */
     fun backupAt(positionMs: Long, lengthMs: Long) {
         if (!backupActive) return
         if (positionMs > 0) backupPosition = positionMs
@@ -1180,6 +1301,12 @@ class LivePlayerController(
         backupActive = false
         backupPosition = -1L
         backupLength = 0L
+        backupStartAt = null
+    }
+
+    /** The film's frame rate, from the backup player when it has the picture, so the TV can match it. */
+    fun backupFrameRate(fps: Float) {
+        if (backupActive) frameRate = fps
     }
 
     /** Changes when the network has come back, so the backup player reopens its stream. */
@@ -1201,12 +1328,7 @@ class LivePlayerController(
             when (status) {
                 PlaybackStatus.Failed, PlaybackStatus.Loading, PlaybackStatus.TryingBackup, is PlaybackStatus.Reconnecting -> {
                     app.tvplayer.ui.components.Timing.note("Network", "came back; started again")
-                    val paused = if (vod != null) !player.playWhenReady else wantsPause
-                    retry()
-                    if (paused) {
-                        wantsPause = true
-                        player.pause()
-                    }
+                    startOver()
                 }
                 else -> Unit
             }
@@ -1218,11 +1340,21 @@ class LivePlayerController(
 
     /** Lets go of the stream (most providers allow one connection) while the backup player has it. */
     fun releaseForBackup() {
+        // (Its place until the backup player says where it's got to: that's kept, if it was already going.)
+        if (vod != null) backupStartAt = mediaPosition()
         backupActive = true
         backupPosition = -1L
         backupTriedFor = vod?.url
-        backupStartAt = null
+        loadedUrl = vod?.url
+        // (It plays from the start, whatever this one was doing.)
+        wantsPause = false
         stopTuning()
+        // Nothing here starts up again behind it: a stall being waited out, a try to come, a skip.
+        cancelRecovery()
+        pictureJob?.cancel()
+        catchupJob?.cancel()
+        pendingCatchup = null
+        forgetSkip()
         stopTimeshift()
         decodersAsUsual()
         player.stop()
@@ -1231,14 +1363,21 @@ class LivePlayerController(
     /** Called when a film or episode has been watched to the end. */
     var onFinished: ((VodItem) -> Unit)? = null
 
+    /** A film or episode has started, however it was chosen (Up next and Next episode too). */
+    var onStarted: ((VodItem) -> Unit)? = null
+
     /** For catch-up: where the stream being played starts, measured from the programme's start. */
     private var catchupOffset = 0L
     /** For catch-up: the exact point to move to once a fresh request has loaded, if the stream allows. */
     private var catchupExact: Long? = null
 
     /** How far into the film, episode or past programme playback is. */
-    fun mediaPosition(): Long =
-        pendingCatchup ?: pendingSkip ?: ((if (vod?.catchupPlan != null) catchupOffset else 0L) + player.currentPosition.coerceAtLeast(0))
+    fun mediaPosition(): Long = when {
+        // (The player still has the last thing, whose place it isn't.)
+        vod != null && loadedUrl != vod?.url -> openAt ?: 0L
+        vod != null && backupActive -> backupPosition.takeIf { it > 0 } ?: backupStartAt ?: 0L
+        else -> pendingCatchup ?: pendingSkip ?: ((if (vod?.catchupPlan != null) catchupOffset else 0L) + player.currentPosition.coerceAtLeast(0))
+    }
 
     /** The film's, episode's or past programme's length (0 while unknown). */
     fun mediaDuration(): Long = vod?.catchupPlan?.lengthMs ?: player.duration.coerceAtLeast(0)
@@ -1251,7 +1390,7 @@ class LivePlayerController(
             else -> liveSeekable
         }
 
-    /** Where a run of skips along a film has got to, before it's been moved there. */
+    /** Where a run of skips along a film or past programme has got to, before it's been moved there. */
     private var pendingSkip: Long? = null
     private var skipRunJob: Job? = null
     private var lastSkipAt = 0L
@@ -1271,17 +1410,17 @@ class LivePlayerController(
         val running = now - lastSkipAt < SKIP_RUN_MILLIS
         lastSkipAt = now
         skipRunJob?.cancel()
-        val distance = t - player.currentPosition
-        if (!running) {
+        // (A past programme's stream starts part-way into it.)
+        fun jump() {
             pendingSkip = null
-            jumpTo(t, distance)
-            return
+            val to = if (vod?.catchup == true) (t - catchupOffset).coerceAtLeast(0) else t
+            jumpTo(to, to - player.currentPosition)
         }
+        if (!running) return jump()
         pendingSkip = t
         skipRunJob = scope.launch {
             delay(SKIP_REST_MILLIS)
-            pendingSkip = null
-            jumpTo(t, t - player.currentPosition)
+            jump()
             // (The run may have gone past what's loaded: the film's server is made ready for the next.)
             vod?.let { ConnectAhead.warm(it.url, http) }
         }
@@ -1308,19 +1447,33 @@ class LivePlayerController(
             }
             return
         }
+        val here = mediaPosition()
+        val forward = target > here
+        // As far as now in something that's still on: the channel itself. (What hasn't been shown yet can't be asked for.)
+        if (forward && plan.endMs > System.currentTimeMillis() && target >= shownSoFar(plan) - MINUTE) return skipPastEnd(shownSoFar(plan))
         val t = target.coerceIn(0, (plan.lengthMs - 5_000).coerceAtLeast(0))
         timeCatchup(CATCHUP_SKIP)
         val loaded = player.duration
         // Within the part already being streamed, and the stream allows it: a normal seek.
-        if (pendingCatchup == null && player.isCurrentMediaItemSeekable && loaded > 0 && t >= catchupOffset && t < catchupOffset + loaded) {
-            player.seekTo(t - catchupOffset)
+        // (A run of presses is one move, as in a film. A stopped player has nothing to move along in.)
+        if (pendingCatchup == null && player.playbackState != Player.STATE_IDLE && player.isCurrentMediaItemSeekable && loaded > 0 &&
+            t >= catchupOffset && t < catchupOffset + loaded
+        ) {
+            if (settled) {
+                forgetSkip()
+                jumpTo(t - catchupOffset, t - catchupOffset - player.currentPosition)
+            } else {
+                moveTo(t)
+            }
             return
         }
         // Otherwise ask the server again from the new time. It works in whole minutes, so moving
         // forward rounds up and moving back rounds down: a skip never goes the wrong way.
         // Several presses in a row (5 min, 5 min, 5 min) make one request, once they stop.
-        val forward = t > mediaPosition()
         val from = (if (forward) ceilMinute(t) else t - t % MINUTE).coerceIn(0, (plan.lengthMs - MINUTE).coerceAtLeast(0))
+        // In its last minute there's no later one to ask for: that's the end of it.
+        if (forward && from <= here) return skipPastEnd(plan.lengthMs)
+        forgetSkip()
         pendingCatchup = from
         catchupJob?.cancel()
         // Let go of the old stream first: most providers allow one connection at a time, and a second one
@@ -1337,9 +1490,33 @@ class LivePlayerController(
         catchupJob = scope.launch {
             delay(if (settled) CATCHUP_GAP_MILLIS else CATCHUP_SETTLE_MILLIS)
             pendingCatchup = null
+            quietRetries = 0
+            askedForRest = false
             restartCatchup(from, exact = null)
         }
     }
+
+    /**
+     * Skipped forward to the end of a past programme, or to now in one that's still on: on to what follows, as
+     * at its end. Only once the presses stop: a held button would carry on into whatever that is.
+     */
+    private fun skipPastEnd(end: Long) {
+        catchupJob?.cancel()
+        pendingCatchup = null
+        forgetSkip()
+        pendingSkip = end
+        lastSkipAt = android.os.SystemClock.uptimeMillis()
+        skipRunJob = scope.launch {
+            delay(CATCHUP_SETTLE_MILLIS)
+            pendingSkip = null
+            val item = vod ?: return@launch
+            cancelRecovery()
+            finished(item)
+        }
+    }
+
+    /** The rest of a past programme has been asked for, after what the provider sent first ran out. */
+    private var askedForRest = false
 
     /** The decoders were kept through a catch-up skip; from when it's playing again they're let go of as usual. */
     private var decodersKept = false
@@ -1391,6 +1568,8 @@ class LivePlayerController(
 
     /** A catch-up stream that starts on its first request ([QuickCatchup]). */
     private fun catchupSource(url: String, item: VodItem, plan: CatchupPlan, from: Long): MediaSource {
+        // (Not known yet for this one, whatever the last one's answer was.)
+        catchupSized = null
         // What there is of it so far, if it's still on.
         val length = minOf(plan.endMs, System.currentTimeMillis()) - plan.startMs - from
         return sourceFor(url, item.userAgent, item.referrer, subtitleSources(), catchupLength = length)
@@ -1408,14 +1587,16 @@ class LivePlayerController(
             return
         }
         catchupOffset = from
+        loadedUrl = item.url
         // Catch-up plays from the whole minute: moving on to the exact second means a second
         // connection, which many providers refuse.
         catchupExact = null
         catchupAskedAt = System.currentTimeMillis()
+        begun = false
         status = PlaybackStatus.Loading
         player.setMediaSource(catchupSource(url, item, plan, from))
         player.prepare()
-        player.play()
+        player.playWhenReady = !wantsPause
         watchForStall()
     }
 
@@ -1425,6 +1606,15 @@ class LivePlayerController(
      */
     var rewindIntoCatchup: (suspend (LineupChannel, Long) -> Boolean)? = null
     private var rewindJob: Job? = null
+
+    /** A past programme being got ready is given up on: something else was chosen, or he's left. */
+    private fun giveUpRewind() {
+        rewindJob?.cancel()
+        carryOnJob?.cancel()
+    }
+
+    /** What follows a finished past programme, being got ready. */
+    private var carryOnJob: Job? = null
 
     /** When what's on this channel started, if it can be watched from there (from this box's recording, or catch-up). */
     val restartFrom: Long?
@@ -1453,6 +1643,7 @@ class LivePlayerController(
     /** A film, episode or past programme from its beginning again. */
     fun startAgain() {
         if (vod == null) return restartProgramme()
+        wantsPause = false
         seekToMedia(0, settled = true)
         player.play()
     }
@@ -1473,7 +1664,7 @@ class LivePlayerController(
         if (rewindJob?.isActive == true) return
         catchupAsked()
         // (A moment in, so it's this programme and not the end of the last.)
-        rewindJob = scope.launch { runCatching { into(channel, start + 1_000) } }
+        rewindJob = scope.launch { app.tvplayer.ui.components.attempt { into(channel, start + 1_000) } }
     }
 
     /** Whether rewinding the live channel can carry on back into its catch-up. */
@@ -1524,7 +1715,7 @@ class LivePlayerController(
             controlsToken++
             catchupAsked()
             rewindJob = scope.launch {
-                val worked = runCatching { into(channel, at) }.getOrDefault(false)
+                val worked = app.tvplayer.ui.components.attempt { into(channel, at) }.getOrDefault(false)
                 if (!worked && liveSeekable && current?.key == channel.key) player.seekTo(0)
             }
             return
@@ -1607,7 +1798,7 @@ class LivePlayerController(
     fun addSubtitles(file: File, language: String, name: String) {
         val item = vod ?: return
         val added = AddedSubtitle(file, language, name.replace(SEP, " ").replace('\n', ' ').trim().ifEmpty { "Downloaded subtitles" })
-        addedSubtitles = (listOf(added) + addedSubtitles.filter { it.file != file }).take(MAX_ADDED)
+        addedSubtitles = (listOf(added) + addedSubtitles.filter { it.id != added.id }).take(MAX_ADDED)
         justAdded = added.id
         titleKey()?.let { key ->
             titlePrefs.edit()
@@ -1654,6 +1845,9 @@ class LivePlayerController(
     }
 
     private fun startVod(item: VodItem, from: Long) {
+        openAt = from
+        boxPicture.film = item.url
+        oddColours = false
         newStream()
         pictureJob?.cancel()
         firstFrameSeen = false
@@ -1661,6 +1855,24 @@ class LivePlayerController(
         pendingCatchup = null
         forgetSkip()
         if (stopped) return
+        if (BackupHold.busy) {
+            // The backup player is still letting go of the account's one connection: a moment, at most.
+            loadedUrl = null
+            backupWait?.cancel()
+            backupWait = scope.launch {
+                BackupHold.awaitFree()
+                if (vod?.url == item.url && !stopped && !backupActive) load(item, from)
+            }
+            return
+        }
+        load(item, from)
+    }
+
+    private var backupWait: Job? = null
+
+    /** Hands [item] to the player. */
+    private fun load(item: VodItem, from: Long) {
+        begun = false
         normalHadNoPicture = false
         if (item.catchupPlan == null && backupAllowed && backupTriedFor != item.url && backupFirst.has(item.url)) {
             // The normal player couldn't show this one last time.
@@ -1670,8 +1882,9 @@ class LivePlayerController(
             // (From here on the place kept is the backup player's, not this one's nought.)
             backupActive = true
             backupPosition = -1L
+            loadedUrl = item.url
             keepPlace()
-            tryBackupPlayer()
+            backupWanted++
             return
         }
         loads.film = item.catchupPlan == null
@@ -1680,17 +1893,20 @@ class LivePlayerController(
             if (from > 0) restartCatchup(from - from % MINUTE, exact = from) else {
                 catchupOffset = 0
                 catchupExact = null
+                loadedUrl = item.url
+                catchupAskedAt = System.currentTimeMillis()
                 player.setMediaSource(catchupSource(item.url, item, item.catchupPlan, 0))
                 player.prepare()
-                player.play()
+                player.playWhenReady = !wantsPause
                 watchForStall()
             }
             return
         }
+        loadedUrl = item.url
         // Straight to where it was left, starting on the whole picture just before it (see [KeepsRecent]).
         player.setMediaSource(sourceFor(item.url, item.userAgent, item.referrer, subtitleSources()), from.coerceAtLeast(0))
         player.prepare()
-        player.play()
+        player.playWhenReady = !wantsPause
         watchForStall()
         keepPlace()
     }
@@ -1729,16 +1945,24 @@ class LivePlayerController(
 
     /** Called with time actually watched of a film or episode (for suggestions). */
     var onWatchTime: ((VodItem, Long) -> Unit)? = null
+
+    /** A film or episode was paused or stopped, and where. */
+    var onPlaceLeft: ((VodItem, Long) -> Unit)? = null
+
+    /** The place last saved, so a paused film doesn't keep claiming to be the newest one watched. */
+    private var savedPlace: Pair<String, Long>? = null
     private var timedUrl: String? = null
     private var timedAt = -1L
 
     private fun saveVodProgress() {
         val item = vod ?: return
         if (item.catchup) return
+        // (Not until it's been opened: the player still has the last thing's place.)
+        if (loadedUrl != item.url) return
         // (From the backup player, while it's the one playing.)
         if (backupActive && backupPosition < 0) return
         val position = if (backupActive) backupPosition else player.currentPosition
-        val duration = if (backupActive) backupLength else player.duration.coerceAtLeast(0)
+        val known = if (backupActive) backupLength else player.duration.coerceAtLeast(0)
         val credits = creditsAt
         // Time watched since the last save: forward play only (not a jump ahead or back).
         if (timedUrl == item.url && timedAt >= 0) {
@@ -1748,7 +1972,11 @@ class LivePlayerController(
         timedUrl = item.url
         timedAt = position
         if (position < MIN_RESUME_MILLIS) return
+        if (savedPlace == item.url to position) return
+        savedPlace = item.url to position
         scope.launch {
+            // Left before it had loaded: its length is what it was before, not nothing.
+            val duration = if (known > 0) known else channels.progressFor(item.url)?.durationMs ?: 0L
             if (app.tvplayer.core.player.Finished.isOver(position, duration, credits)) {
                 channels.clearProgress(item.url)
                 leaveNextEpisode(item)
@@ -1770,6 +1998,15 @@ class LivePlayerController(
         }
     }
 
+    /** Saves the place as a film or episode is paused or stopped, and says so. */
+    private fun placeLeft() {
+        val item = vod ?: return
+        saveVodProgress()
+        if (item.catchup || loadedUrl != item.url) return
+        val position = if (backupActive) backupPosition else player.currentPosition
+        if (position >= MIN_RESUME_MILLIS) onPlaceLeft?.invoke(item, position)
+    }
+
     /** Saves where a film got to before something else plays. */
     private fun leaveVod() {
         upNextJob?.cancel()
@@ -1777,18 +2014,21 @@ class LivePlayerController(
         pendingCatchup = null
         forgetSkip()
         if (vod == null) return
-        saveVodProgress()
+        placeLeft()
         progressJob?.cancel()
         creditsAt = null
         vod = null
+        loadedUrl = null
     }
 
-    private fun recoverVod() {
+    /** [dead]: it isn't there, or isn't something that can be played. */
+    private fun recoverVod(dead: Boolean) {
         val item = vod ?: return
+        val offline = offline()
         // A catch-up request that fails straight away is usually the provider not having let go of the
         // last connection yet: try again quietly ("Tuning", not "Reconnecting").
         val plan = item.catchupPlan
-        if (plan != null && System.currentTimeMillis() - catchupAskedAt < QUIET_RETRY_WINDOW_MILLIS && quietRetries < 2) {
+        if (plan != null && !dead && !offline && System.currentTimeMillis() - catchupAskedAt < QUIET_RETRY_WINDOW_MILLIS && quietRetries < 2) {
             quietRetries++
             val from = catchupOffset
             status = PlaybackStatus.Loading
@@ -1799,19 +2039,116 @@ class LivePlayerController(
             }
             return
         }
-        quietRetries = 0
-        if (attempt < Reconnect.MAX_ATTEMPTS) {
-            attempt++
-            status = PlaybackStatus.Reconnecting(attempt)
-            val position = mediaPosition()
-            retryJob = scope.launch {
-                delay(Reconnect.delayMillis(attempt))
-                player.stop()
-                startVod(item, position)
+        // With no answer from anywhere, there's nothing wrong with this copy: it's kept, not swapped for another.
+        val unreachable = lastTrouble == app.tvplayer.core.player.Trouble.NETWORK && lastHttp == null
+        when (val step = FilmRetry.next(attempt, dead, offline, unreachable, played = playedUrl == item.url)) {
+            is NextStep.AskAgain -> {
+                attempt = if (offline) (attempt + 1).coerceAtMost(Reconnect.MAX_ATTEMPTS) else attempt + 1
+                status = PlaybackStatus.Reconnecting(attempt.coerceAtMost(Reconnect.MAX_ATTEMPTS))
+                val position = mediaPosition()
+                retryJob = scope.launch {
+                    delay(step.afterMillis)
+                    player.stop()
+                    startVod(item, position)
+                }
             }
-        } else {
+            NextStep.MoveOn -> {
+                player.stop()
+                // The rest of a past programme couldn't be had: what he's seen is all there is.
+                if (askedForRest && !begun && item.alternatives.isEmpty()) finished(item) else fail()
+            }
+        }
+    }
+
+    /** The film, episode or past programme that has got as far as playing. */
+    private var playedUrl: String? = null
+
+    /** Whether Android has found this box's internet to work (some home networks stop it finding out: its word isn't taken then). */
+    @Volatile private var saysOnline = false
+
+    /** Whether the box has no internet just now, as opposed to a provider that isn't answering. */
+    fun offline(): Boolean {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return runCatching {
+            val network = manager.activeNetwork ?: return true
+            val working = manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            if (working) saysOnline = true
+            saysOnline && !working
+        }.getOrDefault(false)
+    }
+
+    /** How much of a past programme there is by now: all of it, unless it's still on. */
+    private fun shownSoFar(plan: CatchupPlan): Long = minOf(plan.lengthMs, System.currentTimeMillis() - plan.startMs)
+
+    /** How far along what's playing can be moved to. */
+    fun mediaEnd(): Long = vod?.catchupPlan?.let(::shownSoFar) ?: mediaDuration()
+
+    /** How many times running a past programme has ended within a minute of being asked for. */
+    private var shortEnds = 0
+
+    /**
+     * A past programme that has run out well before its end. Of one that's still on, a provider may send only
+     * what there was when it was asked: there's more by now. Or it closed the stream early. True when it's
+     * been seen to, false when that really is all there is.
+     */
+    private fun cutShort(item: VodItem): Boolean {
+        val plan = item.catchupPlan ?: return false
+        val at = mediaPosition()
+        if (shownSoFar(plan) - at <= REST_WORTH_MILLIS) return false
+        // (Always at least a minute further on than the last time, so this comes to an end.)
+        if (at - catchupOffset >= MINUTE) {
+            shortEnds = 0
+            quietRetries = 0
+            askedForRest = true
+            restartCatchup(at - at % MINUTE, exact = null)
+            return true
+        }
+        // The rest was hardly anything: that's all of it.
+        if (askedForRest) return false
+        shortEnds++
+        if (shortEnds > SHORT_ENDS) {
+            if (item.alternatives.isEmpty()) return false
             player.stop()
             fail()
+        } else {
+            recover()
+        }
+        return true
+    }
+
+    /** A film, episode or past programme has come to its end: nothing to resume, and on to what follows. */
+    private fun finished(item: VodItem) {
+        progressJob?.cancel()
+        stallJob?.cancel()
+        scope.launch {
+            channels.clearProgress(item.url)
+            leaveNextEpisode(item)
+        }
+        val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
+        val carryOn = catchupNext
+        if (next == null && item.catchup && carryOn != null) {
+            // A catch-up programme that's finished: on to the next one, or back to live.
+            status = PlaybackStatus.Loading
+            carryOnJob?.cancel()
+            carryOnJob = scope.launch {
+                app.tvplayer.ui.components.attempt { carryOn(item) }.onFailure {
+                    // (Skipped past the end, it's still going.)
+                    player.stop()
+                    status = PlaybackStatus.Finished
+                }
+            }
+        } else if (next == null) {
+            status = PlaybackStatus.Finished
+        } else {
+            readyNext()
+            upNextJob?.cancel()
+            upNextJob = scope.launch {
+                for (seconds in UP_NEXT_SECONDS downTo 1) {
+                    status = PlaybackStatus.UpNext(next.title, seconds)
+                    delay(1_000)
+                }
+                autoNext()
+            }
         }
     }
 
@@ -1877,39 +2214,43 @@ class LivePlayerController(
         bannerToken++
     }
 
-    /** Starts the current channel again from its best copy. */
+    /** The viewer wants it tried again: the current channel from its best copy, or a film from where it was. */
     fun retry() {
+        wantsPause = false
+        startOver()
+    }
+
+    /** The same, but by itself: something paused stays paused. */
+    private fun startOver() {
         clearTrouble()
         vod?.let { item ->
             cancelRecovery()
             attempt = 0
             status = PlaybackStatus.Loading
-            startVod(item, mediaPosition())
+            if (loadedUrl == item.url) startVod(item, mediaPosition()) else openVod(item)
             return
         }
         if (current == null) return
         cancelRecovery()
         variantIndex = 0
         attempt = 0
-        wantsPause = false
         startAfresh()
         playVariant(PlaybackStatus.Loading)
     }
 
-    private var pausedAway = false
-
     /** The app went into the background: let go of the stream. */
     fun onStop() {
-        pausedAway = vod != null && made.isInitialized() && !player.playWhenReady
         if (vod != null) {
-            saveVodProgress()
-            resumeAt = mediaPosition()
+            placeLeft()
+            // (Left before it had even been opened: opened then as it was going to be.)
+            if (loadedUrl == vod?.url) openAt = mediaPosition()
             progressJob?.cancel()
         }
         stopped = true
         idleJob?.cancel()
         habitJob?.cancel()
         cancelRecovery()
+        giveUpRewind()
         stopTuning()
         // Nothing starts playing while the app is away: the next episode's countdown, a catch-up skip
         // waiting to be made, or the black-screen check.
@@ -1938,9 +2279,8 @@ class LivePlayerController(
         if (item != null) {
             attempt = 0
             status = PlaybackStatus.Loading
-            startVod(item, resumeAt)
-            // Left paused: still paused on coming back, at the same place.
-            if (pausedAway) player.pause()
+            // (Left paused, it's still paused on coming back, at the same place.)
+            openVod(item)
         } else if (current != null) {
             attempt = 0
             // (At the live point, playing: what was recorded before went with the app.)
@@ -1954,6 +2294,7 @@ class LivePlayerController(
         // A sleep timer belongs to the watching it was set for: stopping clears it, so it can't switch
         // off something started later.
         cancelSleep()
+        giveUpRewind()
         leaveVod()
         backupEnded()
         loadJob?.cancel()
@@ -2013,11 +2354,22 @@ class LivePlayerController(
         // played before), not just what its name says.
         // (One that wouldn't start a little while ago goes last, whatever its picture.)
         val wanted = streamChoices.getString(PICK + channel.key, null)
-            ?: return app.tvplayer.core.vod.RealQuality.order(rows, { app.tvplayer.data.SeenQuality.heightOf(context, it?.url) }, { it?.quality ?: 0 })
+            ?: return app.tvplayer.core.vod.RealQuality.order(rows, { app.tvplayer.data.SeenQuality.heightOf(context, it?.url) }, { it?.quality ?: 0 }, most = tallestFor(rows))
                 .sortedBy { row -> row != null && failedCopies.has(row.url) }
         // The chosen copy first.
         val at = namesOf(rows).indexOf(wanted)
         return if (at > 0) listOf(rows[at]) + rows.filterIndexed { i, _ -> i != at } else rows
+    }
+
+    /**
+     * The tallest picture worth trying first: a 4K copy goes after the ones a 1080p box can show. (What the
+     * box can show is slow to find out the first time, so it's only asked where there's a 4K copy.)
+     */
+    private fun tallestFor(rows: List<ChannelEntity?>): Int {
+        val fourK = rows.any { row ->
+            row != null && (app.tvplayer.data.SeenQuality.heightOf(context, row.url) ?: app.tvplayer.core.vod.RealQuality.claimedHeight(row.quality)) > 1200
+        }
+        return if (!fourK || boxPicture.showsFourK) Int.MAX_VALUE else 1080
     }
 
     /** Whether the channel has a copy after the one being tried. */
@@ -2066,6 +2418,8 @@ class LivePlayerController(
             // The recording started for this, until it's taken up (or let go of, if something else is chosen first).
             var session: TimeshiftSession? = null
             try {
+                // (Only after the backup player, whose connection may still be closing.)
+                BackupHold.awaitFree()
                 // Everything up to asking the provider happens away from the screen's own thread, which is busy
                 // changing over to the picture just now: the provider is asked within a few thousandths of a second.
                 val ready = withContext(Dispatchers.IO) {
@@ -2377,12 +2731,12 @@ class LivePlayerController(
     }
 
 
-    /** [how]: what the player saw go wrong (only live TV asks). */
-    private fun recover(how: CopyFailure = CopyFailure.DROPPED) {
-        if (stopped) return
+    /** [how]: what the player saw go wrong (only live TV asks); [dead]: a film or recording that asking again won't help. */
+    private fun recover(how: CopyFailure = CopyFailure.DROPPED, dead: Boolean = false) {
+        if (stopped || backupActive) return
         if (vod != null) {
             cancelRecovery()
-            recoverVod()
+            recoverVod(dead)
             return
         }
         if (current == null) return
@@ -2473,7 +2827,7 @@ class LivePlayerController(
                 val hopeless = player.currentTracks.groups.isNotEmpty() && video.none { it.isSupported(true) }
                 if (dark.passed(500, player.isPlaying, if (hopeless) FILM_HOPELESS_MILLIS else FILM_NO_PICTURE_MILLIS)) break
             }
-            noFilmPicture("nothing shown")
+            noFilmPicture(NOTHING_SHOWN)
         }
     }
 
@@ -2505,13 +2859,17 @@ class LivePlayerController(
         player.stop()
         when (step) {
             PictureRescue.Step.PLAIN_DOLBY -> {
-                boxPicture.usePlain(profile ?: return)
+                val kind = profile ?: return
+                boxPicture.usePlain(kind)
+                // (One that only kept stopping may just be damaged: it says nothing about the box.)
+                if (why == NOTHING_SHOWN) plainFor = item.url to kind
                 status = PlaybackStatus.Loading
                 // (Stopping cancels this check; the restart begins a new one.)
                 scope.launch { if (vod?.url == item.url) startVod(item, at) }
             }
             PictureRescue.Step.BACKUP_PLAYER -> {
                 normalHadNoPicture = true
+                oddColours = PictureRescue.oddColoursInBackup(profile)
                 giveUp(app.tvplayer.core.player.Trouble.NO_PICTURE, name)
             }
             PictureRescue.Step.OTHER_COPY -> fail(app.tvplayer.core.player.Trouble.NO_PICTURE, picture = name)
@@ -2552,11 +2910,35 @@ class LivePlayerController(
         // (Settings › Player › Picture stops).
         val wait = StallWait.saved(context).millis
         stallJob = scope.launch {
+            if (vod != null) return@launch waitForFilm(wait)
             delay(wait)
-            // Live TV paused before it had loaded: there's nobody waiting for it yet.
-            while (vod == null && !player.playWhenReady) delay(1_000)
+            // Paused before it had loaded: there's nobody waiting for it yet.
+            while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
             if (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) recover(CopyFailure.SILENT)
+        }
+    }
+
+    /**
+     * A film, episode or past programme that's loading. One that's still coming in, if slowly, is given longer:
+     * throwing away what had come and asking again only put it back to nothing.
+     */
+    private suspend fun waitForFilm(wait: Long) {
+        fun come() = maxOf(player.bufferedPosition, 0L) to (loads.allocator.totalBytesAllocated)
+        var waited = 0L
+        var before = come()
+        while (true) {
+            delay(wait)
+            // (Paused, there's nobody waiting for it.)
+            while (!player.playWhenReady) delay(1_000)
+            val state = player.playbackState
+            if (state != Player.STATE_BUFFERING && state != Player.STATE_IDLE) return
+            waited += wait
+            val now = come()
+            val coming = state == Player.STATE_BUFFERING && (now.first > before.first || now.second > before.second)
+            before = now
+            if (coming && waited < SLOW_FILM_MILLIS) continue
+            return recover(CopyFailure.SILENT)
         }
     }
 
@@ -2609,6 +2991,7 @@ class LivePlayerController(
 
     private fun cancelRecovery() {
         retryJob?.cancel()
+        backupWait?.cancel()
         stallJob?.cancel()
         freezeJob?.cancel()
     }
@@ -2675,7 +3058,7 @@ class LivePlayerController(
                         noFilmPicture("the picture kept stopping")
                     } else {
                         how = "started again"
-                        retry()
+                        startOver()
                     }
                 }
                 app.tvplayer.ui.components.Timing.note(
@@ -2686,6 +3069,19 @@ class LivePlayerController(
         }
     }
 
+    /**
+     * For films: a connection that goes silent is given up on in seconds rather than a minute, so the player
+     * carries on from the same byte over a new one while what it has loaded still plays. (Never sooner than a
+     * stopped picture is, in Settings, so a provider that's slow to answer is waited for as before.)
+     */
+    private fun filmHttp(): OkHttpClient {
+        val seconds = maxOf(FILM_SILENCE_SECONDS, StallWait.saved(context).seconds)
+        filmClient?.let { (of, client) -> if (of == seconds) return client }
+        val unit = java.util.concurrent.TimeUnit.SECONDS
+        return http.newBuilder().readTimeout(seconds.toLong(), unit).connectTimeout(8, unit).build().also { filmClient = seconds to it }
+    }
+    private var filmClient: Pair<Int, OkHttpClient>? = null
+
     private fun sourceFor(
         url: String,
         userAgent: String?,
@@ -2694,7 +3090,11 @@ class LivePlayerController(
         /** For catch-up: how much of the programme there is, so it needn't be looked up before playing. */
         catchupLength: Long? = null,
     ): MediaSource {
-        val calls = if (catchupLength == null) http else okhttp3.Call.Factory { request -> http.newCall(request).also(catchupCalls::add) }
+        val calls: okhttp3.Call.Factory = when {
+            catchupLength != null -> okhttp3.Call.Factory { request -> http.newCall(request).also(catchupCalls::add) }
+            vod != null -> filmHttp()
+            else -> http
+        }
         val data = OkHttpDataSource.Factory(calls).setUserAgent(userAgent ?: USER_AGENT)
         referrer?.let { data.setDefaultRequestProperties(mapOf("Referer" to it)) }
 
@@ -2706,10 +3106,16 @@ class LivePlayerController(
         // (A live channel played directly is one long request: there's nothing to go straight back to.)
         val straight = if (vod == null) data else StraightThere(data)
         val factory = if (subtitles.isEmpty()) straight else DefaultDataSource.Factory(context, straight)
-        val opened = if (catchupLength == null) plainDolby else QuickCatchup(extractors, catchupLength) { catchupSized = it }
+        val past = if (catchupLength != null) StreamErrors.Catchup() else null
+        val opened = if (catchupLength == null) plainDolby else QuickCatchup(extractors, catchupLength) { sized ->
+            past?.sized = sized
+            catchupSized = sized
+        }
         val sources = DefaultMediaSourceFactory(factory, opened)
         // A live copy that won't start is asked for again (or not) by [recover], not by the player quietly first.
         if (vod == null && (anotherCopy || url.toHttpUrlOrNull() == null)) sources.setLoadErrorHandlingPolicy(NoQuietRetries { !begun })
+        // A film or recording that isn't there isn't quietly asked for again and again.
+        if (vod != null) sources.setLoadErrorHandlingPolicy(past ?: StreamErrors.Film())
         return KeepsRecent(sources.createMediaSource(item.build()), loads)
     }
 
@@ -2817,6 +3223,12 @@ class LivePlayerController(
                     attempt = 0
                     quietRetries = 0
                     status = PlaybackStatus.Playing
+                    vod?.let { item ->
+                        playedUrl = item.url
+                        // (What went wrong before is over: it isn't why it stops next time.)
+                        lastTrouble = app.tvplayer.core.player.Trouble.UNKNOWN
+                        lastHttp = null
+                    }
                     updateStreamInfo()
                     markStart("enough loaded")
                     if (vod == null && !firstFrameSeen) watchForPicture()
@@ -2833,32 +3245,7 @@ class LivePlayerController(
                 Player.STATE_ENDED -> {
                     val item = vod
                     if (item != null) {
-                        // A film that reaches its end is done: nothing to resume.
-                        progressJob?.cancel()
-                        stallJob?.cancel()
-                        scope.launch {
-                            channels.clearProgress(item.url)
-                            leaveNextEpisode(item)
-                        }
-                        val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
-                        val carryOn = catchupNext
-                        if (next == null && item.catchup && carryOn != null) {
-                            // A catch-up programme that's finished: on to the next one, or back to live.
-                            status = PlaybackStatus.Loading
-                            scope.launch { runCatching { carryOn(item) }.onFailure { status = PlaybackStatus.Finished } }
-                        } else if (next == null) {
-                            status = PlaybackStatus.Finished
-                        } else {
-                            readyNext()
-                            upNextJob?.cancel()
-                            upNextJob = scope.launch {
-                                for (seconds in UP_NEXT_SECONDS downTo 1) {
-                                    status = PlaybackStatus.UpNext(next.title, seconds)
-                                    delay(1_000)
-                                }
-                                autoNext()
-                            }
-                        }
+                        if (!cutShort(item)) finished(item)
                     } else {
                         // A live stream should never end; the server has dropped it.
                         recover()
@@ -2866,6 +3253,11 @@ class LivePlayerController(
                 }
                 else -> Unit
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Another app took the sound for good: starting again by itself mustn't take it back.
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) wantsPause = true
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -2877,7 +3269,11 @@ class LivePlayerController(
                 return
             }
             noteTrouble(error)
-            recover(Retry.kindOf(lastHttp))
+            // Not there at all; or not video, twice running (a busy provider can answer with a page of text once).
+            // Part-way through something that was playing, it's asked for again first.
+            val dead = vod != null && !begun &&
+                (StreamErrors.isMissing(error) || StreamErrors.isUnreadable(error) && (attempt > 0 || quietRetries > 1))
+            recover(Retry.kindOf(lastHttp), dead)
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -2910,9 +3306,14 @@ class LivePlayerController(
                 app.tvplayer.ui.components.Timing.record("Channel start", android.os.SystemClock.uptimeMillis() - tunedAt)
             }
             tunedAt = 0L
-            if (vod?.catchup == true) noteCatchupPicture()
+            if (vod?.catchup == true) {
+                noteCatchupPicture()
+                noteCopyWorks()
+            }
             firstFrameSeen = true
             pictureJob?.cancel()
+            plainFor?.let { (url, kind) -> if (vod?.url == url) boxPicture.plainShowed(kind) }
+            plainFor = null
             noteFilmPicture()
         }
 
@@ -2946,6 +3347,7 @@ class LivePlayerController(
         /** Longer than this between progress saves counts as a jump, not watching. */
         const val WATCH_STEP_MAX_MILLIS = 5 * 60_000L
         const val AUDIO = "audio|"
+        const val COPY = "copy|"
         const val SUBS = "subs|"
         const val OFF = "off"
         const val SEP = "\u0001"
@@ -2953,9 +3355,14 @@ class LivePlayerController(
         const val PICK = "pick|"
         const val SEEN = "seen|"
         const val NO_PICTURE_MILLIS = 7_000L
+        const val NOTHING_SHOWN = "nothing shown"
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */
         const val FILM_NO_PICTURE_MILLIS = 8_000L
+
+        /** The longest a film that's still coming in is waited for before it's asked for again. */
+        const val SLOW_FILM_MILLIS = 45_000L
+        const val FILM_SILENCE_SECONDS = 12
 
         /** The same for a picture the box says it can't decode: just long enough to be sure. */
         const val FILM_HOPELESS_MILLIS = 1_000L
@@ -2993,6 +3400,10 @@ class LivePlayerController(
         /** Further behind live than this, there's time to wait for a stream that has stopped. */
         const val BEHIND_MILLIS = 20_000L
         const val RECORDING_CHECK_MILLIS = 250L
+
+        /** A past programme that stops with more than this still to come hasn't really finished. */
+        const val REST_WORTH_MILLIS = 90_000L
+        const val SHORT_ENDS = 2
         const val COMING_IN_MILLIS = 10_000L
 
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */

@@ -116,6 +116,11 @@ fun PlayerHost(
     LaunchedEffect(controller.status, playingKey, mode) {
         if (!backupPlayer || mode != PlayerMode.FULL || backup != null) return@LaunchedEffect
         if (controller.status != PlaybackStatus.Failed || playingKey == null || playingKey in triedBackup) return@LaunchedEffect
+        // With no internet it could do no better, and it would then be left with it: it's started again when the network's back.
+        if (controller.offline()) {
+            while (controller.offline()) delay(2_000)
+            delay(5_000)
+        }
         triedBackup += playingKey
         val stream = controller.backupStream() ?: return@LaunchedEffect
         controller.releaseForBackup()
@@ -239,6 +244,8 @@ fun PlayerHost(
             SleepWarning(modifier = Modifier.align(Alignment.TopEnd).padding(28.dp))
         }
         backup?.takeIf { mode == PlayerMode.FULL }?.let { stream ->
+            // (It counts from where its stream starts, which for a past programme is part-way in.)
+            val base = remember(stream) { controller.backupBase }
             BackupPlayerLayer(
                 firstProblem = controller.problem?.headline,
                 subtitleLook = subtitleLook,
@@ -253,7 +260,8 @@ fun PlayerHost(
                     backup = null
                     onClose()
                 },
-                onPlace = { at, length -> controller.backupAt(at, length) },
+                onPlace = { at, length -> if (at > 0) controller.backupAt(base + at, length) },
+                onFrameRate = { fps -> controller.backupFrameRate(fps) },
                 onPictureShown = { played -> controller.backupShowsPicture(played) },
                 // Nor could it: another copy of the film, if there is one.
                 onCouldNot = { controller.backupCouldNot().also { moved -> if (moved) backup = null } },
@@ -270,7 +278,7 @@ fun PlayerHost(
                 // A film or episode can go back to the normal player from where it got to.
                 onNormalPlayer = if (stream.live) null else { atMs: Long ->
                     backup = null
-                    controller.returnFromBackup(atMs)
+                    controller.returnFromBackup(base + atMs)
                 },
             )
         }
@@ -656,7 +664,7 @@ private fun VodLayer(
                 value = if (episode != null) {
                     metadata.lookup(item.title.substringBefore(" · "), ChannelEntity.KIND_SERIES)
                 } else {
-                    metadata.lookup(item.title, ChannelEntity.KIND_MOVIE)
+                    metadata.lookupPlayed(item.title, ChannelEntity.KIND_MOVIE)
                 }
             }
             PlayerControls(

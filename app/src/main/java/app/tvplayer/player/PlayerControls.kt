@@ -191,6 +191,7 @@ fun PlayerControls(
                 seekable = seekable,
                 position = position,
                 duration = duration,
+                most = if (live) duration else controller.mediaEnd(),
                 behind = behind,
                 startClock = controller.vod?.catchupPlan?.startMs,
                 focusRequester = timelineFocus,
@@ -448,6 +449,8 @@ private fun Timeline(
     seekable: Boolean,
     position: Long,
     duration: Long,
+    /** How far along it can be moved to: less than [duration] for a past programme that's still on. */
+    most: Long,
     behind: Long,
     /** For catch-up: the programme's start, so the marker can show the time of day. */
     startClock: Long?,
@@ -501,7 +504,7 @@ private fun Timeline(
                     }
                     Key.DirectionRight -> {
                         jumped[0] = false
-                        pending = ((pending ?: position) + step).coerceIn(0, duration)
+                        pending = ((pending ?: position) + step).coerceIn(0, most.coerceIn(0, duration))
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -1072,7 +1075,7 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
 
     LaunchedEffect(item.url) {
         try {
-            val found = subtitles.search(item)
+            val found = subtitles.search(item, controller.frameRate)
             results = found
             message = if (found.isEmpty()) "OpenSubtitles has nothing for this in your language." else null
         } catch (e: Exception) {
