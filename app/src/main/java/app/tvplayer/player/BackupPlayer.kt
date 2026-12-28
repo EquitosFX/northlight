@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 
 /** A stream for the backup player: its address and headers, and where to start in it. */
@@ -136,6 +137,27 @@ private class BackupEngine(private val vlc: LibVLC, private val player: MediaPla
         player.media = opened
         player.play()
     }
+
+    private var chosen = false
+
+    /** The sound and subtitles chosen for this title, once its tracks are known (the first time it plays). */
+    fun choose(stream: BackupStream) {
+        if (chosen) return
+        chosen = true
+        stream.audioName?.let { name -> trackNamed(IMedia.Track.Type.Audio, name)?.let { id -> ask { it.setAudioTrack(id) } } }
+        val file = stream.subtitles.firstOrNull().takeIf { stream.showDownloaded }
+        when {
+            stream.subtitlesOff -> ask { it.setSpuTrack(-1) }
+            file != null -> ask { it.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(file), true) }
+            else -> stream.subtitleName?.let { name -> trackNamed(IMedia.Track.Type.Text, name)?.let { id -> ask { it.setSpuTrack(id) } } }
+        }
+    }
+
+    private fun trackNamed(type: Int, name: String): Int? = runCatching {
+        val opened = media ?: return null
+        if (name.isBlank()) return null
+        (0 until opened.trackCount).mapNotNull { opened.getTrack(it) }.firstOrNull { it.type == type && it.description == name }?.id
+    }.getOrNull()
 
     /**
      * Lets go of everything. Stopping waits for VLC's reading and decoding to finish, which on a dead
@@ -274,11 +296,17 @@ fun BackupPlayerLayer(
     DisposableEffect(engine) {
         if (engine == null) return@DisposableEffect onDispose { }
         if (layout != null) engine.ask { it.attachViews(layout, null, false, false) }
+        when (stream.fit) {
+            PictureFit.WHOLE -> Unit
+            PictureFit.ZOOM -> engine.ask { it.setVideoScale(MediaPlayer.ScaleType.SURFACE_FIT_SCREEN) }
+            PictureFit.STRETCH -> engine.ask { it.setVideoScale(MediaPlayer.ScaleType.SURFACE_FILL) }
+        }
         val listener = MediaPlayer.EventListener { event ->
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     if (stream.audioDelayMs != 0) engine.ask { it.setAudioDelay(stream.audioDelayMs * 1_000L) }
                     if (stream.subtitleDelayMs != 0) engine.ask { it.setSpuDelay(stream.subtitleDelayMs * 1_000L) }
+                    engine.choose(stream)
                     layout?.keepScreenOn = true
                     playing = true
                     hasPlayed = true
@@ -294,6 +322,10 @@ fun BackupPlayerLayer(
                 MediaPlayer.Event.Buffering -> if (event.buffering < 100f) state = "Buffering… ${event.buffering.toInt()}%"
                 // (Opened part-way in, it can say nought before it has got there.)
                 MediaPlayer.Event.TimeChanged -> if (event.timeChanged > 0) position = event.timeChanged
+                // Subtitles turned off for this title: VLC may choose some by itself as each turns up.
+                MediaPlayer.Event.ESAdded -> if (stream.subtitlesOff && event.esChangedType == IMedia.Track.Type.Text) {
+                    engine.ask { it.setSpuTrack(-1) }
+                }
                 MediaPlayer.Event.LengthChanged -> length = event.lengthChanged
                 MediaPlayer.Event.EncounteredError -> {
                     over = true
@@ -338,6 +370,10 @@ fun BackupPlayerLayer(
                     stream.referrer?.let { addOption(":http-referrer=$it") }
                     // (Opened a second time, it carries on from where the first got to.)
                     if (position > 0 && !stream.live) addOption(":start-time=${position / 1000}")
+                    language(stream.audioLanguage)?.let { addOption(":audio-language=$it") }
+                    if (!stream.subtitlesOff) language(stream.subtitleLanguage)?.let { addOption(":sub-language=$it") }
+                    // (Said here as well, or turning the video chip on puts it back to 1.5 seconds.)
+                    addOption(":network-caching=2000")
                     setHWDecoderEnabled(!software, false)
                 }
             }
@@ -516,6 +552,9 @@ fun BackupPlayerLayer(
         ) { Label(text = "BACKUP PLAYER", style = AppType.caption, color = colors.accent) }
     }
 }
+
+/** The plain language code VLC knows: "en" for "en-GB", null for none. */
+private fun language(tag: String?): String? = tag?.takeWhile { it.isLetter() }?.lowercase()?.takeIf { it.length in 2..3 && it != "und" }
 
 /** Which way the backup player ended up showing something, for the Speed report. */
 private fun notePicture(stream: BackupStream, software: Boolean) = app.tvplayer.ui.components.Timing.note(
