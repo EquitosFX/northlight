@@ -16,6 +16,7 @@ import app.tvplayer.core.channels.ChannelVariants
 import app.tvplayer.core.guide.ChannelRef
 import app.tvplayer.core.guide.EpgMatcher
 import app.tvplayer.core.guide.GuideChannel
+import app.tvplayer.core.guide.GuideSpool
 import app.tvplayer.core.guide.XmltvParser
 import app.tvplayer.core.playlist.M3uParser
 import app.tvplayer.core.playlist.RefreshRules
@@ -607,7 +608,7 @@ class PlaylistRepository(
         fetch(url) { input ->
             java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
         }
-        Downloaded(file, digest.digest().joinToString("") { "%02x".format(it) })
+        Downloaded(file, digest.hex())
     }.onFailure { file.delete() }
 
     /** What to do when an import can't get all of a playlist's lists. */
@@ -699,11 +700,6 @@ class PlaylistRepository(
     }
 
     /**
-     * Downloads every guide the playlist names, links guide channels to the playlist's channels,
-     * and stores programmes from a day ago to a week ahead for the channels that matched.
-     * Returns the number of programmes stored.
-     */
-    /**
      * Runs a background refresh at low priority, so the guide, menus and the channel playing get the
      * TV box first and the refresh takes what's left. (Blocking work only: it stays on this thread.)
      */
@@ -718,31 +714,52 @@ class PlaylistRepository(
         }
     }
 
+    /**
+     * Downloads every guide the playlist names, links guide channels to the playlist's channels,
+     * and stores programmes from a week ago to a week ahead for the channels that matched.
+     * Returns the number of programmes stored. If none of its guides can be read, everything stays as it was.
+     */
     private fun importGuide(playlist: PlaylistEntity): Int {
         val urls = playlist.guideUrls.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (urls.isEmpty()) return 0
         val began = android.os.SystemClock.uptimeMillis()
+        val id = playlist.id
         var unchanged = false
         // Downloaded to files first (when there's room), so an unchanged guide can be recognised and
         // left as it is: no reading it again and rewriting every programme, which is the slow part.
-        val files = downloadGuides(playlist, urls)
+        state.value = ImportState.Working(playlist.name, "TV guide", 0)
+        val files = roomyDir()?.let { downloadAll(it, "guide-$id", urls) }
         try {
+            val now = System.currentTimeMillis()
             val fingerprint = files?.let { guideFingerprint(playlist, it) }
-            if (fingerprint != null && playlist.programmeCount > 0 && guideMarks.getProperty("hash.${playlist.id}") == fingerprint) {
+            // (Stored again now and then even so: only a week ahead is kept of a guide that may say more.)
+            if (fingerprint != null && playlist.programmeCount > 0 && guideMarks.getProperty("hash.$id") == fingerprint &&
+                now - (mark("stored.$id") ?: 0L) in 0..GUIDE_KEPT_UNCHANGED
+            ) {
                 unchanged = true
-                guideMarks.setProperty("checked.${playlist.id}", System.currentTimeMillis().toString())
-                saveGuideMarks()
+                setMark("checked.$id", now)
+                setMark("failures.$id", null)
                 return playlist.programmeCount
             }
-            val stored = readGuide(playlist, urls, files?.map { it.first })
-            if (fingerprint != null) {
-                guideMarks.setProperty("hash.${playlist.id}", fingerprint)
-                guideMarks.remove("checked.${playlist.id}")
-                saveGuideMarks()
+            val (stored, problem) = try {
+                readGuide(playlist, urls, files)
+            } catch (e: Exception) {
+                guideFailed(id)
+                throw e
             }
+            if (problem != null) {
+                guideFailed(id)
+                if (urls.size == 1) throw problem
+                return stored
+            }
+            fingerprint?.let { guideMarks.setProperty("hash.$id", it) }
+            setMark("stored.$id", now)
+            setMark("checked.$id", null)
+            setMark("failures.$id", null)
             return stored
         } finally {
-            files?.forEach { it.first?.delete() }
+            saveGuideMarks()
+            files?.forEach { it.getOrNull()?.file?.delete() }
             // For Settings › Updates and diagnostics › Speed: everything else is slower while this runs.
             val took = (android.os.SystemClock.uptimeMillis() - began) / 1000
             val at = java.time.LocalTime.now().withNano(0).withSecond(0)
@@ -753,138 +770,184 @@ class PlaylistRepository(
         }
     }
 
+    /** Notes that a guide couldn't be had (all of it, or one of several), so it's tried again before long. */
+    private fun guideFailed(playlistId: Long) {
+        setMark("failures.$playlistId", (mark("failures.$playlistId") ?: 0L) + 1)
+        setMark("tried.$playlistId", System.currentTimeMillis())
+    }
+
     /**
-     * Downloads each of [playlist]'s guides to a file. Null when there isn't room (then the guides are read
-     * straight from the internet).
+     * One fingerprint for all of a playlist's guides, and for its channels as they're matched to them (not for
+     * when the playlist was last refreshed: that changes every day, and the channels mostly don't).
      */
-    private fun downloadGuides(playlist: PlaylistEntity, urls: List<String>): List<Pair<java.io.File?, String?>>? {
-        val dir = roomyDir() ?: return null
-        state.value = ImportState.Working(playlist.name, "TV guide", 0)
-        return downloadAll(dir, "guide-${playlist.id}", urls).map { result ->
-            // One broken guide out of several should not lose the others; a single one failing is an error.
-            if (urls.size == 1) result.getOrThrow()
-            result.getOrNull()?.let { it.file to it.hash } ?: (null to null)
-        }
+    private fun guideFingerprint(playlist: PlaylistEntity, files: List<Result<Downloaded>>): String? {
+        if (files.any { it.isFailure }) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        db.channels().matchRowsBlocking(playlist.id).map { "${it.variantKey}\t${it.name}\t${it.guideId}\n" }.sorted().forEach { digest.update(it.toByteArray()) }
+        db.refresh().guideMatchesBlocking(playlist.id).map { "${it.variantKey}\t${it.guideId}\n" }.distinct().sorted().forEach { digest.update(it.toByteArray()) }
+        return files.joinToString("|") { it.getOrThrow().hash } + "|channels:" + digest.hex()
     }
 
-    /** One fingerprint for all of a playlist's guides, and its channels as they were matched to them. */
-    private fun guideFingerprint(playlist: PlaylistEntity, files: List<Pair<java.io.File?, String?>>): String? {
-        if (files.any { it.second == null }) return null
-        return files.joinToString("|") { it.second.orEmpty() } + "|channels:" + (playlist.refreshedAt ?: 0L)
-    }
+    private fun java.security.MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 
-    /** Reads [playlist]'s guides into the database: from [files] where downloaded already, else from the internet. */
-    private fun readGuide(playlist: PlaylistEntity, urls: List<String>, files: List<java.io.File?>? = null): Int {
-        val channels = db.channels().matchRowsBlocking(playlist.id)
+    /** How many programmes were stored, and what went wrong if any of the guides couldn't be read to its end. */
+    private data class GuideRead(val stored: Int, val problem: Exception?)
+
+    /**
+     * Reads [playlist]'s guides (from [files] where there was room to download them, else from the internet)
+     * into the database. First they're read right through, the programmes to keep put aside in a file; then
+     * each channel's old programmes are swapped for its new ones, a few channels at a time, so favourites and
+     * places in films are saved in between. A guide that can't be read to its end changes nothing for the
+     * channels that still have something to show; if that's the only one, it's an error.
+     */
+    private fun readGuide(playlist: PlaylistEntity, urls: List<String>, files: List<Result<Downloaded>>?): GuideRead {
+        val id = playlist.id
+        val channels = db.channels().matchRowsBlocking(id)
         val now = System.currentTimeMillis()
         // A week of past programmes is kept, for catch-up.
         val keepFrom = now - 7 * DAY
         val keepTo = now + 7 * DAY
-        state.value = ImportState.Working(playlist.name, "TV guide", 0)
+        val hadBefore = db.refresh().programmeCountBlocking(id) > 0
 
-        val total = db.runInTransaction(
-            Callable {
-                db.programmes().deleteForPlaylistBlocking(playlist.id)
-                val matched = HashMap<String, String>() // variantKey -> guide channel id
-                val rows = ArrayList<ProgrammeEntity>(GUIDE_BATCH)
-                var stored = 0
+        val dir = guideDir?.takeIf { it.isDirectory || it.mkdirs() }
+        val aside = dir?.let { java.io.File(it, "guide-$id-rows.tmp") } ?: java.io.File.createTempFile("guide", ".tmp")
+        GuideSpool(aside).use { spool ->
+            val matched = HashMap<String, String>() // variantKey -> guide channel id
+            val chosen = LinkedHashMap<String, GuideSpool.Section>() // guide channel id -> whose programmes for it are used
+            val broken = ArrayList<Pair<Map<String, String>, GuideSpool.Section>>()
+            var problem: Exception? = null
 
-                fun flush() {
-                    if (rows.isEmpty()) return
-                    db.programmes().insertAllBlocking(rows.toList())
-                    stored += rows.size
-                    rows.clear()
-                    state.value = ImportState.Working(playlist.name, "TV guide", stored)
-                }
-
-                for ((index, url) in urls.withIndex()) {
-                    val guideChannels = ArrayList<GuideChannel>()
-                    var wanted: Set<String>? = null
-                    val file = files?.getOrNull(index)
-                    // Downloaded already but that guide failed: skip it, as reading it would fail again.
-                    if (files != null && file == null) continue
-                    try {
-                        val open: ((InputStream) -> Unit) -> Unit = { read ->
-                            if (file != null) file.inputStream().buffered(64 * 1024).use { read(it) } else fetch(url, read)
-                        }
-                        open { input ->
-                            XmltvParser.parse(
-                                input,
-                                onChannel = { guideChannels.add(it) },
-                                onProgramme = { programme ->
-                                    // Guides list their channels first, so matching happens once, at the first programme.
-                                    val ids = wanted ?: matchNew(channels, guideChannels, matched).also { wanted = it }
-                                    if (programme.channelId in ids &&
-                                        programme.stopMillis > keepFrom &&
-                                        programme.startMillis < keepTo
-                                    ) {
-                                        rows.add(
-                                            ProgrammeEntity(
-                                                playlistId = playlist.id,
-                                                channelGuideId = programme.channelId,
-                                                start = programme.startMillis,
-                                                stop = programme.stopMillis,
-                                                title = programme.title,
-                                                subTitle = programme.subTitle,
-                                                description = programme.description,
-                                                category = programme.categories.firstOrNull(),
-                                                season = programme.season,
-                                                episode = programme.episode,
-                                            ),
-                                        )
-                                        if (rows.size >= GUIDE_BATCH) flush()
-                                    }
-                                },
-                            )
-                        }
-                    } catch (e: Exception) {
-                        // One broken guide out of several should not lose the others.
-                        if (urls.size == 1) throw e
-                    }
-                    if (wanted == null) matchNew(channels, guideChannels, matched)
-                }
-                flush()
-
-                for (channel in channels) {
-                    db.channels().setEpgIdBlocking(playlist.id, channel.variantKey, matched[channel.variantKey])
-                }
-                db.playlists().getBlocking(playlist.id)?.let { current ->
-                    db.playlists().updateBlocking(
-                        current.copy(guideRefreshedAt = System.currentTimeMillis(), programmeCount = stored),
+            for ((index, url) in urls.withIndex()) {
+                val section = spool.section()
+                val guideChannels = ArrayList<GuideChannel>()
+                var found: Map<String, String>? = null
+                var wanted = emptySet<String>()
+                var listed = 0
+                val read: (InputStream) -> Unit = { input ->
+                    XmltvParser.parse(
+                        input,
+                        onChannel = { guideChannels.add(it) },
+                        onProgramme = { programme ->
+                            // Guides list their channels first, so matching happens once, at the first programme.
+                            if (found == null) found = matchNew(channels, guideChannels, matched).also { wanted = it.values.toHashSet() }
+                            listed++
+                            if (programme.channelId in wanted && programme.stopMillis > keepFrom && programme.startMillis < keepTo) section.add(programme)
+                        },
                     )
                 }
-                stored
-            },
-        )
-        return total
+                try {
+                    if (files != null) files[index].getOrThrow().file.inputStream().buffered(64 * 1024).use(read) else fetch(url, read)
+                    // (An empty guide where there was one before is a provider caught half-way through making it.)
+                    if (listed == 0 && hadBefore) throw IOException("The guide was empty.")
+                } catch (e: Exception) {
+                    // One broken guide out of several should not lose the others.
+                    problem = problem ?: e
+                    found?.let { broken += it to section }
+                    continue
+                }
+                matched += found ?: matchNew(channels, guideChannels, matched)
+                // (Two guides with the same channel: the first one's programmes, not both on top of each other.)
+                for (channel in section.channels) chosen.putIfAbsent(channel, section)
+                state.value = ImportState.Working(playlist.name, "TV guide", 0)
+            }
+
+            val before = db.refresh().guideMatchesBlocking(id).groupBy({ it.variantKey }, { it.epgId })
+            // What a broken guide did have is still used for channels with nothing (more) to show.
+            if (broken.isNotEmpty()) {
+                val showing = db.refresh().guideChannelsAfterBlocking(id, now).toHashSet()
+                for ((matches, section) in broken) for ((channel, guideId) in matches) {
+                    if (channel in matched || guideId in showing || before[channel].orEmpty().any { it in showing }) continue
+                    if (guideId !in section.channels) continue
+                    matched[channel] = guideId
+                    chosen.putIfAbsent(guideId, section)
+                }
+            }
+            if (chosen.isEmpty()) {
+                problem?.let { throw it }
+                if (hadBefore) throw IOException("It has nothing for this playlist's channels.")
+            }
+
+            // (Half stored, if Skyfall is closed on the way, isn't the guide its fingerprint says it was.)
+            guideMarks.remove("hash.$id")
+            saveGuideMarks()
+            var stored = 0
+            for (some in chosen.keys.chunked(GUIDE_CHANNELS)) {
+                if (id in removing.value) throw IOException("That playlist no longer exists.")
+                val rows = some.flatMap { channel -> chosen.getValue(channel).read(channel) }.map { it.toEntity(id) }
+                db.runInTransaction(
+                    Runnable {
+                        db.refresh().deleteProgrammesBlocking(id, some)
+                        rows.chunked(GUIDE_BATCH).forEach(db.programmes()::insertAllBlocking)
+                    },
+                )
+                stored += rows.size
+                state.value = ImportState.Working(playlist.name, "TV guide", stored)
+            }
+
+            // Only the channels whose match is different. With a guide missing, one it alone had stays as it was.
+            val changed = channels.map { it.variantKey }.filter { key ->
+                (key in matched || problem == null) && before[key].orEmpty().any { it != matched[key] }
+            }
+            for (some in changed.chunked(MATCH_BATCH)) {
+                db.runInTransaction(Runnable { some.forEach { db.channels().setEpgIdBlocking(id, it, matched[it]) } })
+            }
+
+            // Then what no channel uses any more; or, with a guide missing, only what's long over.
+            for (some in db.refresh().guideChannelsBlocking(id).filter { it !in chosen }.chunked(GUIDE_CHANNELS)) {
+                db.runInTransaction(
+                    Runnable {
+                        if (problem == null) db.refresh().deleteProgrammesBlocking(id, some) else db.refresh().deletePastBlocking(id, some, keepFrom)
+                    },
+                )
+            }
+            db.runInTransaction(
+                Runnable {
+                    db.playlists().getBlocking(id)?.let { current ->
+                        db.playlists().updateBlocking(
+                            current.copy(guideRefreshedAt = System.currentTimeMillis(), programmeCount = db.refresh().programmeCountBlocking(id)),
+                        )
+                    }
+                },
+            )
+            return GuideRead(stored, problem)
+        }
     }
 
+    private fun app.tvplayer.core.guide.GuideProgramme.toEntity(playlistId: Long) = ProgrammeEntity(
+        playlistId = playlistId,
+        channelGuideId = channelId,
+        start = startMillis,
+        stop = stopMillis,
+        title = title,
+        subTitle = subTitle,
+        description = description,
+        category = categories.firstOrNull(),
+        season = season,
+        episode = episode,
+    )
+
     /**
-     * Matches the channels not matched yet against one guide's channel list, records the matches in
-     * [matched], and returns the guide channel ids newly matched (the ones to keep programmes for).
+     * Matches the channels not matched yet (those not in [matched]) against one guide's channel list.
+     * Returns the guide channel newly found for each.
      * A guide with no channel list is matched on the playlist's own guide ids alone.
      */
     private fun matchNew(
         channels: List<MatchRow>,
         guideChannels: List<GuideChannel>,
-        matched: MutableMap<String, String>,
-    ): Set<String> {
+        matched: Map<String, String>,
+    ): Map<String, String> {
         val pending = channels.filter { it.variantKey !in matched }
-        val found = HashSet<String>()
+        val found = HashMap<String, String>()
         if (guideChannels.isEmpty()) {
             for (channel in pending) {
                 val id = channel.guideId?.takeIf { it.isNotBlank() } ?: continue
-                matched[channel.variantKey] = id
-                found.add(id)
+                found[channel.variantKey] = id
             }
             return found
         }
         val results = EpgMatcher.match(pending.map { ChannelRef(name = it.name, tvgId = it.guideId) }, guideChannels)
         pending.zip(results).forEach { (channel, match) ->
-            if (match != null) {
-                matched[channel.variantKey] = match.guideId
-                found.add(match.guideId)
-            }
+            if (match != null) found[channel.variantKey] = match.guideId
         }
         return found
     }
@@ -1001,6 +1064,11 @@ class PlaylistRepository(
         /** What the playlist had of each kind before, and the last row stored before this import's. */
         private var before = emptyMap<String, KindCount>()
         private var lastOldId = 0L
+        /**
+         * The guide channel each channel was matched to, by its name and own guide id. Channels still the same
+         * keep it, so the guide doesn't go blank between a refresh and its guide being read, or if it can't be.
+         */
+        private val matches = HashMap<Pair<String, String?>, String?>()
 
         private var reading = ChannelEntity.KIND_LIVE
         private val problems = LinkedHashMap<String, Exception>()
@@ -1013,6 +1081,10 @@ class PlaylistRepository(
         fun begin() {
             before = db.refresh().kindCountsBlocking(playlist.id).associateBy { it.kind }
             lastOldId = db.refresh().newestIdBlocking()
+            // (With no guide stored there's nothing to keep.)
+            if (missing != Missing.LEAVE_OUT && playlist.guideRefreshedAt != null && playlist.programmeCount > 0) {
+                db.refresh().guideMatchesBlocking(playlist.id).forEach { matches[it.variantKey to it.guideId] = it.epgId }
+            }
         }
 
         fun count(kind: String): Int = counts[kind] ?: 0
@@ -1113,6 +1185,7 @@ class PlaylistRepository(
             val isLive = kind == ChannelEntity.KIND_LIVE
             if (!isLive) dates.getOrPut(kind) { ArrayList() } += AddedDatesStore.key(kind, remoteId, url) to added
             val info = if (isLive) ChannelVariants.analyse(name) else null
+            val match = info?.key to guideId
             rows.add(
                 ChannelEntity(
                     playlistId = playlist.id,
@@ -1129,7 +1202,7 @@ class PlaylistRepository(
                     number = number,
                     guideId = guideId,
                     // Until a guide is imported, trust the playlist's own guide id.
-                    epgId = guideId?.takeIf { it.isNotBlank() },
+                    epgId = if (isLive && match in matches) matches[match] else guideId?.takeIf { it.isNotBlank() },
                     catchupDays = catchupDays,
                     catchupType = catchupType,
                     catchupSource = catchupSource,
@@ -1183,6 +1256,7 @@ class PlaylistRepository(
         }
 
     private companion object {
+        const val DAY = 86_400_000L
         const val BATCH_SIZE = 500
         val KINDS = listOf(ChannelEntity.KIND_LIVE, ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)
         val NAMES = mapOf(ChannelEntity.KIND_LIVE to "channels", ChannelEntity.KIND_MOVIE to "films", ChannelEntity.KIND_SERIES to "series")
@@ -1194,7 +1268,12 @@ class PlaylistRepository(
         /** Rows cleared at a time when removing a playlist. */
         const val REMOVE_BATCH = 20_000
         const val GUIDE_BATCH = 1000
-        const val DAY = 86_400_000L
+        /** Guide channels whose programmes are swapped in one go: about a tenth of a second's hold on the database. */
+        const val GUIDE_CHANNELS = 20
+        /** Channels matched to their guide channel in one go. */
+        const val MATCH_BATCH = 500
+        /** How long an unchanged guide is left as it is before being stored again. */
+        const val GUIDE_KEPT_UNCHANGED = 2 * DAY
         const val GUIDE_MAX_AGE = 12 * 3_600_000L
         const val USER_AGENT = "Northlight/0.1 (Android TV)"
     }

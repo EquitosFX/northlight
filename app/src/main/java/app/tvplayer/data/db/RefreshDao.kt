@@ -32,16 +32,24 @@ interface RefreshDao {
     )
     fun addedKeysBlocking(playlistId: Long, kind: String): List<AddedKeyRow>
 
-    /** The guide channel each live channel is matched to now, so a refresh can carry the matches over. */
-    @Query(
-        "SELECT variantKey, MAX(guideId) AS guideId, MAX(epgId) AS epgId FROM channels " +
-            "WHERE playlistId = :playlistId AND kind = 'live' AND epgId IS NOT NULL GROUP BY variantKey",
-    )
+    /**
+     * The guide channel each live channel is matched to now (null where none was found), by the channel's key
+     * and the playlist's own guide id for it, so a refresh can carry the matches over.
+     */
+    @Query("SELECT DISTINCT variantKey, guideId, epgId FROM channels WHERE playlistId = :playlistId AND kind = 'live'")
     fun guideMatchesBlocking(playlistId: Long): List<GuideMatch>
 
     /** Removes some guide channels' programmes, as their new ones are about to be stored. */
     @Query("DELETE FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds)")
     fun deleteProgrammesBlocking(playlistId: Long, guideIds: List<String>)
+
+    /** Removes some guide channels' programmes that ended before [before]. */
+    @Query("DELETE FROM programmes WHERE playlistId = :playlistId AND channelGuideId IN (:guideIds) AND stop <= :before")
+    fun deletePastBlocking(playlistId: Long, guideIds: List<String>, before: Long)
+
+    /** The guide channels with something still to come at [time] (from the index alone). */
+    @Query("SELECT DISTINCT channelGuideId FROM programmes WHERE playlistId = :playlistId AND start > :time")
+    fun guideChannelsAfterBlocking(playlistId: Long, time: Long): List<String>
 
     /** The guide channels a playlist has programmes for (answered from the index alone). */
     @Query("SELECT DISTINCT channelGuideId FROM programmes WHERE playlistId = :playlistId")
