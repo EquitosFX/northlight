@@ -55,7 +55,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: ${{ github.ref != 'refs/heads/main' }}
-    timeout-minutes: 75
+    # (About 45 in all. The measuring stops itself in time to say what it has: see speed-library.sh.)
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
 
@@ -89,7 +90,15 @@ jobs:
           target: google_apis
           disable-animations: false
           disk-size: 6000M
-          script: timeout 2700 bash .github/speed-library.sh
+          script: timeout -k 240 2520 bash .github/speed-library.sh || true
+
+      # Each number as noted, and the screen the long show's page was left on, to check by eye.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-library
+          path: lib.*
+          if-no-files-found: ignore
 
   # With a big playlist added: how long each screen takes to open, and how smoothly it moves.
   big-playlist:
