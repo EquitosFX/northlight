@@ -1447,6 +1447,10 @@ class LivePlayerController(
             }
             return
         }
+        val here = mediaPosition()
+        val forward = target > here
+        // As far as now in something that's still on: the channel itself. (What hasn't been shown yet can't be asked for.)
+        if (forward && plan.endMs > System.currentTimeMillis() && target >= shownSoFar(plan) - MINUTE) return skipPastEnd(shownSoFar(plan))
         val t = target.coerceIn(0, (plan.lengthMs - 5_000).coerceAtLeast(0))
         timeCatchup(CATCHUP_SKIP)
         val loaded = player.duration
@@ -1466,8 +1470,9 @@ class LivePlayerController(
         // Otherwise ask the server again from the new time. It works in whole minutes, so moving
         // forward rounds up and moving back rounds down: a skip never goes the wrong way.
         // Several presses in a row (5 min, 5 min, 5 min) make one request, once they stop.
-        val forward = t > mediaPosition()
         val from = (if (forward) ceilMinute(t) else t - t % MINUTE).coerceIn(0, (plan.lengthMs - MINUTE).coerceAtLeast(0))
+        // In its last minute there's no later one to ask for: that's the end of it.
+        if (forward && from <= here) return skipPastEnd(plan.lengthMs)
         forgetSkip()
         pendingCatchup = from
         catchupJob?.cancel()
@@ -1488,6 +1493,25 @@ class LivePlayerController(
             quietRetries = 0
             askedForRest = false
             restartCatchup(from, exact = null)
+        }
+    }
+
+    /**
+     * Skipped forward to the end of a past programme, or to now in one that's still on: on to what follows, as
+     * at its end. Only once the presses stop: a held button would carry on into whatever that is.
+     */
+    private fun skipPastEnd(end: Long) {
+        catchupJob?.cancel()
+        pendingCatchup = null
+        forgetSkip()
+        pendingSkip = end
+        lastSkipAt = android.os.SystemClock.uptimeMillis()
+        skipRunJob = scope.launch {
+            delay(CATCHUP_SETTLE_MILLIS)
+            pendingSkip = null
+            val item = vod ?: return@launch
+            cancelRecovery()
+            finished(item)
         }
     }
 
