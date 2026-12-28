@@ -7,7 +7,6 @@ import app.tvplayer.ui.components.AppButton
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -85,6 +84,9 @@ import app.tvplayer.data.MoviePick
 import app.tvplayer.data.WatchedTitles
 import app.tvplayer.data.db.VodRow
 import app.tvplayer.ui.components.EntryPoint
+import app.tvplayer.ui.components.Fade
+import app.tvplayer.ui.components.paintedVeil
+import app.tvplayer.ui.components.PageBack
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.LocalAutoFocus
@@ -177,7 +179,7 @@ fun MovieNightScreen(
         }
     }
 
-    BackHandler(enabled = state.step > 0 || state.picks != null || state.problem != null) {
+    PageBack(enabled = state.step > 0 || state.picks != null || state.problem != null) {
         holdFocus()
         when {
             state.picks != null || state.problem != null -> {
@@ -208,14 +210,14 @@ fun MovieNightScreen(
                     }
                 }
             }
+            // (Painted once and reused, rather than worked out over the whole screen on every frame.)
+            val ground = AppTheme.colors.groundBottom
             Box(
-                Modifier.fillMaxSize().background(
-                    Brush.horizontalGradient(0f to AppTheme.colors.groundBottom, 0.55f to AppTheme.colors.groundBottom.copy(alpha = 0.6f), 1f to Color.Transparent),
-                ),
-            )
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(0.45f to Color.Transparent, 1f to AppTheme.colors.groundBottom),
+                Modifier.fillMaxSize().paintedVeil(
+                    listOf(
+                        Fade(vertical = false, listOf(0f to ground, 0.55f to ground.copy(alpha = 0.6f), 1f to Color.Transparent)),
+                        Fade(vertical = true, listOf(0.45f to Color.Transparent, 1f to ground)),
+                    ),
                 ),
             )
         } else {
