@@ -10,6 +10,10 @@ import app.tvplayer.data.db.PlaylistEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -290,5 +294,36 @@ class RefreshTest {
         gate.countDown()
         assertTrue(finished() is ImportState.Failed)
         assertEquals("Test", db.playlists().getAllBlocking().single().name)
+    }
+
+    @Test fun aSeriesPageSharesTheEpisodesAlreadyOnTheirWay() {
+        goodProvider()
+        val id = add().id
+        val gate = java.util.concurrent.CountDownLatch(1)
+        answers["get_series_info"] = {
+            gate.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            """{"episodes":{"1":[{"id":"9","episode_num":1,"title":"Pilot"}]}}"""
+        }
+        val series = runBlocking { db.channels().seriesEntries(id) }
+        runBlocking {
+            // The highlight rests on it; then OK is pressed, which leaves the screen that was fetching ahead.
+            val resting = launch(Dispatchers.IO) { repo.readySeries(series[0]) }
+            delay(200)
+            resting.cancelAndJoin()
+            val page = async(Dispatchers.IO) { repo.seriesDetails(series[0]) }
+            delay(100)
+            gate.countDown()
+            assertEquals("Pilot", page.await().episodes.single().title)
+        }
+        assertEquals("Asked for once", 1, asked["get_series_info"])
+        assertEquals("Pilot", repo.cachedSeriesDetails(series[0])!!.episodes.single().title)
+
+        // A failure isn't kept, and only so many lists are.
+        answer("get_series_info", null)
+        assertTrue(runBlocking { runCatching { repo.seriesDetails(series[1]) } }.exceptionOrNull() is IOException)
+        answer("get_series_info", "{\"episodes\":[]}")
+        runBlocking { for (one in series.drop(1)) repo.readySeries(one) }
+        assertEquals(70, series.size)
+        assertEquals(40, series.count { repo.cachedSeriesDetails(it) != null })
     }
 }

@@ -40,6 +40,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.Callable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -208,7 +209,10 @@ class PlaylistRepository(
         // (The new details are saved with what they bring in, so if they don't work the old ones never left.)
         // The same provider's lists: any that won't load are a hiccup, and the edit fails as a whole. Another
         // provider's: what it hasn't got is left out, as for a new playlist (the old one's titles can't play).
-        importInto(new, if (hostOf(new.address) == hostOf(old.address)) Missing.FAIL else Missing.LEAVE_OUT)
+        val result = importInto(new, if (hostOf(new.address) == hostOf(old.address)) Missing.FAIL else Missing.LEAVE_OUT)
+        // (Episodes fetched before have the old details in their addresses.)
+        seriesCache.evictAll()
+        result
     }
 
     fun refresh(playlistId: Long) = runJob {
@@ -342,40 +346,56 @@ class PlaylistRepository(
         }
     }
 
-    /** Fetches a series' seasons and episodes from its Xtream Codes server. */
-    // A series' episode list, kept for half an hour so going back to a show doesn't ask the server again.
-    private val seriesCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, SeriesDetails>>()
+    /**
+     * The episode lists of the series last looked at, and when each was fetched: kept for half an hour, so
+     * going back to a show doesn't ask the server again. (Only so many: one is fetched for each series the
+     * highlight rests on, and a long one is a lot to hold.)
+     */
+    private val seriesCache = android.util.LruCache<String, Pair<Long, SeriesDetails>>(SERIES_KEPT)
+
+    /** Episode lists being fetched now, by the same key. */
+    private val seriesComing = HashMap<String, Deferred<SeriesDetails>>()
+
+    private fun seriesKey(series: VodRow) = "${series.playlistId}|${series.remoteId}|${series.name}"
 
     /** The episode list fetched last time this session (however long ago), to show while it's checked. */
-    fun cachedSeriesDetails(series: VodRow): SeriesDetails? =
-        seriesCache["${series.playlistId}|${series.remoteId}|${series.name}"]?.second
+    fun cachedSeriesDetails(series: VodRow): SeriesDetails? = seriesCache.get(seriesKey(series))?.second
 
-    private fun freshSeriesDetails(series: VodRow): SeriesDetails? =
-        seriesCache["${series.playlistId}|${series.remoteId}|${series.name}"]
-            ?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
-
+    /** A series' seasons and episodes, from its Xtream Codes server; [fresh] asks again even if they were fetched lately. */
     suspend fun seriesDetails(series: VodRow, fresh: Boolean = false): SeriesDetails {
-        if (!fresh) freshSeriesDetails(series)?.let { return it }
-        val key = "${series.playlistId}|${series.remoteId}|${series.name}"
-        // One at a time for a series: its page, opened while its episodes are already being fetched, waits for those.
-        return seriesLocks.getOrPut(key) { kotlinx.coroutines.sync.Mutex() }.withLock {
-            (if (fresh) null else freshSeriesDetails(series)) ?: loadSeriesDetails(series).also { seriesCache[key] = System.currentTimeMillis() to it }
+        if (!fresh) {
+            seriesCache.get(seriesKey(series))?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.let { return it.second }
         }
+        return seriesAsked(series).await()
     }
 
-    private val seriesLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    /**
+     * The fetch of [series]' episodes: the one already on its way, or a new one. It belongs to nobody in
+     * particular, so a page opened while its episodes are being fetched ahead gets those very ones, rather than
+     * their being thrown away with the screen that asked and asked for again.
+     */
+    private fun seriesAsked(series: VodRow): Deferred<SeriesDetails> = synchronized(seriesComing) {
+        val key = seriesKey(series)
+        seriesComing[key] ?: scope.async(Dispatchers.IO) {
+            try {
+                loadSeriesDetails(series).also { seriesCache.put(key, System.currentTimeMillis() to it) }
+            } finally {
+                synchronized(seriesComing) { seriesComing.remove(key) }
+            }
+        }.also { seriesComing[key] = it }
+    }
+
+    /** The last fetch ahead: the next waits for it, so moving along a row doesn't pile them up. */
+    @Volatile private var fetchingAhead: Deferred<SeriesDetails>? = null
 
     /** The highlight has rested on [series]: its episodes fetched, so its page opens with them there. */
     suspend fun readySeries(series: VodRow) {
         // (Only where the provider has them to ask for in one go.)
-        if (series.kind != ChannelEntity.KIND_SERIES || series.remoteId == null || cachedSeriesDetails(series) != null) return
-        try {
-            seriesDetails(series)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // (The page will ask again, and say if it can't.)
-        }
+        if (series.kind != ChannelEntity.KIND_SERIES || series.remoteId == null) return
+        fetchingAhead?.join()
+        if (cachedSeriesDetails(series) != null) return
+        // (If it fails, the page will ask again, and say if it can't.)
+        seriesAsked(series).also { fetchingAhead = it }.join()
     }
 
     private suspend fun loadSeriesDetails(series: VodRow): SeriesDetails = withContext(Dispatchers.IO) {
@@ -1292,6 +1312,7 @@ class PlaylistRepository(
 
     private companion object {
         const val DAY = 86_400_000L
+        const val SERIES_KEPT = 40
         const val BATCH_SIZE = 500
         val KINDS = listOf(ChannelEntity.KIND_LIVE, ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)
         val NAMES = mapOf(ChannelEntity.KIND_LIVE to "channels", ChannelEntity.KIND_MOVIE to "films", ChannelEntity.KIND_SERIES to "series")
