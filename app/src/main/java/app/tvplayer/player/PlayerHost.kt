@@ -59,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -235,7 +236,7 @@ fun PlayerHost(
                     else -> null
                 },
                 onMove = { by -> if (sound) controller.changeAudioDelay(by) else controller.changeSubtitleDelay(by) },
-                onPlayPause = { controller.togglePause() },
+                onMediaKey = { event -> mediaKey(event, controller) },
                 onDone = { controller.stopAdjusting() },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -283,6 +284,31 @@ fun PlayerHost(
             )
         }
     }
+}
+
+/**
+ * The remote's Play, Pause, Rewind and Forward keys (and Next and Previous, in a series), which do the same
+ * whatever's on the screen: over the picture, the controls, the channel list, or the menu with the small
+ * picture playing. True if it was one of them.
+ */
+internal fun mediaKey(event: KeyEvent, controller: LivePlayerController): Boolean {
+    val pressed = event.type == KeyEventType.KeyDown
+    val once = pressed && event.nativeKeyEvent.repeatCount == 0
+    val item = controller.vod
+    // Catch-up can only be asked for from a whole minute, so its quick skips are a minute.
+    val skip = if (item == null) LIVE_SKIP_MILLIS else if (item.catchup) CATCHUP_SKIP_MILLIS else SKIP_MILLIS
+    when (event.key) {
+        Key.MediaPlayPause -> if (once) controller.togglePause()
+        Key.MediaPlay -> if (once) controller.play()
+        Key.MediaPause -> if (once) controller.pause()
+        Key.MediaRewind -> if (pressed && (item != null || controller.liveSeekable || controller.canRewindIntoCatchup)) controller.seekBy(-skip)
+        Key.MediaFastForward -> if (pressed && (item != null || controller.liveSeekable)) controller.seekBy(skip)
+        // (Held, they ran through several episodes.)
+        Key.MediaNext -> if (item == null) return false else if (once) controller.skipEpisode(+1)
+        Key.MediaPrevious -> if (item == null) return false else if (once) controller.skipEpisode(-1)
+        else -> return false
+    }
+    return true
 }
 
 @Composable
@@ -371,6 +397,7 @@ private fun FullScreenLayer(
                     }
                     return@onKeyEvent true
                 }
+                if (mediaKey(event, controller)) return@onKeyEvent true
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val browsed = browsing
                 if (browsed != null) {
@@ -410,7 +437,8 @@ private fun FullScreenLayer(
                         if (!controller.lineup.isEmpty) listOpen = true
                         true
                     }
-                    Key.DirectionRight -> {
+                    // (Two presses, not one held: a recording skipped to its end by holding Right comes here.)
+                    Key.DirectionRight -> if (event.nativeKeyEvent.repeatCount > 0) true else {
                         val now = android.os.SystemClock.uptimeMillis()
                         val before = controller.previousChannel
                         if (now - lastRight[0] < AGAIN_MILLIS && before != null && controller.backToPrevious()) {
@@ -432,16 +460,9 @@ private fun FullScreenLayer(
                         if (before != null && controller.backToPrevious()) say("Back to ${before.name}")
                         true
                     }
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        controller.togglePause()
-                        true
-                    }
-                    Key.MediaRewind -> {
-                        if (controller.liveSeekable || controller.canRewindIntoCatchup) controller.seekBy(-30_000)
-                        true
-                    }
-                    Key.MediaFastForward -> {
-                        if (controller.liveSeekable) controller.seekBy(30_000)
+                    // The remote's Guide key, where it has one: the guide, as Back does.
+                    Key.Guide -> {
+                        if (event.nativeKeyEvent.repeatCount == 0) onMinimise()
                         true
                     }
                     else -> false
@@ -596,7 +617,9 @@ private fun VodLayer(
             .fillMaxSize()
             .focusRequester(focus)
             .onKeyEvent { event ->
-                if (busy || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (busy) return@onKeyEvent false
+                if (mediaKey(event, controller)) return@onKeyEvent true
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     // OK opens the controls (pause, skip, subtitles, audio, next episode).
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -608,25 +631,13 @@ private fun VodLayer(
                         }
                         true
                     }
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        controller.togglePause()
-                        true
-                    }
-                    Key.MediaNext -> {
-                        controller.skipEpisode(+1)
-                        true
-                    }
-                    Key.MediaPrevious -> {
-                        controller.skipEpisode(-1)
-                        true
-                    }
                     // Catch-up can only be asked for from a whole minute, so its quick skips are a minute.
-                    Key.DirectionLeft, Key.MediaRewind -> {
-                        controller.seekBy(if (item.catchup) -60_000L else -SKIP_MILLIS)
+                    Key.DirectionLeft -> {
+                        controller.seekBy(if (item.catchup) -CATCHUP_SKIP_MILLIS else -SKIP_MILLIS)
                         true
                     }
-                    Key.DirectionRight, Key.MediaFastForward -> {
-                        controller.seekBy(if (item.catchup) 60_000L else SKIP_MILLIS)
+                    Key.DirectionRight -> {
+                        controller.seekBy(if (item.catchup) CATCHUP_SKIP_MILLIS else SKIP_MILLIS)
                         true
                     }
                     Key.DirectionUp, Key.DirectionDown, Key.Info -> {
@@ -1040,6 +1051,7 @@ private fun ChannelListOverlay(
     Row(
         modifier = modifier
             .fillMaxHeight()
+            .onPreviewKeyEvent { event -> mediaKey(event, controller) }
             .background(Brush.horizontalGradient(listOf(Color.Transparent, colors.scrim, colors.scrim)))
             .padding(start = 60.dp, end = 32.dp, top = 24.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1237,6 +1249,8 @@ private const val NOTICE_MILLIS = 3_000L
 private const val AGAIN_MILLIS = 4_000L
 private const val LOADING_DELAY_MILLIS = 600L
 private const val SKIP_MILLIS = 10_000L
+private const val CATCHUP_SKIP_MILLIS = 60_000L
+private const val LIVE_SKIP_MILLIS = 30_000L
 
 private const val UP_NEXT_SECONDS = 10
 

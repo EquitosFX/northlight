@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -64,7 +65,8 @@ internal fun SyncBar(
     /** Null when there's nothing to put back. */
     onReset: (() -> Unit)?,
     onMove: (Int) -> Unit,
-    onPlayPause: () -> Unit,
+    /** The remote's Play, Pause, Rewind and Forward keys: true if it was one. */
+    onMediaKey: (KeyEvent) -> Boolean,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -85,15 +87,7 @@ internal fun SyncBar(
             .padding(top = 22.dp)
             .width(600.dp)
             .glass(colors.groundBottom, RoundedCornerShape(16.dp), solid = 0.8f)
-            .onPreviewKeyEvent { event ->
-                when (event.key) {
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        if (event.type == KeyEventType.KeyDown) onPlayPause()
-                        true
-                    }
-                    else -> false
-                }
-            }
+            .onPreviewKeyEvent { event -> onMediaKey(event) }
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

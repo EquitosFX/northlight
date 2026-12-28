@@ -1282,6 +1282,16 @@ class LivePlayerController(
         controlsToken++
     }
 
+    /** The remote's Play key: only ever plays. */
+    fun play() {
+        if (paused || status is PlaybackStatus.LiveIdle) togglePause()
+    }
+
+    /** The remote's Pause key: only ever pauses. */
+    fun pause() {
+        if (!paused && status !is PlaybackStatus.LiveIdle) togglePause()
+    }
+
     /** Whether live TV can be rewound and fast-forwarded right now. */
     val liveSeekable: Boolean
         get() = vod == null && (timeshiftActive || (player.isCurrentMediaItemSeekable && player.duration > 60_000))

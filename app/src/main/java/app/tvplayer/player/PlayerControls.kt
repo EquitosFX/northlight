@@ -171,8 +171,20 @@ fun PlayerControls(
         modifier = modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) touched++
-                false
+                val pressed = event.type == KeyEventType.KeyDown
+                if (pressed) touched++
+                when {
+                    mediaKey(event, controller) -> true
+                    // The remote's channel keys change channel from here too.
+                    live && (event.key == Key.ChannelUp || event.key == Key.ChannelDown) -> {
+                        if (pressed) {
+                            onHide()
+                            controller.zap(if (event.key == Key.ChannelUp) +1 else -1)
+                        }
+                        true
+                    }
+                    else -> false
+                }
             },
     ) {
         Column(
