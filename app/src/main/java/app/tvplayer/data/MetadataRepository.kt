@@ -163,6 +163,36 @@ class MetadataRepository(
         }
     }
 
+    /**
+     * A film is being played from its page, where these are its details. The player and Continue watching know
+     * it only by [title], without its year: kept under that too, so Home and the suggestions have the film that
+     * was watched, not the best known of the same name. (Apart from a title looked up by name, so a copy in the
+     * playlists that doesn't say its year keeps its own details.)
+     */
+    fun playedAs(title: String, info: MetadataEntity) {
+        if (!info.found) return
+        val key = playedKey(title)
+        if (recent.get(key)?.tmdbId == info.tmdbId) return
+        val entry = info.copy(cacheKey = key)
+        recent.put(key, entry)
+        keep(entry)
+    }
+
+    private fun playedKey(title: String) = "played|" + title.trim().lowercase()
+
+    /** [peek] for a title as the player and Continue watching have it. */
+    fun peekPlayed(title: String, kind: String): MetadataEntity? =
+        (if (kind == ChannelEntity.KIND_MOVIE) recent.get(playedKey(title)) else null) ?: peek(title, kind)
+
+    /** [lookup] for a title as the player and Continue watching have it: a film's details as they were on its page. */
+    suspend fun lookupPlayed(title: String, kind: String): MetadataEntity? =
+        (if (kind == ChannelEntity.KIND_MOVIE && hasKey()) played(title) else null) ?: lookup(title, kind)
+
+    private suspend fun played(title: String): MetadataEntity? {
+        val key = playedKey(title)
+        return recent.get(key) ?: withContext(Dispatchers.IO) { attempt { kept(key) }.getOrNull() }?.also { recent.put(key, it) }
+    }
+
     private suspend fun lookupStored(name: String, kind: String): MetadataEntity? = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
@@ -242,8 +272,12 @@ class MetadataRepository(
         val (title, year) = TitleCleaner.clean(name)
         synchronized(extras) { extras.setProperty("choice.${cacheKeyOf(type, title, year)}", tmdbId.toString()) }
         saveExtras()
-        recent.remove("$kind|$name")
-        return lookup(name, kind)
+        val before = recent.remove("$kind|$name")
+        val found = lookup(name, kind)
+        // Played already under the wrong details: Home has the right ones from now on too.
+        val playedTitle = before?.title?.takeIf { kind == ChannelEntity.KIND_MOVIE }
+        if (found != null && playedTitle != null && played(playedTitle)?.tmdbId == before.tmdbId) playedAs(playedTitle, found)
+        return found
     }
 
     suspend fun hasKey(): Boolean = settings.tmdbKey.first().isNotBlank()
@@ -454,7 +488,7 @@ class MetadataRepository(
         if (key.isEmpty() || watched.isEmpty()) return@withContext null
         val genre = FavouriteGenre.of(
             watched.take(12).mapNotNull { title ->
-                val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE) ?: return@mapNotNull null
+                val info = lookupPlayed(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE) ?: return@mapNotNull null
                 FavouriteGenre.Seen(title.isSeries, info.genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }, weight(title))
             },
         ) ?: return@withContext null
@@ -506,7 +540,7 @@ class MetadataRepository(
                 watched.take(titles * 2).map { title ->
                     async {
                         suggested[title]?.takeIf { it.playlists == playlists }?.found ?: run {
-                            val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
+                            val info = lookupPlayed(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
                             val id = info?.tmdbId ?: return@async null
                             val type = if (title.isSeries) "tv" else "movie"
                             try {
