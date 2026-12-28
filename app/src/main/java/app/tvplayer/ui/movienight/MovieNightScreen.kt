@@ -157,7 +157,7 @@ fun MovieNightScreen(
         state.problem = null
         scope.launch {
             try {
-                val found = metadata.movieNight(state.answers.toMap(), watched.recent.value, exclude = state.shown.toSet())
+                val found = metadata.movieNight(state.answers.toMap(), watched.recent.value, exclude = state.shown.toSet(), finished = watched.finishedUrls.value)
                 when {
                     found == null -> state.problem = "The Movie Night Quiz uses TMDB to find films and series. Add your free TMDB key in Settings › Online services."
                     found.isEmpty() && reroll -> state.problem = "That's everything in your playlists that fits those answers. Start again to try different ones."

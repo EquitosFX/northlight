@@ -366,26 +366,31 @@ class LibraryIndex private constructor(
 
     val size: Int get() = ids.size
 
-    /** Numbers of the titles matching [credits], in the credits' order, each once. */
-    fun find(credits: List<TmdbCredit>): List<Long> = credits.mapNotNullTo(LinkedHashSet(), ::match).toList()
-
-    /** The number of the title matching [credit], or null. */
-    fun match(credit: TmdbCredit): Long? {
+    /**
+     * Numbers of every copy of the title [credit] names (its other qualities and languages, a series listed
+     * episode by episode), in the playlists' order, [MOST_COPIES] at most; empty when there's none.
+     *
+     * Copies with the credit's own year come first in line; else those a year either side; else those with no
+     * year. Ones with no year join those with one only when no other film of the name has a different year.
+     */
+    fun matches(credit: TmdbCredit): List<Long> {
         val key = key(credit.mediaType, credit.title)
-        var i = keys.binarySearch(key)
-        if (i < 0) return null
-        while (i > 0 && keys[i - 1] == key) i--
-        var noYear: Long? = null
-        while (i < keys.size && keys[i] == key) {
-            val year = years[i].toInt()
-            if (year != 0 && credit.year != null) {
-                if (kotlin.math.abs(year - credit.year) <= 1) return ids[i]
-            } else if (noYear == null) {
-                noYear = ids[i]
-            }
-            i++
+        var from = keys.binarySearch(key)
+        if (from < 0) return emptyList()
+        while (from > 0 && keys[from - 1] == key) from--
+        var end = from
+        while (end < keys.size && keys[end] == key) end++
+        fun known(year: Int) = (from until end).any { years[it].toInt() == year }
+        // The year they go by: the credit's, a neighbouring one, or (the credit not saying) the first listed's.
+        val year = if (credit.year != null) {
+            intArrayOf(credit.year, credit.year - 1, credit.year + 1).firstOrNull(::known) ?: 0
+        } else {
+            years[from].toInt()
         }
-        return noYear
+        val alone = (from until end).all { years[it].toInt() == 0 || years[it].toInt() == year }
+        return (from until end).asSequence()
+            .filter { years[it].toInt() == year || (alone && years[it].toInt() == 0) }
+            .take(MOST_COPIES).map { ids[it] }.toList()
     }
 
     /** Written down for the next time Skyfall opens ([stamp] says which playlists it's of), rather than every name read again. */
@@ -431,6 +436,8 @@ class LibraryIndex private constructor(
 
     companion object {
         private const val FORMAT = 1
+
+        private const val MOST_COPIES = 16
 
         /** What [write] wrote, or null if it's of other playlists or can't be read. */
         fun read(bytes: ByteArray, stamp: String): LibraryIndex? = runCatching {

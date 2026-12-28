@@ -6,19 +6,25 @@ import app.tvplayer.core.tmdb.TmdbCredit
 import app.tvplayer.core.movienight.PickFacts
 import app.tvplayer.core.movienight.Found
 import app.tvplayer.core.movienight.MovieNight
+import app.tvplayer.core.tmdb.FavouriteGenre
 import app.tvplayer.core.tmdb.LibraryIndex
 import app.tvplayer.core.tmdb.TitleCleaner
 import app.tvplayer.core.tmdb.TmdbPerson
 import app.tvplayer.core.tmdb.TmdbParser
 import app.tvplayer.core.tmdb.TmdbUrls
+import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.data.db.AppDatabase
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.MetadataEntity
 import app.tvplayer.data.db.VodRow
+import app.tvplayer.ui.components.attempt
 import java.io.IOException
 import java.net.UnknownHostException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -96,7 +102,9 @@ class MetadataRepository(
         val text = runCatching {
             http.newCall(Request.Builder().url(app.tvplayer.core.extras.Omdb.url(imdb, omdb)).build()).execute().use { it.body?.string() }
         }.getOrNull() ?: return@withContext null
-        val found = app.tvplayer.core.extras.Omdb.parse(text) ?: app.tvplayer.core.extras.Ratings(null, null, null)
+        // (Turned down for now, say at its daily limit, isn't "no ratings": that's asked again next time.)
+        val found = app.tvplayer.core.extras.Omdb.parse(text)
+            ?: if (app.tvplayer.core.extras.Omdb.notKnown(text)) app.tvplayer.core.extras.Ratings(null, null, null) else return@withContext null
         extras.setProperty("ratings.$imdb", "${System.currentTimeMillis()}|${found.encode()}")
         saveExtras()
         found.takeIf { !it.isEmpty }
@@ -131,6 +139,62 @@ class MetadataRepository(
         recent.get("$kind|$name")?.takeIf { hasKey() }
             ?: lookupStored(name, kind)?.also { recent.put("$kind|$name", it) }
 
+    /**
+     * Details found but not in the database yet, by where they're kept. (A playlist or guide being refreshed
+     * holds up every other save until it's done: the screen has its answer meanwhile, and this holds it.)
+     */
+    private val unsaved = java.util.concurrent.ConcurrentHashMap<String, MetadataEntity>()
+    private val saving = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun kept(cacheKey: String): MetadataEntity? = unsaved[cacheKey] ?: db.metadata().get(cacheKey)
+
+    /** Saves [entry] without anyone waiting for it. */
+    private fun keep(entry: MetadataEntity) {
+        unsaved[entry.cacheKey] = entry
+        saving.launch {
+            // (The newest for this title, should there have been another since.)
+            val latest = unsaved[entry.cacheKey] ?: return@launch
+            try {
+                db.metadata().save(latest)
+            } catch (e: Exception) {
+                // (Not saved, say with the box full: looked up again another time.)
+            }
+            unsaved.remove(entry.cacheKey, latest)
+        }
+    }
+
+    /**
+     * A film is being played from its page, where these are its details. The player and Continue watching know
+     * it only by [title], without its year: kept under that too, so Home and the suggestions have the film that
+     * was watched, not the best known of the same name. (Apart from a title looked up by name, so a copy in the
+     * playlists that doesn't say its year keeps its own details.)
+     */
+    fun playedAs(title: String, info: MetadataEntity) {
+        if (!info.found) return
+        val key = playedKey(title)
+        if (recent.get(key)?.tmdbId == info.tmdbId) return
+        val entry = info.copy(cacheKey = key)
+        recent.put(key, entry)
+        // (Suggestions for the other film of this name aren't for this one.)
+        suggested.remove(WatchedTitle(title.trim(), isSeries = false))
+        keep(entry)
+    }
+
+    private fun playedKey(title: String) = "played|" + title.trim().lowercase()
+
+    /** [peek] for a title as the player and Continue watching have it. */
+    fun peekPlayed(title: String, kind: String): MetadataEntity? =
+        (if (kind == ChannelEntity.KIND_MOVIE) recent.get(playedKey(title)) else null) ?: peek(title, kind)
+
+    /** [lookup] for a title as the player and Continue watching have it: a film's details as they were on its page. */
+    suspend fun lookupPlayed(title: String, kind: String): MetadataEntity? =
+        (if (kind == ChannelEntity.KIND_MOVIE && hasKey()) played(title) else null) ?: lookup(title, kind)
+
+    private suspend fun played(title: String): MetadataEntity? {
+        val key = playedKey(title)
+        return recent.get(key) ?: withContext(Dispatchers.IO) { attempt { kept(key) }.getOrNull() }?.also { recent.put(key, it) }
+    }
+
     private suspend fun lookupStored(name: String, kind: String): MetadataEntity? = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
@@ -141,7 +205,7 @@ class MetadataRepository(
         // The viewer's own choice of which title this is (Wrong details? on its page).
         val chosen = synchronized(extras) { extras.getProperty("choice.$cacheKey") }?.toLongOrNull()
 
-        val cached = db.metadata().get(cacheKey)
+        val cached = kept(cacheKey)
         if (cached != null && (cached.found || cached.fetchedAt > now - RETRY_MISS_MILLIS) && (chosen == null || cached.tmdbId == chosen)) {
             return@withContext cached.takeIf { it.found }
         }
@@ -179,8 +243,10 @@ class MetadataRepository(
                     seasons = details.seasons,
                 )
             }
-            db.metadata().save(entry)
+            keep(entry)
             entry.takeIf { it.found }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -208,8 +274,12 @@ class MetadataRepository(
         val (title, year) = TitleCleaner.clean(name)
         synchronized(extras) { extras.setProperty("choice.${cacheKeyOf(type, title, year)}", tmdbId.toString()) }
         saveExtras()
-        recent.remove("$kind|$name")
-        return lookup(name, kind)
+        val before = recent.remove("$kind|$name")
+        val found = lookup(name, kind)
+        // Played already under the wrong details: Home has the right ones from now on too.
+        val playedTitle = before?.title?.takeIf { kind == ChannelEntity.KIND_MOVIE }
+        if (found != null && playedTitle != null && played(playedTitle)?.tmdbId == before?.tmdbId) playedAs(playedTitle, found)
+        return found
     }
 
     suspend fun hasKey(): Boolean = settings.tmdbKey.first().isNotBlank()
@@ -240,7 +310,7 @@ class MetadataRepository(
     // Kept between openings too (in the extras file), a title with no artwork included, so it's asked for
     // once. By films and series apart: TMDB numbers them separately, and the same number is two titles.
     private val logos = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val seasons = HashMap<Pair<Long, Int>, List<TmdbEpisode>>()
+    private val seasons = java.util.concurrent.ConcurrentHashMap<Pair<Long, Int>, List<TmdbEpisode>>()
 
     /** The series' name as artwork (its title logo), or null. Needs a TMDB key. */
     /** The title logo found earlier, without waiting. */
@@ -265,15 +335,16 @@ class MetadataRepository(
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
         // (Not answered, say with no network: nothing is remembered, so it's asked again next time.)
-        val answer = runCatching { get(TmdbUrls.images(if (isSeries) "tv" else "movie", tmdbId), key) }.getOrElse { return@withContext null }
-        val logo = runCatching { TmdbParser.parseLogo(answer) }.getOrNull()
+        val logo = runCatching { TmdbParser.parseLogo(get(TmdbUrls.images(if (isSeries) "tv" else "movie", tmdbId), key)) }
+            .getOrElse { return@withContext null }
         logos[name] = logo.orEmpty()
         synchronized(extras) { extras.setProperty(name, "${System.currentTimeMillis()}|${logo.orEmpty()}") }
         saveExtrasSoon()
         logo
     }
 
-    private val trailers = HashMap<Pair<Long, Boolean>, String?>()
+    /** Trailers asked for since Skyfall opened ("" for a title with none). */
+    private val trailers = java.util.concurrent.ConcurrentHashMap<Pair<Long, Boolean>, String>()
 
     /** For the walkthrough: a trailer as if TMDB had given it. */
     @androidx.annotation.VisibleForTesting
@@ -283,11 +354,13 @@ class MetadataRepository(
 
     /** The YouTube id of a film's or series' trailer, or null. Needs a TMDB key. */
     suspend fun trailer(tmdbId: Long, isSeries: Boolean): String? = withContext(Dispatchers.IO) {
-        if (trailers.containsKey(tmdbId to isSeries)) return@withContext trailers[tmdbId to isSeries]
+        trailers[tmdbId to isSeries]?.let { return@withContext it.ifEmpty { null } }
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext null
-        val found = runCatching { TmdbParser.parseTrailer(get(TmdbUrls.videos(if (isSeries) "tv" else "movie", tmdbId), key)) }.getOrNull()
-        trailers[tmdbId to isSeries] = found
+        // (Not answered: nothing is remembered, so it's asked again next time.)
+        val found = runCatching { TmdbParser.parseTrailer(get(TmdbUrls.videos(if (isSeries) "tv" else "movie", tmdbId), key)) }
+            .getOrElse { return@withContext null }
+        trailers[tmdbId to isSeries] = found.orEmpty()
         found
     }
 
@@ -301,8 +374,11 @@ class MetadataRepository(
         found
     }
 
-    /** Suggestions already worked out this session, by watched title. */
-    private val suggested = java.util.concurrent.ConcurrentHashMap<WatchedTitle, List<VodRow>>()
+    /** Titles found, and which playlists they're of: loaded again, a playlist gives every title a new number. */
+    private class Of<T>(val playlists: String, val found: T)
+
+    /** Suggestions already worked out this session, by watched title: each with all its copies, best first. */
+    private val suggested = java.util.concurrent.ConcurrentHashMap<WatchedTitle, Of<List<List<VodRow>>>>()
 
     /** The last suggestion rows, kept between runs so Home shows them at once while fresh ones are found. */
     private val savedSuggestions: java.io.File? = extrasFile?.parentFile?.resolve("home-suggestions.txt")
@@ -339,26 +415,33 @@ class MetadataRepository(
      * Films and series in the viewer's playlists that TMDB recommends for the ones they've watched,
      * one list per watched title (most recent first). Titles already watched are left out. Empty without a key.
      */
-    private val likeThis = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
-    @Volatile private var trendingCache: Triple<String, Long, List<VodRow>>? = null
+    private val likeThis = java.util.concurrent.ConcurrentHashMap<String, Of<List<VodRow>>>()
+    /** By kind: when it was asked, and what was found. */
+    private val trendingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Of<List<VodRow>>>>()
 
     /**
      * "Trending now" in Films or Series: what TMDB says is trending this week, from the playlists, in
      * TMDB's order. Kept for six hours. Empty without a TMDB key.
      */
     suspend fun trending(kind: String): List<VodRow> = withContext(Dispatchers.IO) {
-        trendingCache?.let { (k, at, rows) -> if (k == kind && System.currentTimeMillis() - at < 6 * 3_600_000L) return@withContext rows }
+        val playlists = libraryStamp()
+        trendingCache[kind]?.let { (at, kept) ->
+            if (kept.playlists == playlists && System.currentTimeMillis() - at < 6 * 3_600_000L) return@withContext kept.found
+        }
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext emptyList()
         val series = kind == ChannelEntity.KIND_SERIES
         val type = if (series) "tv" else "movie"
         val index = libraryIndex()
-        val found = (1..4).flatMap { page ->
-            runCatching { index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.trending(type, page), key), type)) }.getOrDefault(emptyList())
+        val pages = (1..4).mapNotNull { page ->
+            attempt { index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.trending(type, page), key), type)) }.getOrNull()
         }
+        // (TMDB couldn't be reached: nothing is remembered, so it's asked again next time.)
+        if (pages.isEmpty()) return@withContext emptyList()
+        val found = pages.flatten()
             .map { ChannelsRepository.asShow(it) }
             .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
-        trendingCache = Triple(kind, System.currentTimeMillis(), found)
+        trendingCache[kind] = System.currentTimeMillis() to Of(playlists, found)
         found
     }
 
@@ -366,24 +449,28 @@ class MetadataRepository(
      * Films (or series) like [row] that are in the playlists: TMDB's suggestions for it, best match first.
      * Empty without a TMDB key or when TMDB doesn't know it.
      */
-    suspend fun like(row: VodRow): List<VodRow> = withContext(Dispatchers.IO) {
+    suspend fun like(row: VodRow): List<VodRow> = likeOrNull(row).orEmpty()
+
+    /** [like], or null when TMDB couldn't be asked (which isn't remembered). */
+    private suspend fun likeOrNull(row: VodRow): List<VodRow>? = withContext(Dispatchers.IO) {
         val cacheKey = row.kind + "|" + row.name
-        likeThis[cacheKey]?.let { return@withContext it }
+        val playlists = libraryStamp()
+        likeThis[cacheKey]?.let { if (it.playlists == playlists) return@withContext it.found }
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext emptyList()
         val series = row.kind == ChannelEntity.KIND_SERIES
         val id = lookup(row.name, row.kind)?.tmdbId ?: return@withContext emptyList()
         val type = if (series) "tv" else "movie"
         val own = TitleCleaner.clean(row.name).first.lowercase().filter(Char::isLetterOrDigit)
-        val found = runCatching {
+        val found = attempt {
             libraryIndex().rows(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
-        }.getOrDefault(emptyList())
+        }.getOrElse { return@withContext null }
             .map { ChannelsRepository.asShow(it) }
             .filter { (it.kind == ChannelEntity.KIND_SERIES) == series }
             .filterNot { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) == own }
             .distinctBy { it.kind + it.name }
             .take(20)
-        likeThis[cacheKey] = found
+        likeThis[cacheKey] = Of(playlists, found)
         found
     }
 
@@ -391,69 +478,89 @@ class MetadataRepository(
      * The genre watched most (weighted by [weight], e.g. minutes watched) among [watched] titles, and
      * popular titles in it from the playlists that haven't been watched: "More crime for you".
      */
-    suspend fun genrePicks(watched: List<WatchedTitle>, weight: (WatchedTitle) -> Double): Pair<String, List<VodRow>>? = withContext(Dispatchers.IO) {
+    suspend fun genrePicks(
+        watched: List<WatchedTitle>,
+        /** Addresses of films watched to the end, left out in any copy. */
+        finished: Set<String> = emptySet(),
+        /** Titles Home's other rows suggest already, so this one brings different ones. */
+        shown: List<VodRow> = emptyList(),
+        weight: (WatchedTitle) -> Double,
+    ): Pair<String, List<VodRow>>? = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty() || watched.isEmpty()) return@withContext null
-        val scores = HashMap<String, Double>()
-        var films = 0.0
-        var shows = 0.0
-        for (title in watched.take(12)) {
-            val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE) ?: continue
-            val w = weight(title)
-            if (title.isSeries) shows += w else films += w
-            info.genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { scores[it] = (scores[it] ?: 0.0) + w }
-        }
-        val genre = scores.maxByOrNull { it.value }?.key ?: return@withContext null
-        val series = shows > films
-        val type = if (series) "tv" else "movie"
-        val genreId = TmdbUrls.genreId(genre, series) ?: return@withContext null
-        val seen = watched.map { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) }.toSet()
+        val genre = FavouriteGenre.of(
+            watched.take(12).mapNotNull { title ->
+                val info = lookupPlayed(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE) ?: return@mapNotNull null
+                FavouriteGenre.Seen(title.isSeries, info.genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }, weight(title))
+            },
+        ) ?: return@withContext null
+        val type = if (genre.isSeries) "tv" else "movie"
+        val seen = watched.map { seenKey(it.name, it.isSeries) }.toSet()
+        val elsewhere = shown.map { it.kind + VodVersions.key(it.name) }.toSet()
         val index = libraryIndex()
-        val found = (1..2).flatMap { page ->
-            runCatching { index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.discover(type, genreId, page), key), type)) }.getOrDefault(emptyList())
+        val found = LinkedHashMap<String, VodRow>()
+        for (page in 1..GENRE_PAGES) {
+            val copies = attempt { index.copies(TmdbParser.parseRecommendations(get(TmdbUrls.discover(type, genre.tmdbId, page), key), type)) }.getOrDefault(emptyList())
+            unwatched(copies, seen, finished).filterNot { it.kind + VodVersions.key(it.name) in elsewhere }.forEach { found.putIfAbsent(it.kind + it.name, it) }
+            if (found.size >= 20) break
         }
-            .map { ChannelsRepository.asShow(it) }
-            .filterNot { TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) in seen }
-            .distinctBy { it.kind + it.name }
-            .take(20)
-        if (found.size < 3) null else genre to found
+        if (found.size < 3) null else genre.name to found.values.take(20)
     }
 
-    suspend fun recommendations(watched: List<WatchedTitle>, titles: Int = 3): List<Pair<WatchedTitle, List<VodRow>>> =
+    /** How a title is known among those watched, whichever copy it is. */
+    private fun seenKey(name: String, series: Boolean) =
+        (if (series) "S" else "F") + TitleCleaner.clean(name).first.lowercase().filter(Char::isLetterOrDigit)
+
+    /**
+     * The best copy of each title in [copies] that hasn't been watched: not among those played lately
+     * ([seen], as [seenKey]), nor a film with any copy of it [finished]. (A series is made of episodes: one
+     * watched isn't the whole series.)
+     */
+    private fun unwatched(copies: List<List<VodRow>>, seen: Set<String>, finished: Set<String>): List<VodRow> =
+        copies.mapNotNull { of ->
+            val row = of.firstOrNull()?.let { ChannelsRepository.asShow(it) } ?: return@mapNotNull null
+            val series = row.kind == ChannelEntity.KIND_SERIES
+            row.takeIf { seenKey(row.name, series) !in seen && (series || of.none { it.url in finished }) }
+        }
+
+    suspend fun recommendations(
+        watched: List<WatchedTitle>,
+        titles: Int = 3,
+        /** Addresses of films watched to the end, left out in any copy. */
+        finished: Set<String> = emptySet(),
+    ): List<Pair<WatchedTitle, List<VodRow>>> =
         withContext(Dispatchers.IO) {
             val key = settings.tmdbKey.first().trim()
             if (key.isEmpty() || watched.isEmpty()) return@withContext emptyList()
-            val seen = watched.map { (if (it.isSeries) "S" else "F") + TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) }.toSet()
-            fun watchedAlready(row: VodRow): Boolean {
-                val k = (if (row.kind == ChannelEntity.KIND_SERIES) "S" else "F") + TitleCleaner.clean(row.name).first.lowercase().filter(Char::isLetterOrDigit)
-                return k in seen
-            }
+            val seen = watched.map { seenKey(it.name, it.isSeries) }.toSet()
             val started = android.os.SystemClock.uptimeMillis()
+            val playlists = libraryStamp()
             val index = libraryIndex()
             val indexed = android.os.SystemClock.uptimeMillis()
             // Every watched title looked up at once, rather than one after another.
             val found = kotlinx.coroutines.coroutineScope {
                 watched.take(titles * 2).map { title ->
                     async {
-                        suggested[title] ?: run {
-                            val info = lookup(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
+                        suggested[title]?.takeIf { it.playlists == playlists }?.found ?: run {
+                            val info = lookupPlayed(title.name, if (title.isSeries) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE)
                             val id = info?.tmdbId ?: return@async null
                             val type = if (title.isSeries) "tv" else "movie"
                             try {
-                                index.rows(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
+                                index.copies(TmdbParser.parseRecommendations(get(TmdbUrls.recommendations(type, id), key), type))
                             } catch (e: Exception) {
                                 return@async null
-                            }.also { suggested[title] = it }
+                            }.also { suggested[title] = Of(playlists, it) }
                         }
                     }
                 }.awaitAll()
             }
+            // (Nothing answered, say with no network: last time's rows stay, and stay saved.)
+            if (found.all { it == null }) return@withContext savedRecommendations()
             val shown = HashSet<Long>()
-            val rails = watched.take(titles * 2).zip(found).mapNotNull { (title, rows) ->
-                rows ?: return@mapNotNull null
+            val rails = watched.take(titles * 2).zip(found).mapNotNull { (title, copies) ->
+                copies ?: return@mapNotNull null
                 // Each suggestion appears once across the lists; M3U episodes collapse to their show.
-                val fresh = rows.map { ChannelsRepository.asShow(it) }
-                    .filterNot { watchedAlready(it) }
+                val fresh = unwatched(copies, seen, finished)
                     .distinctBy { it.kind + it.name }
                     .filter { shown.add(it.id) }
                 if (fresh.isEmpty()) null else title to fresh.take(20)
@@ -475,12 +582,14 @@ class MetadataRepository(
         count: Int = 6,
         /** Titles (by id) already offered, for "Show me others". */
         exclude: Set<Long> = emptySet(),
+        /** Addresses of films watched to the end, left out in any copy. */
+        finished: Set<String> = emptySet(),
     ): List<MoviePick>? =
         withContext(Dispatchers.IO) {
             val key = settings.tmdbKey.first().trim()
             if (key.isEmpty()) return@withContext null
             val index = libraryIndex()
-            val seen = watched.map { (if (it.isSeries) "tv" else "movie") + "|" + TitleCleaner.clean(it.name).first.lowercase().filter(Char::isLetterOrDigit) }.toSet()
+            val seen = watched.map { seenKey(it.name, it.isSeries) }.toSet()
             val base = MovieNight.criteria(answers)
             val chosen = LinkedHashMap<Long, Pair<VodRow, Found>>()
             for (criteria in MovieNight.relaxations(base)) {
@@ -496,14 +605,10 @@ class MetadataRepository(
                             emptyList()
                         }
                         if (results.isEmpty()) break
-                        val matches = results.map { index.match(TmdbCredit(it.title, it.year, type, null)) }
-                        val rows = titles(matches.filterNotNull().distinct()).associateBy { it.id }
+                        val copies = index.copies(results.map { TmdbCredit(it.title, it.year, type, null) })
                         results.forEachIndexed { order, item ->
-                            val row = matches[order]?.let(rows::get) ?: return@forEachIndexed
-                            val show = ChannelsRepository.asShow(row)
+                            val show = unwatched(listOf(copies[order]), seen, finished).firstOrNull() ?: return@forEachIndexed
                             if (show.id in exclude) return@forEachIndexed
-                            val watchedKey = type + "|" + TitleCleaner.clean(show.name).first.lowercase().filter(Char::isLetterOrDigit)
-                            if (watchedKey in seen) return@forEachIndexed
                             found += show to item
                         }
                         if (found.size >= count * 3) break
@@ -556,7 +661,7 @@ class MetadataRepository(
      * popular Christmas titles (with a key), then any whose name says Christmas. Worked out once a day.
      */
     suspend fun christmas(count: Int = 24): List<VodRow> = withContext(Dispatchers.IO) {
-        val stamp = java.time.LocalDate.now().toString() + "|" + db.channels().vodCount()
+        val stamp = java.time.LocalDate.now().toString() + "|" + libraryStamp()
         christmasFound?.let { (day, rows) -> if (day == stamp) return@withContext rows }
         val index = libraryIndex()
         val found = LinkedHashMap<String, VodRow>()
@@ -565,13 +670,14 @@ class MetadataRepository(
             if (found.size < count) found.putIfAbsent(show.kind + "|" + show.name.lowercase(), show)
         }
         val key = settings.tmdbKey.first().trim()
+        var answered = key.isEmpty()
         if (key.isNotEmpty()) {
             // Films and series in turn, a page at a time, most popular first.
             for (page in 1..CHRISTMAS_PAGES) {
                 var any = false
                 for (type in listOf("movie", "tv")) {
                     val results = try {
-                        MovieNight.parseDiscover(get(Christmas.discoverUrl(type, page), key), type)
+                        MovieNight.parseDiscover(get(Christmas.discoverUrl(type, page), key), type).also { answered = true }
                     } catch (e: Exception) {
                         emptyList()
                     }
@@ -582,16 +688,16 @@ class MetadataRepository(
             }
         }
         if (found.size < count) {
-            titles(index.festive.take(FESTIVE_LOOKED_AT)).forEach(::add)
+            index.festiveRows().forEach(::add)
         }
-        found.values.toList().also { christmasFound = stamp to it }
+        // (With TMDB out of reach, only these for now: asked again next time.)
+        found.values.toList().also { if (answered) christmasFound = stamp to it }
     }
 
     /** The playlists' own titles whose names say Christmas ("Elf", "A Christmas Carol"), for the Holiday Collection. */
     suspend fun christmasInPlaylists(count: Int = 30): List<VodRow> = withContext(Dispatchers.IO) {
-        titles(libraryIndex().festive.take(FESTIVE_LOOKED_AT)).asSequence()
-            .map { ChannelsRepository.asShow(it) }
-            .distinctBy { it.kind + "|" + app.tvplayer.core.vod.VodVersions.key(it.name) }
+        libraryIndex().festiveRows().asSequence()
+            .distinctBy { it.kind + "|" + VodVersions.key(it.name) }
             .take(count)
             .toList()
     }
@@ -599,6 +705,8 @@ class MetadataRepository(
     private val shelvesFound = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Map<String, List<VodRow>>>>()
     /** The playlists' newest title number when each kind's rows were found, so a playlist reload is noticed. */
     private val shelvesFoundAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** When each kind's rows were last worked out in this run. */
+    private val shelvesWorkedOutAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun shelvesFile(kind: String): java.io.File? = extrasFile?.parentFile?.resolve("shelves-$kind.txt")
 
@@ -643,7 +751,7 @@ class MetadataRepository(
         // One at a time per kind: the background warm-up and the page opening can ask together.
         shelfLocks.getOrPut(kind) { kotlinx.coroutines.sync.Mutex() }.withLock {
             val newest = db.channels().newestId()
-            shelvesFound[kind]?.takeIf { System.currentTimeMillis() - it.first < JUST_WORKED_OUT_MS && shelvesFoundAt[kind] == newest }
+            shelvesFound[kind]?.takeIf { System.currentTimeMillis() - (shelvesWorkedOutAt[kind] ?: 0L) < JUST_WORKED_OUT_MS && shelvesFoundAt[kind] == newest }
                 ?.let { return@withContext it.second }
             workOutShelves(kind, because, recent)
         }
@@ -670,6 +778,9 @@ class MetadataRepository(
         val found = java.util.concurrent.ConcurrentHashMap<String, List<VodRow>>()
         val gate = kotlinx.coroutines.sync.Semaphore(4)
         val failures = java.util.concurrent.atomic.AtomicInteger()
+        /** Rows TMDB gave no answer at all for. */
+        val unanswered = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val becauseUnanswered = java.util.concurrent.atomic.AtomicBoolean()
         kotlinx.coroutines.coroutineScope {
             shelves.map { shelf ->
                 async {
@@ -678,27 +789,30 @@ class MetadataRepository(
                             async {
                                 gate.withPermit {
                                     val asks = if (url.contains("/tv")) "tv" else if (documentaries) "movie" else type
-                                    runCatching { index.rows(TmdbParser.parseRecommendations(get(url, key), asks)) }
-                                        .onFailure { failures.incrementAndGet() }.getOrDefault(emptyList())
+                                    attempt { index.rows(TmdbParser.parseRecommendations(get(url, key), asks)) }
+                                        .onFailure { failures.incrementAndGet() }.getOrNull()
                                 }
                             }
-                        }.awaitAll().flatten()
-                        app.tvplayer.core.tmdb.Shelves.Source.BECAUSE -> because?.let { runCatching { like(it) }.getOrNull() }.orEmpty()
+                        }.awaitAll().also { pages -> if (pages.all { it == null }) unanswered += shelf.id }.filterNotNull().flatten()
+                        app.tvplayer.core.tmdb.Shelves.Source.BECAUSE -> because?.let { title ->
+                            attempt { likeOrNull(title) }.getOrNull().also { if (it == null) becauseUnanswered.set(true) }
+                        }.orEmpty()
                         app.tvplayer.core.tmdb.Shelves.Source.RECENT -> recent
                         app.tvplayer.core.tmdb.Shelves.Source.FOUR_K -> if (documentaries) emptyList() else
-                            db.channels().fourK(kind).filter { app.tvplayer.core.vod.VodVersions.quality(it.name) == 4 }
+                            db.channels().fourK(kind).filter { VodVersions.quality(it.name) == 4 }
                     }.map { ChannelsRepository.asShow(it) }.filter { documentaries || (it.kind == ChannelEntity.KIND_SERIES) == series }
                 }
             }.awaitAll()
         }
-        var filled = app.tvplayer.core.tmdb.Shelves.fill(shelves, found) { app.tvplayer.core.vod.VodVersions.key(it.name) }
-        // TMDB unreachable: keep last time's charts rather than losing them.
-        val tmdbIds = shelves.filter { it.source == app.tvplayer.core.tmdb.Shelves.Source.TMDB }.map { it.id }
-        val previous = savedShelves(kind)?.second
-        if (key.isNotEmpty() && previous != null && tmdbIds.all { filled[it].isNullOrEmpty() } && tmdbIds.any { !previous[it].isNullOrEmpty() }) {
-            filled = filled.mapValues { (id, rows) -> if (id in tmdbIds) previous[id].orEmpty() else rows }
+        // A row TMDB couldn't be reached for keeps last time's titles rather than losing them.
+        if (unanswered.isNotEmpty()) {
+            val previous = savedShelves(kind)?.second.orEmpty()
+            for (id in unanswered) found[id] = previous[id].orEmpty()
         }
-        val now = System.currentTimeMillis()
+        val filled = app.tvplayer.core.tmdb.Shelves.fill(shelves, found) { VodVersions.key(it.name) }
+        shelvesWorkedOutAt[kind] = System.currentTimeMillis()
+        // (And the rows are dated so that they're worked out again in an hour, not kept for their usual twelve.)
+        val now = System.currentTimeMillis() - if (unanswered.isEmpty() && !becauseUnanswered.get()) 0L else SHELVES_RETRY_EARLIER_MS
         shelvesFound[kind] = now to filled
         shelvesFoundAt[kind] = db.channels().newestId()
         runCatching {
@@ -713,8 +827,11 @@ class MetadataRepository(
     /** One build of the library index at a time: Home's rows, Trending and "Films like" all ask for it at once. */
     private val indexLock = kotlinx.coroutines.sync.Mutex()
 
+    /** Changes whenever the films and series do. */
+    private suspend fun libraryStamp(): String = "${db.channels().vodCount()}|${db.channels().newestId()}"
+
     private suspend fun libraryIndex(): LibraryIndex = indexLock.withLock {
-        val stamp = "${db.channels().vodCount()}|${db.channels().newestId()}"
+        val stamp = libraryStamp()
         index?.let { (of, it) -> if (of == stamp) return@withLock it }
         val started = android.os.SystemClock.uptimeMillis()
         withContext(Dispatchers.IO) {
@@ -753,8 +870,23 @@ class MetadataRepository(
         }
     }
 
-    /** The playlists' own films and series matching [credits], in their order. */
-    private suspend fun LibraryIndex.rows(credits: List<TmdbCredit>): List<VodRow> = titles(find(credits))
+    /** The playlists' copies of each of [credits], best first (English at the best quality); empty for one they haven't got. */
+    private suspend fun LibraryIndex.copies(credits: List<TmdbCredit>): List<List<VodRow>> {
+        val ids = credits.map { matches(it) }
+        val rows = titles(ids.flatten().distinct()).associateBy { it.id }
+        return ids.map { copies -> VodVersions.best(copies.mapNotNull(rows::get)) { it.name } }
+    }
+
+    /** The playlists' own films and series matching [credits], in their order, each once and as its best copy. */
+    private suspend fun LibraryIndex.rows(credits: List<TmdbCredit>): List<VodRow> =
+        copies(credits).mapNotNull { it.firstOrNull() }.distinctBy { it.id }
+
+    /** The playlists' titles whose names say Christmas, as shows and films, each as its best copy. */
+    private suspend fun LibraryIndex.festiveRows(): List<VodRow> {
+        val rows = titles(festive.take(FESTIVE_LOOKED_AT)).map { ChannelsRepository.asShow(it) }
+        val best = rows.groupBy { it.kind }.values.flatMap { of -> VodVersions.gather(of) { it.name }.map { (first, _) -> first.id } }.toSet()
+        return rows.filter { it.id in best }
+    }
 
     /** Titles by number, in the order asked for. */
     private suspend fun titles(ids: List<Long>): List<VodRow> {
@@ -795,8 +927,14 @@ class MetadataRepository(
         /** Rows worked out this recently are handed straight to a second asker. */
         const val JUST_WORKED_OUT_MS = 60_000L
 
+        /** The library's rows are worked out again after twelve hours; this much sooner when TMDB couldn't be reached. */
+        const val SHELVES_RETRY_EARLIER_MS = 11 * 3_600_000L
+
         /** A title TMDB didn't know is tried again after a week. */
         const val RETRY_MISS_MILLIS = 7 * 86_400_000L
+
+        /** Pages of a genre's titles checked for Home's "More ... for you", at most. */
+        const val GENRE_PAGES = 3
 
         const val TITLES_AT_A_TIME = 4_000
 

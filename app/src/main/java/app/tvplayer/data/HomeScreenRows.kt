@@ -14,6 +14,8 @@ import app.tvplayer.R
 import app.tvplayer.data.db.HistoryEntity
 import app.tvplayer.data.db.ProgressEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
@@ -26,21 +28,46 @@ import java.security.MessageDigest
 class HomeScreenRows(private val context: Context) {
     private val prefs = context.getSharedPreferences("home_rows", Context.MODE_PRIVATE)
 
+    private val oneAtATime = Mutex()
+
     suspend fun update(progress: List<ProgressEntity>, recent: List<HistoryEntity>) = withContext(Dispatchers.IO) {
-        runCatching { updateContinueWatching(progress) }
-        runCatching { updateChannelRow(recent) }
+        oneAtATime.withLock {
+            runCatching { updateContinueWatching(progress) }
+            runCatching { updateChannelRow(recent) }
+        }
+        Unit
+    }
+
+    /**
+     * Writes a row unless it already says [content]: each is taken down and put back an item at a time, some
+     * forty calls to the TV's home screen for the two, on every opening and after every film. Still written
+     * once a day, in case the home screen has lost it. [write] says whether all of it went in.
+     */
+    private fun ifChanged(row: String, content: List<Any?>, write: () -> Boolean) {
+        val now = System.currentTimeMillis()
+        val print = code(content.joinToString("\n"))
+        if (prefs.getString(WRITTEN + row, null) == print && now - prefs.getLong(WRITTEN_AT + row, 0) in 0 until DAY_MILLIS) return
+        prefs.edit().remove(WRITTEN + row).apply()
+        if (write()) prefs.edit().putString(WRITTEN + row, print).putLong(WRITTEN_AT + row, now).apply()
     }
 
     /** The stream address behind a home-screen code, if it's still known. */
     fun addressFor(code: String): String? = prefs.getString(LINK + code, null)
 
     private fun updateContinueWatching(progress: List<ProgressEntity>) {
+        val shown = progress.filter { it.durationMs > 0 }.take(MAX_ITEMS)
+        // (To the minute: it's a bar an inch long.)
+        val content = shown.flatMap { listOf(it.url, it.title, it.positionMs / 60_000, it.durationMs, it.poster) }
+        ifChanged("continue", content) { writeContinueWatching(shown) }
+    }
+
+    private fun writeContinueWatching(shown: List<ProgressEntity>): Boolean {
         val resolver = context.contentResolver
         prefs.getStringSet(WATCH_NEXT, emptySet()).orEmpty().forEach { id ->
             id.toLongOrNull()?.let { runCatching { resolver.delete(TvContractCompat.buildWatchNextProgramUri(it), null, null) } }
         }
         val editor = prefs.edit()
-        val ids = progress.filter { it.durationMs > 0 }.take(MAX_ITEMS).mapNotNull { saved ->
+        val ids = shown.mapNotNull { saved ->
             val code = code(saved.url)
             editor.putString(LINK + code, saved.url)
             val episode = EPISODE.containsMatchIn(saved.title)
@@ -58,6 +85,7 @@ class HomeScreenRows(private val context: Context) {
             resolver.insert(TvContractCompat.WatchNextPrograms.CONTENT_URI, program.toContentValues())?.let { ContentUris.parseId(it).toString() }
         }
         editor.putStringSet(WATCH_NEXT, ids.toSet()).apply()
+        return ids.size == shown.size
     }
 
     private fun updateChannelRow(recent: List<HistoryEntity>) {
@@ -77,8 +105,15 @@ class HomeScreenRows(private val context: Context) {
             prefs.edit().putLong(CHANNEL, channelId).apply()
             runCatching { TvContractCompat.requestChannelBrowsable(context, channelId) }
         }
+        val shown = recent.take(MAX_ITEMS)
+        // (The row's own number is part of it: one made again starts empty.)
+        val content = listOf<Any?>(channelId) + shown.flatMap { listOf(it.key, it.name, it.number, it.logo) }
+        ifChanged("channels", content) { writeChannels(helper, channelId, shown) }
+    }
+
+    private fun writeChannels(helper: PreviewChannelHelper, channelId: Long, shown: List<HistoryEntity>): Boolean {
         context.contentResolver.delete(TvContractCompat.buildPreviewProgramsUriForChannel(channelId), null, null)
-        recent.take(MAX_ITEMS).forEach { channel ->
+        return shown.map { channel ->
             val program = PreviewProgram.Builder()
                 .setChannelId(channelId)
                 .setType(TvContractCompat.PreviewPrograms.TYPE_CHANNEL)
@@ -89,8 +124,8 @@ class HomeScreenRows(private val context: Context) {
                 .setInternalProviderId(channel.key)
                 .apply { channel.logo?.let { setPosterArtUri(Uri.parse(it)) } }
                 .build()
-            helper.publishPreviewProgram(program)
-        }
+            helper.publishPreviewProgram(program) >= 0
+        }.all { it }
     }
 
     private fun code(url: String): String =
@@ -101,6 +136,9 @@ class HomeScreenRows(private val context: Context) {
         private const val WATCH_NEXT = "watch_next"
         private const val CHANNEL = "channel"
         private const val LINK = "link_"
+        private const val WRITTEN = "written_"
+        private const val WRITTEN_AT = "written_at_"
+        private const val DAY_MILLIS = 86_400_000L
         private const val MAX_ITEMS = 12
         private val EPISODE = Regex(""" · S\d+ ?E\d+""")
     }

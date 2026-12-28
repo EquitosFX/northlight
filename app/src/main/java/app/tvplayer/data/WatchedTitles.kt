@@ -24,15 +24,22 @@ class WatchedTitles(context: Context) {
         val name = if (isSeries) playerTitle.substringBefore(" · ").trim() else playerTitle.trim()
         if (name.isEmpty()) return
         // The episode last played, so the series page can offer to resume it or play the next one.
-        if (isSeries && url != null) prefs.edit().putString(LAST_EPISODE + name.lowercase(), url).apply()
+        if (isSeries && url != null) {
+            prefs.edit().putString(LAST_EPISODE + name.lowercase(), url).putLong(LAST_EPISODE_AT + name.lowercase(), System.currentTimeMillis()).apply()
+        }
         val entry = WatchedTitle(name, isSeries)
         val list = (listOf(entry) + state.value.filterNot { it.name.equals(name, ignoreCase = true) && it.isSeries == isSeries })
             .take(MAX)
+        if (list == state.value) return
         state.value = list
         prefs.edit().putString(KEY, list.joinToString("\n") { (if (it.isSeries) "S" else "F") + "\t" + it.name.replace('\n', ' ') }).apply()
     }
 
-    private val finishedState = MutableStateFlow(prefs.getStringSet(FINISHED, emptySet()).orEmpty().toSet())
+    /** What's been watched to the end, the longest ago first. (Kept as a set until now, which forgot the order: those come first, as they are.) */
+    private var finishedOrder: List<String> = prefs.getString(FINISHED_ORDER, null)?.lines()?.filter { it.isNotEmpty() }
+        ?: prefs.getStringSet(FINISHED, emptySet()).orEmpty().toList()
+
+    private val finishedState = MutableStateFlow(finishedOrder.toSet())
 
     /** Films and episodes watched to the end (or marked as watched), by address: for the ticks on posters. */
     val finishedUrls: StateFlow<Set<String>> = finishedState.asStateFlow()
@@ -41,11 +48,13 @@ class WatchedTitles(context: Context) {
     fun finished(url: String) = mark(url, true)
 
     /** Ticks a film or episode as watched, or takes the tick off. */
+    @Synchronized
     fun mark(url: String, watched: Boolean) {
-        val current = finishedState.value
-        val set = if (watched) (current.toList().takeLast(MAX_FINISHED - 1) + url).toSet() else current - url
-        finishedState.value = set
-        prefs.edit().putStringSet(FINISHED, set).apply()
+        val others = finishedOrder - url
+        // (Past the most that are kept, the ones watched longest ago go.)
+        finishedOrder = if (watched) others.takeLast(MAX_FINISHED - 1) + url else others
+        finishedState.value = finishedOrder.toSet()
+        prefs.edit().putString(FINISHED_ORDER, finishedOrder.joinToString("\n")).remove(FINISHED).apply()
     }
 
     fun isFinished(url: String): Boolean = url in finishedState.value
@@ -57,15 +66,15 @@ class WatchedTitles(context: Context) {
     fun addWatchTime(playerTitle: String, millis: Long) {
         if (millis <= 0) return
         val isSeries = EPISODE.containsMatchIn(playerTitle)
-        val name = (if (isSeries) playerTitle.substringBefore(" · ") else playerTitle).trim().lowercase()
+        val name = (if (isSeries) playerTitle.substringBefore(" · ") else playerTitle).trim()
         if (name.isEmpty()) return
-        val key = TIME + (if (isSeries) "S|" else "F|") + name
+        val key = timeKey(name, isSeries)
         prefs.edit().putLong(key, prefs.getLong(key, 0) + millis).putLong(LAST_AT + key, System.currentTimeMillis()).apply()
     }
 
     /** Minutes watched of [title], and when it was last watched (0 if never timed). */
     fun watchTime(title: WatchedTitle): Pair<Long, Long> {
-        val key = TIME + (if (title.isSeries) "S|" else "F|") + title.name.trim().lowercase()
+        val key = timeKey(title.name, title.isSeries)
         return prefs.getLong(key, 0) / 60_000 to prefs.getLong(LAST_AT + key, 0)
     }
 
@@ -76,17 +85,29 @@ class WatchedTitles(context: Context) {
      */
     fun ranked(): List<WatchedTitle> {
         val now = System.currentTimeMillis()
-        val list = state.value
-        return list.withIndex().sortedByDescending { (index, title) ->
-            val (minutes, at) = watchTime(title)
-            val days = if (at > 0) (now - at) / 86_400_000.0 else index * 2.0
-            val engaged = if (minutes > 0) minutes.toDouble() else 10.0
-            engaged * Math.pow(0.5, days / 14.0)
-        }.map { it.value }
+        return state.value.withIndex().map { (index, title) -> title to weight(title, now, daysIfNeverTimed = index * 2.0) }
+            .sortedByDescending { it.second }.map { it.first }
     }
+
+    /**
+     * How much [title] counts for suggestions: the minutes spent watching it, halving every fortnight since. One
+     * never timed (from before watch time was kept) counts as ten; one closed again within the minute, as next to
+     * nothing.
+     */
+    fun weight(title: WatchedTitle, now: Long = System.currentTimeMillis(), daysIfNeverTimed: Double = 14.0): Double {
+        val key = timeKey(title.name, title.isSeries)
+        val at = prefs.getLong(LAST_AT + key, 0)
+        if (at <= 0) return 10.0 * Math.pow(0.5, daysIfNeverTimed / 14.0)
+        return prefs.getLong(key, 0) / 60_000.0 * Math.pow(0.5, (now - at) / 86_400_000.0 / 14.0)
+    }
+
+    private fun timeKey(name: String, isSeries: Boolean) = TIME + (if (isSeries) "S|" else "F|") + name.trim().lowercase()
 
     /** The address of the episode of [show] played last, if any. */
     fun lastEpisode(show: String): String? = prefs.getString(LAST_EPISODE + show.trim().lowercase(), null)
+
+    /** When that was (0 if it was before Skyfall noted the time). */
+    fun lastEpisodeAt(show: String): Long = prefs.getLong(LAST_EPISODE_AT + show.trim().lowercase(), 0)
 
     private fun read(): List<WatchedTitle> =
         prefs.getString(KEY, null).orEmpty().lines().mapNotNull { line ->
@@ -97,9 +118,11 @@ class WatchedTitles(context: Context) {
     private companion object {
         const val KEY = "titles"
         const val LAST_EPISODE = "last_episode|"
+        const val LAST_EPISODE_AT = "last_at|"
         const val TIME = "time|"
         const val LAST_AT = "at|"
         const val FINISHED = "finished"
+        const val FINISHED_ORDER = "finished_order"
         const val MAX_FINISHED = 2_000
         const val MAX = 30
         val EPISODE = Regex(""" · S\d+ ?E\d+""")
