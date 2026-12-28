@@ -24,7 +24,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import app.tvplayer.data.db.ProgrammeEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Read-only access to the live channels and their TV guide, for the player and the guide screen. */
@@ -528,6 +531,7 @@ class ChannelsRepository(
         /** How many matches are read before quality copies and episodes are gathered up. */
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
+        private const val NAMES_AT_A_TIME = 4_000
 
         /** How many titles' versions are remembered from outside the categories, and when memory is short. */
         private const val VERSIONS_KEPT = 2_000
@@ -606,25 +610,56 @@ class ChannelsRepository(
         VodVersions.giveBack()
     }
 
-    /** Every name, condensed for matching (see [SearchText]), kept until a playlist changes. */
-    private class SearchIndex(val stamp: app.tvplayer.data.db.LiveStamp, val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
+    /**
+     * Every name, condensed for matching (see [SearchText]), kept until a playlist changes. (A TV guide
+     * downloaded again changes no names, so it isn't made again for that.)
+     */
+    private class SearchIndex(val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
 
-    @Volatile private var searchIndex: SearchIndex? = null
+    @Volatile private var searchIndex: Pair<Long, SearchIndex>? = null
+    private val searchIndexing = Mutex()
 
-    private fun searchIndex(): SearchIndex {
-        val stamp = db.playlists().stampBlocking()
-        searchIndex?.let { if (it.stamp == stamp) return it }
-        val rows = db.channels().searchNamesBlocking()
-        val built = SearchIndex(
-            stamp = stamp,
-            ids = LongArray(rows.size) { rows[it].id },
-            // Live channels first, then films, then series, as results are listed.
-            kinds = ByteArray(rows.size) { when (rows[it].kind) { ChannelEntity.KIND_LIVE -> 0; ChannelEntity.KIND_MOVIE -> 1; else -> 2 } },
-            names = Array(rows.size) { SearchText.condense(rows[it].name) },
-            raw = Array(rows.size) { rows[it].name },
-        )
-        searchIndex = built
-        return built
+    private suspend fun searchIndex(): SearchIndex {
+        val stamp = currentStamp()
+        searchIndex?.let { (at, index) -> if (at == stamp) return index }
+        // One at a time: whoever else asks waits for the one being made, rather than starting another.
+        return searchIndexing.withLock {
+            val now = currentStamp()
+            searchIndex?.let { (at, index) -> if (at == now) return index }
+            // Out of date (its numbers are gone), and as large as the new one: let go before that's made.
+            searchIndex = null
+            // Finished even if the search that asked has been typed over: the next letter's needs it just the
+            // same, and would only start again.
+            withContext(NonCancellable) {
+                unbroken(::currentStamp) { readNames() }.also { searchIndex = it }.second
+            }
+        }
+    }
+
+    /** Read a few thousand at a time, in the order they were stored, straight into the index's lists. */
+    private fun readNames(): SearchIndex {
+        var ids = LongArray(NAMES_AT_A_TIME)
+        var kinds = ByteArray(NAMES_AT_A_TIME)
+        val names = ArrayList<String>()
+        val raw = ArrayList<String>()
+        var after = 0L
+        while (true) {
+            val page = db.channels().searchNamesBlocking(after, NAMES_AT_A_TIME)
+            if (raw.size + page.size > ids.size) {
+                ids = ids.copyOf(ids.size * 2)
+                kinds = kinds.copyOf(kinds.size * 2)
+            }
+            for (row in page) {
+                ids[raw.size] = row.id
+                // Live channels first, then films, then series, as results are listed.
+                kinds[raw.size] = when (row.kind) { ChannelEntity.KIND_LIVE -> 0; ChannelEntity.KIND_MOVIE -> 1; else -> 2 }
+                names += SearchText.condense(row.name)
+                raw += row.name
+            }
+            if (page.size < NAMES_AT_A_TIME) break
+            after = page.last().id
+        }
+        return SearchIndex(ids.copyOf(raw.size), kinds.copyOf(raw.size), names.toTypedArray(), raw.toTypedArray())
     }
 
     /** Gets the names ready for searching in the background, so the first search is quick. */

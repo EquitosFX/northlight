@@ -213,9 +213,12 @@ interface ChannelDao {
     )
     suspend fun search(pattern: String): List<VodRow>
 
-    /** Every name, for searching in memory (see ChannelsRepository.search). In the order they were stored. */
-    @Query("SELECT id, kind, name FROM channels ORDER BY id")
-    fun searchNamesBlocking(): List<SearchName>
+    /**
+     * Every name, for searching in memory (see ChannelsRepository.search), in the order they were stored. By the
+     * page: Android gives a long answer 2 MB at a time, and starts it from the beginning again for each.
+     */
+    @Query("SELECT id, kind, name FROM channels WHERE id > :after ORDER BY id LIMIT :limit")
+    fun searchNamesBlocking(after: Long, limit: Int): List<SearchName>
 
     @Query("SELECT id, kind, name, remoteId FROM channels WHERE id > :after AND kind IN ('movie', 'series') ORDER BY id LIMIT :limit")
     suspend fun titleNames(after: Long, limit: Int): List<TitleName>
