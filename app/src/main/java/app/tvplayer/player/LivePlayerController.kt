@@ -190,6 +190,10 @@ class LivePlayerController(
             val replacement = next.copy(alternatives = item.alternatives.drop(1))
             queue = queue.map { if (it.url == item.url) replacement else it }
             vod = replacement
+            attempt = 0
+            quietRetries = 0
+            shortEnds = 0
+            askedForRest = false
             clearTrouble()
             status = PlaybackStatus.Loading
             startVod(replacement, at)
@@ -1021,6 +1025,8 @@ class LivePlayerController(
         savedPlace = null
         playedUrl = null
         quietRetries = 0
+        shortEnds = 0
+        askedForRest = false
         backupAsked = false
         status = PlaybackStatus.Loading
         controlsToken++
@@ -2024,7 +2030,8 @@ class LivePlayerController(
             }
             NextStep.MoveOn -> {
                 player.stop()
-                fail()
+                // The rest of a past programme couldn't be had: what he's seen is all there is.
+                if (askedForRest && !begun && item.alternatives.isEmpty()) finished(item) else fail()
             }
         }
     }
@@ -2044,6 +2051,81 @@ class LivePlayerController(
             if (working) saysOnline = true
             saysOnline && !working
         }.getOrDefault(false)
+    }
+
+    /** How much of a past programme there is by now: all of it, unless it's still on. */
+    private fun shownSoFar(plan: CatchupPlan): Long = minOf(plan.lengthMs, System.currentTimeMillis() - plan.startMs)
+
+    /** How far along what's playing can be moved to. */
+    fun mediaEnd(): Long = vod?.catchupPlan?.let(::shownSoFar) ?: mediaDuration()
+
+    /** How many times running a past programme has ended within a minute of being asked for. */
+    private var shortEnds = 0
+
+    /**
+     * A past programme that has run out well before its end. Of one that's still on, a provider may send only
+     * what there was when it was asked: there's more by now. Or it closed the stream early. True when it's
+     * been seen to, false when that really is all there is.
+     */
+    private fun cutShort(item: VodItem): Boolean {
+        val plan = item.catchupPlan ?: return false
+        val at = mediaPosition()
+        if (shownSoFar(plan) - at <= REST_WORTH_MILLIS) return false
+        // (Always at least a minute further on than the last time, so this comes to an end.)
+        if (at - catchupOffset >= MINUTE) {
+            shortEnds = 0
+            quietRetries = 0
+            askedForRest = true
+            restartCatchup(at - at % MINUTE, exact = null)
+            return true
+        }
+        // The rest was hardly anything: that's all of it.
+        if (askedForRest) return false
+        shortEnds++
+        if (shortEnds > SHORT_ENDS) {
+            if (item.alternatives.isEmpty()) return false
+            player.stop()
+            fail()
+        } else {
+            recover()
+        }
+        return true
+    }
+
+    /** A film, episode or past programme has come to its end: nothing to resume, and on to what follows. */
+    private fun finished(item: VodItem) {
+        progressJob?.cancel()
+        stallJob?.cancel()
+        scope.launch {
+            channels.clearProgress(item.url)
+            leaveNextEpisode(item)
+        }
+        val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
+        val carryOn = catchupNext
+        if (next == null && item.catchup && carryOn != null) {
+            // A catch-up programme that's finished: on to the next one, or back to live.
+            status = PlaybackStatus.Loading
+            carryOnJob?.cancel()
+            carryOnJob = scope.launch {
+                app.tvplayer.ui.components.attempt { carryOn(item) }.onFailure {
+                    // (Skipped past the end, it's still going.)
+                    player.stop()
+                    status = PlaybackStatus.Finished
+                }
+            }
+        } else if (next == null) {
+            status = PlaybackStatus.Finished
+        } else {
+            readyNext()
+            upNextJob?.cancel()
+            upNextJob = scope.launch {
+                for (seconds in UP_NEXT_SECONDS downTo 1) {
+                    status = PlaybackStatus.UpNext(next.title, seconds)
+                    delay(1_000)
+                }
+                autoNext()
+            }
+        }
     }
 
     /** What's on [channel] now, for the channel list. */
@@ -3139,32 +3221,7 @@ class LivePlayerController(
                 Player.STATE_ENDED -> {
                     val item = vod
                     if (item != null) {
-                        // A film that reaches its end is done: nothing to resume.
-                        progressJob?.cancel()
-                        stallJob?.cancel()
-                        scope.launch {
-                            channels.clearProgress(item.url)
-                            leaveNextEpisode(item)
-                        }
-                        val next = queue.getOrNull(queue.indexOfFirst { it.url == item.url } + 1)
-                        val carryOn = catchupNext
-                        if (next == null && item.catchup && carryOn != null) {
-                            // A catch-up programme that's finished: on to the next one, or back to live.
-                            status = PlaybackStatus.Loading
-                            carryOnJob = scope.launch { app.tvplayer.ui.components.attempt { carryOn(item) }.onFailure { status = PlaybackStatus.Finished } }
-                        } else if (next == null) {
-                            status = PlaybackStatus.Finished
-                        } else {
-                            readyNext()
-                            upNextJob?.cancel()
-                            upNextJob = scope.launch {
-                                for (seconds in UP_NEXT_SECONDS downTo 1) {
-                                    status = PlaybackStatus.UpNext(next.title, seconds)
-                                    delay(1_000)
-                                }
-                                autoNext()
-                            }
-                        }
+                        if (!cutShort(item)) finished(item)
                     } else {
                         // A live stream should never end; the server has dropped it.
                         recover()
@@ -3319,6 +3376,10 @@ class LivePlayerController(
         /** Further behind live than this, there's time to wait for a stream that has stopped. */
         const val BEHIND_MILLIS = 20_000L
         const val RECORDING_CHECK_MILLIS = 250L
+
+        /** A past programme that stops with more than this still to come hasn't really finished. */
+        const val REST_WORTH_MILLIS = 90_000L
+        const val SHORT_ENDS = 2
         const val COMING_IN_MILLIS = 10_000L
 
         /** How far behind the newest recorded slice "live" plays, so it never runs dry. */
