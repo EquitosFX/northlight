@@ -817,8 +817,6 @@ class LivePlayerController(
             scope.launch { settings.decodeSurround.collect { audioDelay.decodeSurround = it } }
             scope.launch { settings.backupPlayer.collect { backupAllowed = it } }
             scope.launch { settings.askStillWatching.collect { askStillWatching = it } }
-            scope.launch { settings.soundLanguage.collect { soundLanguage = it } }
-            scope.launch { settings.subtitlesShown.collect { subtitlesShown = it } }
             scope.launch { settings.liveIdleHours.collect { liveIdleHours = it } }
             // Follows the setting, whether it's changed here or in Settings › Player.
             scope.launch {
@@ -873,6 +871,28 @@ class LivePlayerController(
 
     init {
         scope.launch { channels.favouriteKeys.collect { favourites = it } }
+        // (Not left until the player is made: the first thing played would start before they were known.)
+        scope.launch {
+            settings.soundLanguage.collect {
+                soundLanguage = it
+                languagesChanged()
+            }
+        }
+        scope.launch {
+            settings.subtitlesShown.collect {
+                subtitlesShown = it
+                languagesChanged()
+            }
+        }
+    }
+
+    /** The languages chosen in Settings, for what's already playing too. (A track chosen by hand stays.) */
+    private fun languagesChanged() {
+        if (tracksFor == null || !made.isInitialized()) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(soundLanguage.ifEmpty { null })
+            .setPreferredTextLanguage(subtitlesShown.ifEmpty { null })
+            .build()
     }
 
     fun toggleFavourite(channel: LineupChannel) {
