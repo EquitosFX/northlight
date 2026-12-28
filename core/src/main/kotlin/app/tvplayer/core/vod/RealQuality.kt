@@ -17,11 +17,24 @@ object RealQuality {
     /**
      * [items] best picture first: by the height each was seen playing at where known, otherwise by what
      * its name claims; ties keep their order.
+     *
+     * Before the picture come two things that matter more. A copy taller than [most] (the tallest picture
+     * the box can show) goes after every copy it can show: a 4K film stutters or stays black on a 1080p box,
+     * though it's still there to fall back on or choose. Then copies go by [group], lowest first: an
+     * English copy is wanted before a sharper one in French.
      */
-    fun <T> order(items: List<T>, seen: (T) -> Int?, claimedRank: (T) -> Int): List<T> =
+    fun <T> order(items: List<T>, seen: (T) -> Int?, claimedRank: (T) -> Int, most: Int = Int.MAX_VALUE, group: (T) -> Int = { 0 }): List<T> =
         items.withIndex()
-            .sortedWith(compareByDescending<IndexedValue<T>> { bucket(seen(it.value) ?: claimedHeight(claimedRank(it.value))) }.thenBy { it.index })
-            .map { it.value }
+            .map { Ranked(it.value, it.index, bucket(seen(it.value) ?: claimedHeight(claimedRank(it.value))), group(it.value)) }
+            .sortedWith(
+                compareBy<Ranked<T>> { it.height > most }
+                    .thenBy { it.group }
+                    .thenByDescending { it.height }
+                    .thenBy { it.index },
+            )
+            .map { it.item }
+
+    private class Ranked<T>(val item: T, val index: Int, val height: Int, val group: Int)
 
     /** Heights grouped as the labels people know (2160, 1080, 720, 480…), so 1072 and 1080 count the same. */
     private fun bucket(height: Int): Int = when {

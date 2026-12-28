@@ -78,6 +78,7 @@ import app.tvplayer.data.db.VodRow
 import app.tvplayer.player.VodItem
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.LocalAutoFocus
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
@@ -243,12 +244,9 @@ fun VodScreen(
         state.group = list.first().groupName
         state.groupChosen = true
     }
-    // A series the highlight has rested on: its episodes fetched, so its page opens with them there.
-    LaunchedEffect(state.resting?.id) {
-        val row = state.resting ?: return@LaunchedEffect
-        delay(REST_MILLIS)
-        playlists.readySeries(row)
-    }
+    ReadyRestingSeries(state, playlists)
+    // Worked out before a film's page is opened, whose copies are put in order by it.
+    LaunchedEffect(Unit) { TallestPicture.find(context) }
     if (libraryView && !state.showGrid) {
         LibraryView(
             kind = kind,
@@ -588,6 +586,19 @@ fun VodScreen(
     }
 }
 
+/**
+ * A series the highlight has rested on: its episodes fetched, so its page opens with them there. (On its own,
+ * so that a step along a row runs this again and not the whole screen.)
+ */
+@Composable
+private fun ReadyRestingSeries(state: VodBrowseState, playlists: PlaylistRepository) {
+    LaunchedEffect(state.resting?.id) {
+        val row = state.resting ?: return@LaunchedEffect
+        delay(REST_MILLIS)
+        playlists.readySeries(row)
+    }
+}
+
 /** "Added today", "Added yesterday", "Added 3 days ago", then "Added 12 Nov". */
 private fun addedText(seconds: Long): String {
     val zone = java.time.ZoneId.systemDefault()
@@ -698,7 +709,7 @@ private fun posterFromTmdb(row: VodRow): String? {
     val lookup = LocalPosterLookup.current
     val found by produceState<String?>(initialValue = null, row.id) {
         app.tvplayer.ui.components.PictureStats.lookedUp.incrementAndGet()
-        value = runCatching { lookup(row) }.getOrNull()
+        value = attempt { lookup(row) }.getOrNull()
     }
     return found
 }

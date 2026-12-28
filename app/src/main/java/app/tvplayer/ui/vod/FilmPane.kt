@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.MyListRepository
 import app.tvplayer.ui.components.EntryPoint
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.components.fadeIntoBackground
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -83,15 +84,19 @@ internal fun FilmPane(
     val watchKey = "movie|${film.name.trim().lowercase()}"
     val watchlist by (myList?.watchlist ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val saved = watchlist.any { it.key == watchKey }
-    // Every version of this film (qualities, languages, providers), best first: English at the best quality.
-    // Best picture first: what each version was seen playing at, where it has played, before what its name says.
-    fun bestFirst(list: List<VodRow>) = app.tvplayer.core.vod.RealQuality.order(
+    // Every version of this film (qualities, languages, providers), best first: English (or with no language
+    // marked) before other languages, then the best picture: what each version was seen playing at, where it has
+    // played, before what its name says. Copies in 4K go last on a box that can't show it.
+    fun bestFirst(list: List<VodRow>, tallest: Int) = app.tvplayer.core.vod.RealQuality.order(
         list,
         { app.tvplayer.data.SeenQuality.heightOf(context, it.url) },
         { app.tvplayer.core.vod.VodVersions.quality(it.name) },
+        most = tallest,
+        group = { if (app.tvplayer.core.vod.VodVersions.english(it.name) == 0) 1 else 0 },
     )
-    val versions by produceState(initialValue = bestFirst(channels.versionsKnown(film).ifEmpty { listOf(film) }), film.id) {
-        value = bestFirst(runCatching { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) })
+    val versions by produceState(initialValue = bestFirst(channels.versionsKnown(film).ifEmpty { listOf(film) }, TallestPicture.known), film.id) {
+        val tallest = TallestPicture.find(context)
+        value = bestFirst(attempt { channels.versionsOf(film) }.getOrDefault(listOf(film)).ifEmpty { listOf(film) }, tallest)
     }
     // Part-watched in any version: the latest, which is also the version Resume plays.
     val progress by produceState<ProgressEntity?>(initialValue = versions.mapNotNull { channels.knownPlace(it.url) }.maxByOrNull { it.updatedAt }, versions) {

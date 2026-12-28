@@ -19,6 +19,7 @@ import app.tvplayer.data.MetadataRepository
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.VodRow
 import app.tvplayer.ui.components.Label
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.ui.theme.AppType
 
 /**
@@ -35,7 +36,7 @@ internal fun LikeThisRow(
     startPadding: Int = 0,
 ) {
     val like by produceState(initialValue = emptyList<VodRow>(), row.id) {
-        value = runCatching { metadata.like(row) }.getOrDefault(emptyList())
+        value = attempt { metadata.like(row) }.getOrDefault(emptyList())
     }
     if (like.isEmpty()) return
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
