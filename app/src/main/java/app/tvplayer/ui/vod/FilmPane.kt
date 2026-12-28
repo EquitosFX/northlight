@@ -131,6 +131,11 @@ internal fun FilmPane(
     )
     // If the chosen version won't play, the others are tried in turn, best first.
     val item = itemFor(chosen).copy(alternatives = versions.filter { it.id != chosen.id }.map(::itemFor))
+    fun play(which: VodItem) {
+        // The player and Continue watching know it only by its title: these are its details, not a remake's.
+        details?.let { metadata.playedAs(title, it) }
+        onPlay(which, listOf(which))
+    }
     val resumeMinutes = progress?.takeIf { it.url == chosen.url }?.positionMs?.takeIf { it > 30_000 }?.let { it / 60_000 }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -201,9 +206,9 @@ internal fun FilmPane(
                     text = if (resumeMinutes != null) "Resume from $resumeMinutes min" else "Play",
                     style = ButtonStyle.PRIMARY,
                     modifier = Modifier.focusRequester(firstButton),
-                ) { onPlay(item, listOf(item)) }
+                ) { play(item) }
                 if (resumeMinutes != null) {
-                    AppButton(text = "Start over") { onPlay(item.copy(fromStart = true), listOf(item)) }
+                    AppButton(text = "Start over") { play(item.copy(fromStart = true)) }
                 }
                 if (myList != null) {
                     AppButton(text = if (saved) "✓ In My list" else "+ My list") {
