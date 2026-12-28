@@ -126,6 +126,12 @@ private class BackupEngine(private val vlc: LibVLC, private val player: MediaPla
         if (media != null) ask { it.play() }
     }
 
+    /** Pictures a second, if the stream says. */
+    fun frameRate(): Float? = ask { it.currentVideoTrack }
+        ?.takeIf { it.frameRateNum > 0 && it.frameRateDen > 0 }
+        ?.let { it.frameRateNum.toFloat() / it.frameRateDen }
+        ?.takeIf { it in 10f..121f }
+
     /** How many pictures it has shown, or null before anything's open. */
     fun picturesShown(): Int? = if (gone) null else runCatching { media?.stats?.displayedPictures }.getOrNull()
 
@@ -197,6 +203,8 @@ fun BackupPlayerLayer(
     onPictureShown: (Long) -> Unit = {},
     /** It can't show it either. True if something else is being tried instead. */
     onCouldNot: () -> Boolean = { false },
+    /** The film's own frame rate, once there's a picture, so the TV can match it. */
+    onFrameRate: (Float) -> Unit = {},
     /** The subtitle look chosen in Settings, followed as far as VLC's own subtitles allow. */
     subtitleLook: app.tvplayer.data.SubtitleLook = app.tvplayer.data.SubtitleLook(),
 ) {
@@ -231,6 +239,7 @@ fun BackupPlayerLayer(
     val reopenJob = remember { arrayOfNulls<Job>(1) }
     val current = androidx.compose.runtime.rememberUpdatedState(onCouldNot)
     val shown = androidx.compose.runtime.rememberUpdatedState(onPictureShown)
+    val rate = androidx.compose.runtime.rememberUpdatedState(onFrameRate)
 
     fun couldNot() {
         if (!current.value()) problem = "The backup player couldn't play it either." + (firstProblem?.let { " $it." } ?: " It may be off air.")
@@ -399,6 +408,7 @@ fun BackupPlayerLayer(
                     seen = true
                     notePicture(stream, software)
                     shown.value(played)
+                    engine.frameRate()?.let { rate.value(it) }
                 } else if (played >= NO_PICTURE_MILLIS && (engine.ask { it.videoTracksCount } ?: 0) > 0) {
                     if (!software) {
                         state = "No picture yet: trying another way…"
