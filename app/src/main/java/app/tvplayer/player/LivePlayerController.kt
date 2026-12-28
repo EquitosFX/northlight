@@ -808,6 +808,7 @@ class LivePlayerController(
                 androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
                 boxPicture.showsFourK
                 offline()
+                filmHttp()
             }
         }
         if (!stopped) player
@@ -3174,7 +3175,7 @@ class LivePlayerController(
         val unit = java.util.concurrent.TimeUnit.SECONDS
         return http.newBuilder().readTimeout(seconds.toLong(), unit).connectTimeout(8, unit).build().also { filmClient = seconds to it }
     }
-    private var filmClient: Pair<Int, OkHttpClient>? = null
+    @Volatile private var filmClient: Pair<Int, OkHttpClient>? = null
 
     private fun sourceFor(
         url: String,
@@ -3303,8 +3304,8 @@ class LivePlayerController(
     }
 
     private inner class Listener : Player.Listener {
-        /** Word of the last channel, while the next is being fetched. */
-        private val old: Boolean get() = handingOver && vod == null
+        /** Word of the last thing played, while what's been chosen is being fetched. */
+        private val old: Boolean get() = coming
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (old) return
