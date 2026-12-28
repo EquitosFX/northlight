@@ -8,11 +8,12 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.heightIn
+import app.tvplayer.core.home.TilePick
+import app.tvplayer.core.home.TileRow
 import app.tvplayer.ui.components.EntryPoint
 import app.tvplayer.ui.components.carousel
 import app.tvplayer.ui.components.carouselTile
 import app.tvplayer.ui.components.paintedScrim
-import app.tvplayer.ui.components.rememberCarousel
 import app.tvplayer.ui.components.fadeIntoBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import app.tvplayer.ui.components.FocusSurface
 import app.tvplayer.ui.components.Label
 import app.tvplayer.ui.components.Logo
-import app.tvplayer.ui.components.LocalAutoFocus
 import app.tvplayer.ui.theme.AppTheme
 import app.tvplayer.ui.theme.AppType
 import androidx.compose.ui.layout.ContentScale
@@ -79,39 +78,46 @@ fun HomeScreen(
     onChristmas: (() -> Unit)?,
     onTile: (Tile) -> Unit,
     modifier: Modifier = Modifier,
+    /** Where it had got to, for coming back to. */
+    places: TilePlaces = remember { TilePlaces() },
 ) {
+    val back = rememberComingBack(places)
     val firstFocus = remember { FocusRequester() }
     val belowBanner = remember { FocusRequester() }
-    val autoFocus = LocalAutoFocus.current
-    LaunchedEffect(Unit) { if (autoFocus()) runCatching { firstFocus.requestFocus() } }
+    val shown = remember(rails) { rails.filter { it.tiles.isNotEmpty() } }
+    // (Above the rows: the banner, and at Christmas the collection's.)
+    val above = if (onChristmas != null) 2 else 1
+    KeepPlace(places, rows = remember(shown) { shown.map { rail -> TileRow(rail.id, rail.tiles.map { it.identity }) } }, back = back, top = firstFocus, itemAt = { above + it.rowAt })
 
     // Highlighting something already fully on screen (the hero's Resume, say) doesn't scroll Home:
     // Android TV's usual behaviour of sliding it towards the middle pushed the hero half off the top.
     val usual = LocalBringIntoViewSpec.current
     CompositionLocalProvider(LocalBringIntoViewSpec provides StayPutUnlessHidden) {
     LazyColumn(
+        state = places.list,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 27.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Hero(hero = hero, primaryFocus = firstFocus) }
         // Down from the banner lands on the first tile of the row under it (not whichever sits under its middle).
-        val firstRail = rails.firstOrNull { it.tiles.isNotEmpty() }
+        val firstRail = shown.firstOrNull()
         if (onChristmas != null) item(key = "christmas") {
             ChristmasBanner(onClick = onChristmas, down = if (firstRail != null) belowBanner else null)
         }
-        for (rail in rails) {
-            if (rail.tiles.isNotEmpty()) {
-                item(key = rail.title) {
-                    // Along a rail, the usual TV scrolling.
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
-                        Rail(
-                            title = rail.title,
-                            tiles = rail.tiles,
-                            onTileClick = onTile,
-                            firstFocus = if (onChristmas != null && rail === firstRail) belowBanner else null,
-                        )
-                    }
+        shown.forEachIndexed { rowAt, rail ->
+            item(key = rail.id) {
+                // Along a rail, the usual TV scrolling.
+                CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
+                    Rail(
+                        title = rail.title,
+                        tiles = rail.tiles,
+                        onTileClick = onTile,
+                        firstFocus = if (onChristmas != null && rail === firstRail) belowBanner else null,
+                        places = places,
+                        id = rail.id,
+                        rowAt = rowAt,
+                    )
                 }
             }
         }
@@ -124,21 +130,36 @@ fun HomeScreen(
  * picture tiles, three to a row (they're what's mostly picked up again here).
  */
 @Composable
-fun RecentsScreen(channels: List<Tile>, resume: List<Tile>, onTile: (Tile) -> Unit) {
+fun RecentsScreen(channels: List<Tile>, resume: List<Tile>, onTile: (Tile) -> Unit, places: TilePlaces = remember { TilePlaces() }) {
     val colors = AppTheme.colors
+    val back = rememberComingBack(places)
     if (channels.isEmpty() && resume.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Label(text = "Nothing watched yet. Channels and films you watch will appear here.", style = AppType.headline, color = colors.textDim)
         }
         return
     }
+    val recent = remember(channels) { channels.take(RECENT_CHANNELS) }
+    val rows = remember(recent, resume) { listOf(TileRow(CHANNELS_ROW, recent.map { it.identity }), TileRow(RESUME_ROW, resume.map { it.identity })) }
+    // The first tile of all: where it starts, and where Right from the menu goes.
+    val first = places.carousel(if (recent.isNotEmpty()) CHANNELS_ROW else RESUME_ROW).first
+    KeepPlace(
+        places, rows = rows, back = back, top = first,
+        // (The tiles to carry on with come several to a line, under their heading.)
+        itemAt = { spot -> if (spot.rowAt == 0) 0 else (if (recent.isNotEmpty()) 2 else 1) + spot.tileAt / RESUME_PER_ROW },
+        slides = { it.rowAt == 0 },
+    )
     LazyColumn(
+        state = places.list,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 27.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (channels.isNotEmpty()) {
-            item(key = "channels") { Rail(title = "Recent channels", tiles = channels.take(RECENT_CHANNELS), onTileClick = onTile) }
+            item(key = "channels") {
+                EntryPoint(first)
+                Rail(title = "Recent channels", tiles = recent, onTileClick = onTile, places = places, id = CHANNELS_ROW, rowAt = 0)
+            }
         }
         if (resume.isNotEmpty()) {
             item(key = "resume-title") {
@@ -149,15 +170,26 @@ fun RecentsScreen(channels: List<Tile>, resume: List<Tile>, onTile: (Tile) -> Un
                     modifier = Modifier.padding(start = SideMargin),
                 )
             }
-            val rows = resume.chunked(RESUME_PER_ROW)
-            items(rows.size, key = { "resume-$it" }) { r ->
+            val lines = resume.chunked(RESUME_PER_ROW)
+            items(lines.size, key = { "resume-$it" }) { r ->
+                if (r == 0 && recent.isEmpty()) EntryPoint(first)
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = SideMargin),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    for (tile in rows[r]) ResumeCard(tile = tile, onClick = { onTile(tile) }, modifier = Modifier.weight(1f))
+                    lines[r].forEachIndexed { along, tile ->
+                        val pick = TilePick(RESUME_ROW, tile.identity, rowAt = 1, tileAt = r * RESUME_PER_ROW + along)
+                        ResumeCard(
+                            tile = tile,
+                            onClick = {
+                                places.open(pick)
+                                onTile(tile)
+                            },
+                            modifier = Modifier.weight(1f).tileOf(places, pick).carouselTile(places.carousel(RESUME_ROW), pick.tileAt),
+                        )
+                    }
                     // A short last row keeps the tiles the same size as the rows above.
-                    repeat(RESUME_PER_ROW - rows[r].size) { Spacer(Modifier.weight(1f)) }
+                    repeat(RESUME_PER_ROW - lines[r].size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -222,6 +254,8 @@ private fun ResumeCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Mod
 /** How many channels Recents shows, and how many films and episodes to a row. */
 private const val RECENT_CHANNELS = 8
 private const val RESUME_PER_ROW = 3
+private const val CHANNELS_ROW = "channels"
+private const val RESUME_ROW = "resume"
 
 @Composable
 private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
@@ -326,9 +360,9 @@ private fun Hero(hero: HomeHero, primaryFocus: FocusRequester) {
 }
 
 @Composable
-internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit = {}, firstFocus: FocusRequester? = null) {
-    val row = app.tvplayer.ui.components.rememberReadyRow()
-    val carousel = rememberCarousel()
+private fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit, firstFocus: FocusRequester? = null, places: TilePlaces, id: String, rowAt: Int) {
+    val row = places.row(id)
+    val carousel = places.carousel(id)
     // (Each tile's key worked out once for the row, not by going through the row for every tile.)
     val keys = remember(tiles) {
         val names = tiles.groupingBy { it.title }.eachCount()
@@ -350,10 +384,14 @@ internal fun Rail(title: String, tiles: List<Tile>, onTileClick: (Tile) -> Unit 
         ) {
             // Keyed, so a rail that gains or loses a tile keeps the rest as they are rather than rebuilding them.
             itemsIndexed(tiles, key = { index, _ -> keys[index] }) { index, tile ->
+                val pick = TilePick(id, tile.identity, rowAt, index)
                 TileCard(
                     tile = tile,
-                    onClick = { onTileClick(tile) },
-                    modifier = Modifier.carouselTile(carousel, index).then(if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier),
+                    onClick = {
+                        places.open(pick)
+                        onTileClick(tile)
+                    },
+                    modifier = Modifier.tileOf(places, pick).carouselTile(carousel, index).then(if (index == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier),
                 )
             }
         }

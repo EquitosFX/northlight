@@ -37,5 +37,5 @@ data class Tile(
     val until: Long? = null,
 )
 
-/** A titled row of tiles. */
-data class HomeRail(val title: String, val tiles: List<Tile>)
+/** A titled row of tiles. [id] tells rows apart where two could have the same title (a film and a series of one name). */
+data class HomeRail(val title: String, val tiles: List<Tile>, val id: String = title)

@@ -27,7 +27,9 @@ import app.tvplayer.ui.mylist.MyListScreen
 import app.tvplayer.core.mylist.Reminders
 import app.tvplayer.core.mylist.Reminder
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import app.tvplayer.ui.movienight.MovieNightState
 import app.tvplayer.ui.movienight.MovieNightScreen
 import androidx.compose.foundation.layout.width
@@ -136,6 +138,38 @@ private fun tileColor(seed: String): Long = tileColors[(seed.hashCode() and 0x7f
 
 /** "Name · S1 E2" at the end of a saved title marks an episode. */
 private val EPISODE_SUFFIX = Regex(""" · S\d+ E\d+""")
+
+/** The section a "Start on" setting opens; null for "home" (and when it isn't known), which leaves it as it is. */
+private fun startSection(setting: String?): Dest? = when (setting) {
+    "guide" -> Dest.GUIDE
+    "films" -> Dest.FILMS
+    "series" -> Dest.SERIES
+    // (Its picture fills the screen; Home is behind it.)
+    "last" -> Dest.HOME
+    else -> null
+}
+
+/** What Films or Series was showing, to put back as it was. */
+private class TitleShown(state: VodBrowseState) {
+    private val series = state.series
+    private val film = state.film
+    private val trail = state.trail.toList()
+    private val returnTo = state.returnTo
+
+    fun putBack(state: VodBrowseState) {
+        state.series = series
+        state.film = film
+        state.trail.clear()
+        state.trail.addAll(trail)
+        state.returnTo = returnTo
+    }
+}
+
+/** An actor's page a title was opened from, and the page that was under it: Back from the title returns there. */
+private class PersonLeft(val person: TmdbPerson, val dest: Dest, val films: TitleShown, val series: TitleShown)
+
+/** How many times (20 a second) a page chosen from the menu is tried while it loads. */
+private const val ENTER_TRIES = 200
 
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
@@ -246,7 +280,12 @@ fun AppRoot(
 
     // Sync with the viewer's other boxes (Settings › Backup) while Skyfall is on screen.
     LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { container.sync.run() }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // (Once the first screen is up: it opens a port and reads the database.)
+            opened.await()
+            delay(2_000)
+            container.sync.run()
+        }
     }
 
     // A trailer playing inside Skyfall (full screen, over everything), and what to do when it closes.
@@ -254,7 +293,18 @@ fun AppRoot(
     var afterTrailer by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Where the TV guide was, and what it has read, kept while Skyfall is open.
     val guideMemory = remember { app.tvplayer.ui.guide.GuideMemory() }
+    // Where Settings › Appearance › Start on opens Skyfall (null: Home, or nothing to do because Skyfall is
+    // already open and only its screen was made again). Android clearing Skyfall from memory keeps what the
+    // screen had saved, so that alone can't say whether this is a fresh start: the container can.
+    var startHandled by rememberSaveable { mutableStateOf(false) }
+    val startNow = remember { startAt == Dest.HOME && !(startHandled && container.startHandled) }
+    // As last known, without waiting for the setting: the first screen drawn is the right one.
+    val startKnown = remember { if (startNow) container.settings.lastStart else null }
     var dest by rememberSaveable { mutableStateOf(startAt) }
+    remember {
+        startSection(startKnown)?.let { dest = it }
+        true
+    }
     var mode by remember { mutableStateOf(PlayerMode.NONE) }
     var backHeld by remember { mutableStateOf(false) }
 
@@ -276,12 +326,22 @@ fun AppRoot(
     }
     // The guide's category, kept while Skyfall is open.
 
+    // The catch-up programme being got ready. Its address can take a minute to come the first time, so it's
+    // given up on if something else is chosen meanwhile: it used to open over whatever that was.
+    val catchupComing = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    fun giveUpCatchup() {
+        catchupComing[0]?.cancel()
+        catchupComing[0] = null
+    }
+
     fun play(channelId: Long?, list: String? = null) {
+        giveUpCatchup()
         controller.open(channelId, list = list)
         mode = PlayerMode.FULL
     }
 
     fun playKey(key: String, list: String? = null) {
+        giveUpCatchup()
         controller.open(null, key, list)
         mode = PlayerMode.FULL
     }
@@ -340,6 +400,7 @@ fun AppRoot(
     }
 
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
+        giveUpCatchup()
         if (!item.catchup) container.watched.record(item.title, item.url)
         controller.playVod(item, episodes, startAt)
         mode = PlayerMode.FULL
@@ -361,16 +422,22 @@ fun AppRoot(
 
     /** A programme already shown (or on now) from its beginning, from the channel's catch-up. */
     fun openCatchup(channel: LineupChannel, programme: ProgrammeEntity) {
-        catchupChannel = channel
+        giveUpCatchup()
         controller.catchupAsked()
-        scope.launch {
+        catchupComing[0] = scope.launch {
             try {
                 val shift = container.settings.catchupOffsetMinutes.first()
                 // The copy of the channel playing now goes first: it's the one known to work.
                 val playing = controller.playingRow?.id?.takeIf { controller.current?.key == channel.key }
                 val item = container.playlists.catchupItem(channel, programme, shift, preferId = playing)
                 // The player must be driven from the main thread.
-                withContext(Dispatchers.Main) { playVod(item) }
+                withContext(Dispatchers.Main) {
+                    catchupComing[0] = null
+                    catchupChannel = channel
+                    playVod(item)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 notice = container.playlists.explainError(e)
             }
@@ -430,6 +497,8 @@ fun AppRoot(
             val item = try {
                 val shift = container.settings.catchupOffsetMinutes.first()
                 container.playlists.catchupItem(channel, programme, shift, preferId = controller.playingRow?.id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { notice = container.playlists.explainError(e) }
                 return@into false
@@ -452,6 +521,13 @@ fun AppRoot(
 
     // A person's page sits over whatever section opened it; Back returns there.
     var person by remember { mutableStateOf<TmdbPerson?>(null) }
+    // The actors' pages gone through to the title that's open, newest last.
+    val peopleLeft = remember { ArrayList<PersonLeft>() }
+
+    // Where Home, Recents and My list had got to, for coming back to after something opened from them.
+    val homePlaces = remember { app.tvplayer.ui.home.TilePlaces() }
+    val recentsPlaces = remember { app.tvplayer.ui.home.TilePlaces() }
+    val myListPlaces = remember { app.tvplayer.ui.home.TilePlaces() }
 
     // An invisible spot in the content that holds focus while one view replaces another.
     val holder = remember { FocusRequester() }
@@ -461,10 +537,16 @@ fun AppRoot(
         runCatching { holder.requestFocus() }
     }
 
-    /** Switches section from a button on a screen, keeping focus in the content while the screen changes. */
-    fun goTo(section: Dest) {
-        holdFocus()
+    /**
+     * Leaving for another section, whichever way: any page over this one goes, and so do the notes of where
+     * Back would have gone.
+     */
+    fun leavePages() {
+        giveUpCatchup()
         person = null
+        peopleLeft.clear()
+        myListFrom = null
+        for (places in listOf(homePlaces, recentsPlaces, myListPlaces)) places.returning = false
         // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
         // there no longer jumps to that other screen.
@@ -476,11 +558,17 @@ fun AppRoot(
                 state.film = null
             }
         }
+    }
+
+    /** Switches section from a button on a screen, keeping focus in the content while the screen changes. */
+    fun goTo(section: Dest) {
+        holdFocus()
+        leavePages()
         dest = section
-        myListFrom = null
     }
 
     fun openTitle(row: VodRow) {
+        giveUpCatchup()
         holdFocus()
         person = null
         filmsState.returnTo = null
@@ -498,6 +586,41 @@ fun AppRoot(
                 dest = Dest.FILMS
             }
         }
+    }
+
+    /** A title from an actor's page: Back from it returns to the actor, then to what was under that. */
+    fun openFromPerson(row: VodRow) {
+        val from = person ?: return openTitle(row)
+        val under = dest
+        val left = PersonLeft(from, under, TitleShown(filmsState), TitleShown(seriesState))
+        openTitle(row)
+        peopleLeft += left
+        // (Any section will do: it has the title's page ask to go back, rather than show its own section.)
+        filmsState.returnTo = under
+        seriesState.returnTo = under
+    }
+
+    /** Back from a title opened somewhere other than its own section: to the actor it was opened from, or to [section]. */
+    fun returnTo(section: Dest) {
+        val left = peopleLeft.removeLastOrNull()
+        if (left == null) {
+            goTo(section)
+            // On the tile it was opened from.
+            when (section) {
+                Dest.HOME -> homePlaces.returning = true
+                Dest.RECENTS -> recentsPlaces.returning = true
+                Dest.MY_LIST -> myListPlaces.returning = true
+                else -> Unit
+            }
+            return
+        }
+        holdFocus()
+        left.films.putBack(filmsState)
+        left.series.putBack(seriesState)
+        // (Search keeps what was typed: this isn't it being opened afresh.)
+        lastDest[0] = left.dest
+        dest = left.dest
+        person = left.person
     }
 
     val progress by container.channels.continueWatching.collectAsStateWithLifecycle(initialValue = last?.progress.orEmpty())
@@ -538,8 +661,28 @@ fun AppRoot(
     var settingsStart by remember { mutableStateOf<app.tvplayer.ui.settings.SettingsSection?>(null) }
     val entryFocus = remember { EntryFocus() }
     val autoFocusAllowed = remember { { !(menuFocused || pictureFocused || startupPending) } }
+    val onMenuNow = remember { { menuFocused || pictureFocused } }
+
+    // OK or Right on a menu item whose page is still loading: gone into once there's something there to go to,
+    // unless something else is pressed first. (The press was lost, and had to be made again.)
+    var enterAsked by remember { mutableIntStateOf(0) }
+    val enterWanted = remember { booleanArrayOf(false) }
+    LaunchedEffect(enterAsked) {
+        if (!enterWanted[0]) return@LaunchedEffect
+        val into = dest
+        // (The page just chosen is in place after this, rather than the one before it.)
+        withFrameNanos { }
+        withFrameNanos { }
+        var tries = 0
+        while (tries++ < ENTER_TRIES && enterWanted[0] && dest == into && mode != PlayerMode.FULL && !contentFocused) {
+            runCatching { contentFocus.requestFocus() }
+            delay(50)
+        }
+        enterWanted[0] = false
+    }
 
     fun focusMenu() {
+        enterWanted[0] = false
         scope.launch {
             withFrameNanos { }
             runCatching { menuFocus.getValue(if (dest in SidebarSections) dest else Dest.HOME).requestFocus() }
@@ -559,20 +702,17 @@ fun AppRoot(
     // The app opens with the menu focused on Home, or where Settings › Appearance › Start on says:
     // the TV guide, Films or Series, or the last channel playing. (Only when Skyfall starts, not each
     // time the screen is rebuilt.)
-    var startHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        var opening = if (startAt in SidebarSections) startAt else Dest.HOME
-        if (!startHandled && startAt == Dest.HOME) {
+        if (startNow) {
             startHandled = true
-            when (runCatching { container.settings.startScreen.first() }.getOrDefault("home")) {
-                "guide" -> opening = Dest.GUIDE
-                "films" -> opening = Dest.FILMS
-                "series" -> opening = Dest.SERIES
-                "last" -> container.settings.lastChannel.first()?.let { key -> playKey(key) }
-            }
-            if (opening != dest) dest = opening
+            container.startHandled = true
+            val start = runCatching { container.settings.startScreen.first() }.getOrDefault("home")
+            // (Already open there, unless the setting wasn't known, or has changed.)
+            if (start != startKnown) (startSection(start) ?: Dest.HOME.takeIf { startKnown != null })?.let { dest = it }
+            if (start == "last") container.settings.lastChannel.first()?.let { key -> playKey(key) }
         }
+        val opening = if (dest in SidebarSections) dest else Dest.HOME
         // Back on the main thread (reading the settings may have finished on another): only it can move focus.
         withContext(Dispatchers.Main) {
             runCatching { menuFocus.getValue(opening).requestFocus() }
@@ -610,6 +750,7 @@ fun AppRoot(
 
     // From the menu, Back goes Home, then stops playback, then leaves the app.
     BackHandler(enabled = onMenuSide && dest != Dest.HOME) {
+        leavePages()
         dest = Dest.HOME
         // The menu's highlight follows to Home.
         runCatching { menuFocus.getValue(Dest.HOME).requestFocus() }
@@ -620,7 +761,7 @@ fun AppRoot(
     }
     // From the content, Back returns to the menu.
     BackHandler(enabled = !onMenuSide && mode != PlayerMode.FULL) { focusMenu() }
-    BackHandler(enabled = person != null && mode != PlayerMode.FULL) {
+    BackHandler(enabled = person != null && !onMenuSide && mode != PlayerMode.FULL) {
         holdFocus()
         person = null
     }
@@ -646,7 +787,8 @@ fun AppRoot(
     // stay as it was when the channel was last changed, hours out of date on a box left on).
     var homeMinute by remember { mutableStateOf(System.currentTimeMillis() / 60_000L) }
     val captionsShowing = mode != PlayerMode.FULL && (dest == Dest.HOME || dest == Dest.RECENTS)
-    LaunchedEffect(captionsShowing) {
+    // (Looked at at once on coming back too: the wait below stands still while the box sleeps.)
+    LaunchedEffect(captionsShowing, returns) {
         while (captionsShowing) {
             homeMinute = System.currentTimeMillis() / 60_000L
             delay(60_000L - System.currentTimeMillis() % 60_000L + 500L)
@@ -670,6 +812,8 @@ fun AppRoot(
 
     // Favourites, or the first channels when there are none yet, with what's on each.
     val favouriteOrder by app.tvplayer.data.FavouriteOrder.order.collectAsStateWithLifecycle()
+    // (Set once they've been worked out from the playlists as they are, not only remembered.)
+    val channelsRead = remember { booleanArrayOf(false) }
     val channelTiles by produceState(initialValue = (last?.favourites ?: false) to last?.channels.orEmpty(), favouriteKeysRead, playlistList, linkProvidersOn, favouriteOrder, homeMinute) {
         if (playlistList == null || favouriteKeysRead == null) return@produceState
         val started = android.os.SystemClock.uptimeMillis()
@@ -691,6 +835,7 @@ fun AppRoot(
         }
         val list = if (favourites.isNotEmpty()) app.tvplayer.player.FAVOURITES_GROUP else null
         value = favourites.isNotEmpty() to shown.map { tileFor(it).copy(list = list) }
+        channelsRead[0] = true
         app.tvplayer.ui.components.Timing.note("Home: channel row", "${shown.size} channels in ${android.os.SystemClock.uptimeMillis() - started} ms")
     }
 
@@ -698,7 +843,7 @@ fun AppRoot(
     // what's on each now. Looked at again every quarter of an hour and whenever something new is learnt.
     val habitsChanged by app.tvplayer.data.ViewingHabits.changed.collectAsStateWithLifecycle()
     var habitClock by remember { mutableStateOf(System.currentTimeMillis() / (15 * 60_000L)) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(returns) {
         while (true) {
             habitClock = System.currentTimeMillis() / (15 * 60_000L)
             delay(60_000)
@@ -732,7 +877,13 @@ fun AppRoot(
         val id = tile.channelId
         val row = tile.open
         when {
-            row != null -> openTitle(row)
+            row != null -> {
+                // Back from it returns to Home, not to the Films or Series library.
+                val from = dest
+                openTitle(row)
+                filmsState.returnTo = from
+                seriesState.returnTo = from
+            }
             vod != null -> playVod(vod)
             key != null -> playKey(key, tile.list)
             id != null -> play(id)
@@ -759,9 +910,13 @@ fun AppRoot(
 
     val lists = playlistList
     // Nothing here yet (or the very first playlist is still coming in): Home is the set-up page.
-    val importing by container.playlists.importState.collectAsStateWithLifecycle()
+    // (Only whether one is loading: the state itself carries a running count that changes every few hundred
+    // titles, and reading it here worked this whole screen out again each time.)
+    val importing by remember {
+        container.playlists.importState.map { it is app.tvplayer.data.ImportState.Working }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = container.playlists.importState.value is app.tvplayer.data.ImportState.Working)
     val settingUp = lists != null &&
-        (lists.isEmpty() || (importing is app.tvplayer.data.ImportState.Working && lists.all { it.liveCount + it.movieCount + it.seriesCount == 0 }))
+        (lists.isEmpty() || (importing && lists.all { it.liveCount + it.movieCount + it.seriesCount == 0 }))
     // Its first button has the highlight from the start, not the menu. When the channels are in, Home's does.
     val wasSettingUp = remember { booleanArrayOf(false) }
     LaunchedEffect(settingUp, startupPending) {
@@ -1079,6 +1234,7 @@ fun AppRoot(
                         open = row,
                     )
                 },
+                id = "because|${if (watchedTitle.isSeries) "S" else "F"}|${watchedTitle.name}",
             )
         }
         // Last time's rows at once (if Home has none yet), then fresh ones when they're ready.
@@ -1214,7 +1370,10 @@ fun AppRoot(
     /** Home as it is now, for [app.tvplayer.ui.home.LastHome]; null before it's been read (or with no playlists). */
     fun homeNow(): app.tvplayer.ui.home.LastHome? {
         val listed = playlistList?.takeIf { it.isNotEmpty() } ?: return null
-        if (favouriteKeysRead == null || channelTiles.second.isEmpty()) return null
+        // (No channels is an answer too, once they've been read: kept as it was, Home would open on channels
+        // from a playlist that has been removed.)
+        if (favouriteKeysRead == null || !channelsRead[0]) return null
+        if (channelTiles.second.isEmpty() && listed.all { it.liveCount + it.movieCount + it.seriesCount == 0 }) return null
         return app.tvplayer.ui.home.LastHome(
             day = java.time.LocalDate.now().toString(),
             hasTitles = listed.any { it.movieCount + it.seriesCount > 0 },
@@ -1247,6 +1406,8 @@ fun AppRoot(
     LaunchedEffect(progress, history, mode == PlayerMode.FULL) {
         if (mode == PlayerMode.FULL) return@LaunchedEffect
         delay(2_000)
+        // (Dozens of calls to the TV's own home screen: not under the first presses after opening.)
+        app.tvplayer.ui.components.Quiet.await()
         container.homeRows.update(progress, history)
     }
     DisposableEffect(lifecycleOwner) {
@@ -1299,7 +1460,7 @@ fun AppRoot(
         }
     }
     // (One list, made again only when a row changes: Home isn't built again each time the menu opens or closes.)
-    val homeRails = remember(continueWatching, savedRail, usualTiles, airingRail, christmasRail, suggestions, recentTiles, channelTiles) { listOf(
+    val homeRails = remember(continueWatching, savedRail, usualTiles, airingRail, christmasRail, suggestions, recentTiles, channelTiles) { (listOf(
         HomeRail("Continue watching", continueWatching),
         HomeRail("My list", savedRail),
         HomeRail("Usually on around now", usualTiles),
@@ -1308,7 +1469,8 @@ fun AppRoot(
     ) + suggestions + listOf(
         HomeRail("Recent channels", recentTiles),
         HomeRail(if (hasFavourites) "Favourites" else "Channels", shownChannels),
-    ) }
+    // (Two rows of one id would close Skyfall.)
+    )).distinctBy { it.id } }
     val openTileNow by androidx.compose.runtime.rememberUpdatedState<(Tile) -> Unit>(::openTile)
     val onHomeTile = remember { { tile: Tile -> openTileNow(tile) } }
     val christmasShown = Christmas.inSeason(java.time.LocalDate.now()) && (lists?.any { it.movieCount + it.seriesCount > 0 } ?: (last?.hasTitles == true))
@@ -1338,6 +1500,8 @@ fun AppRoot(
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount >= 2) android.os.SystemClock.uptimeMillis() else 0L
                 if (event.type == KeyEventType.KeyDown) {
                     app.tvplayer.ui.components.KeyTrace.reachedScreen()
+                    // (Any other key: he's not waiting to go into the page any more.)
+                    enterWanted[0] = false
                     screenWatch.poke()
                     // Background work holds off while keys are pressed.
                     app.tvplayer.ui.components.Quiet.lastKeyAt = android.os.SystemClock.uptimeMillis()
@@ -1349,7 +1513,7 @@ fun AppRoot(
                 // The remote's search or voice key opens Search and starts listening.
                 if ((event.key == Key.Search || event.key == Key.VoiceAssist) && mode != PlayerMode.FULL) {
                     if (event.type == KeyEventType.KeyDown) {
-                        person = null
+                        leavePages()
                         dest = Dest.SEARCH
                         voiceToken++
                     }
@@ -1357,6 +1521,8 @@ fun AppRoot(
                 }
                 // Holding Back while the small picture shows returns it to full screen.
                 if (event.key != Key.Back) return@onPreviewKeyEvent false
+                // Back while a catch-up programme is still being got ready: he's changed his mind.
+                if (event.type == KeyEventType.KeyDown) giveUpCatchup()
                 when {
                     backHeld -> {
                         // Swallow the rest of the held press so it isn't also treated as a normal Back.
@@ -1434,6 +1600,7 @@ fun AppRoot(
                     LocalPosterLookup provides posterLookup,
                     LocalNewEpisodes provides newEpisodeMarks,
                     LocalAutoFocus provides autoFocusAllowed,
+                    app.tvplayer.ui.components.LocalOnMenu provides onMenuNow,
                     LocalHoldFocus provides { holdFocus() },
                     LocalEntryFocus provides entryFocus,
                     app.tvplayer.ui.vod.LocalPlayTrailer provides { id, closed -> afterTrailer = closed; trailerId = id },
@@ -1447,7 +1614,7 @@ fun AppRoot(
                 LaunchedEffect(Unit) { firstShown[0] = true; appear.animateTo(1f, tween(durationMillis = 110, easing = LinearOutSlowInEasing)) }
                 Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
                 if (shownPerson != null) {
-                    TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openTitle(row) }) }
+                    TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openFromPerson(row) }) }
                 } else when (dest) {
                     Dest.HOME -> if (settingUp) app.tvplayer.ui.home.SetupScreen(
                         playlists = container.playlists,
@@ -1467,6 +1634,7 @@ fun AppRoot(
                         // Live TV / TV guide / Films / Series / Search buttons were the menu's items again.)
                         onChristmas = onChristmas,
                         onTile = onHomeTile,
+                        places = homePlaces,
                     )
                     Dest.RECENTS -> TopInset {
                         // The big carry-on tiles use the film's or show's wide picture where TMDB has one.
@@ -1486,6 +1654,7 @@ fun AppRoot(
                             channels = recentTiles,
                             resume = continueWatching.map { tile -> tile.vod?.url?.let(wide::get)?.let { tile.copy(logo = it) } ?: tile },
                             onTile = { tile -> openRecent(tile) },
+                            places = recentsPlaces,
                         )
                     }
                     Dest.FILMS -> if (libraryChosen != null) VodScreen(
@@ -1508,7 +1677,7 @@ fun AppRoot(
                             holdFocus()
                             person = chosen
                         },
-                        onReturn = { back -> goTo(back) },
+                        onReturn = { back -> returnTo(back) },
                         watched = container.watched,
                         myList = container.myList,
                     )
@@ -1536,7 +1705,7 @@ fun AppRoot(
                             holdFocus()
                             person = chosen
                         },
-                        onReturn = { back -> goTo(back) },
+                        onReturn = { back -> returnTo(back) },
                         watched = container.watched,
                         myList = container.myList,
                     )
@@ -1610,6 +1779,7 @@ fun AppRoot(
                             },
                             onWatchChannel = { key -> playKey(key) },
                             onBrowse = { goTo(Dest.FILMS) },
+                            places = myListPlaces,
                         )
                     }
                     Dest.SPORT -> TopInset {
@@ -1733,17 +1903,22 @@ fun AppRoot(
                 selected = if (dest == Dest.CHRISTMAS) Dest.HOME else dest,
                 onSelect = { chosen ->
                     if (dest != chosen) {
-                        person = null
+                        leavePages()
                         dest = chosen
                     }
                 },
                 onEnter = { runCatching { contentFocus.requestFocus() } },
+                onWantIn = {
+                    enterWanted[0] = true
+                    enterAsked++
+                },
                 appName = stringResource(R.string.app_name),
                 badged = if (updateReady != null) setOf(Dest.SETTINGS) else emptySet(),
                 showingPicture = mode == PlayerMode.MINI,
                 itemFocus = menuFocus,
                 lastChannel = lastWatched?.name,
                 inScreen = { contentFocused },
+                returns = returns,
                 modifier = Modifier
                     .offset { IntOffset(panelSlide.value.roundToPx(), 0) }
                     .onFocusChanged { menuFocused = it.hasFocus },
@@ -1780,6 +1955,7 @@ fun AppRoot(
                     onUpdate = {
                         updateOffered = update.build
                         settingsStart = app.tvplayer.ui.settings.SettingsSection.UPDATES
+                        leavePages()
                         dest = Dest.SETTINGS
                         container.updates.downloadAndInstall()
                     },
@@ -1797,6 +1973,7 @@ fun AppRoot(
 
         SideEffect {
             controller.onSleep = {
+                giveUpCatchup()
                 controller.close()
                 mode = PlayerMode.NONE
             }
@@ -1818,6 +1995,7 @@ fun AppRoot(
                 onMinimise = { mode = PlayerMode.MINI },
                 onExpand = { mode = PlayerMode.FULL },
                 onClose = {
+                    giveUpCatchup()
                     controller.close()
                     mode = PlayerMode.NONE
                 },
@@ -1880,7 +2058,10 @@ fun AppRoot(
                 onFavourite = { key -> scope.launch { container.channels.toggleFavourite(key) } },
                 onForget = { key -> scope.launch { container.channels.forgetWatched(key) } },
                 onRemoveResume = { url -> scope.launch { container.channels.clearProgress(url) } },
-                onStartOver = { item -> playVod(item.copy(fromStart = true)) },
+                onStartOver = { item ->
+                    if (dest == Dest.HOME) homePlaces.openHeld() else if (dest == Dest.RECENTS) recentsPlaces.openHeld()
+                    playVod(item.copy(fromStart = true))
+                },
                 onDismiss = { heldTile = null },
             )
         }

@@ -66,6 +66,8 @@ fun Sidebar(
     selected: Dest,
     onSelect: (Dest) -> Unit,
     onEnter: () -> Unit,
+    /** OK or Right was pressed on an item: into its page as soon as there's something there to go to. */
+    onWantIn: () -> Unit,
     appName: String,
     showingPicture: Boolean,
     /** Menu items that show a dot, such as Settings when an update is ready. */
@@ -76,6 +78,8 @@ fun Sidebar(
     lastChannel: String? = null,
     /** Whether the highlight is in the open screen: only Left goes from there to the menu, never Up or Down. */
     inScreen: () -> Boolean = { false },
+    /** How many times Skyfall has been come back to: the time shown is brought up to date at once then. */
+    returns: Int = 0,
 ) {
     val colors = AppTheme.colors
     Box(
@@ -100,7 +104,7 @@ fun Sidebar(
                 // items are sized so they do, with a little to spare.)
                 .padding(start = SidebarPictureSide, end = SidebarPictureSide, top = 18.dp, bottom = 12.dp),
         ) {
-            Label(text = rememberClock(), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Label(text = rememberClock(returns), style = AppType.clock, modifier = Modifier.align(Alignment.CenterHorizontally))
             Spacer(Modifier.height(SidebarPictureTop - 18.dp - 24.dp))
             Box(
                 modifier = Modifier
@@ -140,30 +144,44 @@ fun Sidebar(
             // one notices it has focus, and the last one used to think focus had arrived by itself and
             // jumped back a place when the button was let go.)
             val lastKeyMove = remember { longArrayOf(Long.MIN_VALUE / 2) }
-            val holding = remember { booleanArrayOf(false) }
+            val moves = remember { QuickMoves() }
             val focusedItem = remember { arrayOfNulls<Dest>(1) }
-            // Held down, the sections aren't each opened on the way past: only where it stops.
+            // The item with the highlight this very moment (the one above is told a frame later).
+            val highlighted = remember { arrayOfNulls<Dest>(1) }
+            // Held down or tapped quickly, the sections aren't each opened on the way past: only where it stops.
             var pending by remember { mutableStateOf<Dest?>(null) }
             LaunchedEffect(pending) {
                 val dest = pending ?: return@LaunchedEffect
-                // (Up to a couple of seconds, in case the letting go was never seen.)
-                var waited = 0
-                while (holding[0] && waited < 2_000) {
-                    delay(16)
-                    waited += 16
-                }
+                moves.stopped()
+                // (Moved on, or gone into, meanwhile.)
+                if (pending != dest) return@LaunchedEffect
                 onSelect(dest)
                 pending = null
+            }
+            // An item whose page isn't the one showing yet (it's being passed quickly): shown now, then gone into.
+            fun openAndEnter(dest: Dest) {
+                pending = null
+                onSelect(dest)
+                onWantIn()
             }
             Column(
                 modifier = Modifier
                     .entersAt(menuEntry, unless = { it.isUpOrDown() && inScreen() })
                     .onPreviewKeyEvent { event ->
                         val upDown = event.key == Key.DirectionUp || event.key == Key.DirectionDown
-                        if (upDown && event.type == KeyEventType.KeyUp) holding[0] = false
+                        moves.key(event)
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Back) pending = null
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                            val on = highlighted[0]
+                            if (on != null && on != selected && android.os.SystemClock.uptimeMillis() - lastKeyMove[0] < KEY_MOVE_MILLIS) {
+                                openAndEnter(on)
+                                return@onPreviewKeyEvent true
+                            }
+                            // (Compose moves the highlight in as ever; this is for when there's nothing there yet.)
+                            onWantIn()
+                        }
                         if (event.type == KeyEventType.KeyDown && upDown) {
                             lastKeyMove[0] = android.os.SystemClock.uptimeMillis()
-                            holding[0] = event.nativeKeyEvent.repeatCount > 0
                             // The list wraps round: Up from the top to Settings, Down from Settings to the top
                             // (unless the picture is above, which Up from the top goes to).
                             val wrapTo = when {
@@ -192,7 +210,12 @@ fun Sidebar(
                             when {
                                 // Moving up and down the menu shows each section.
                                 android.os.SystemClock.uptimeMillis() - lastKeyMove[0] < KEY_MOVE_MILLIS -> {
-                                    if (holding[0]) pending = dest else onSelect(dest)
+                                    if (moves.passing) {
+                                        pending = dest
+                                    } else {
+                                        pending = null
+                                        onSelect(dest)
+                                    }
                                 }
                                 pending != null -> Unit
                                 dest == selected -> Unit
@@ -201,7 +224,16 @@ fun Sidebar(
                                 else -> runCatching { itemFocus[selected]?.requestFocus() }
                             }
                         },
-                        onClick = onEnter,
+                        onHighlighted = { highlighted[0] = dest },
+                        onClick = {
+                            if (dest != selected) {
+                                openAndEnter(dest)
+                            } else {
+                                pending = null
+                                onEnter()
+                                onWantIn()
+                            }
+                        },
                     )
                 }
             }
@@ -255,11 +287,14 @@ private fun MenuItem(
     badged: Boolean,
     focusRequester: FocusRequester,
     onFocus: () -> Unit,
+    /** Called as it takes the highlight, at once ([onFocus] is once it's drawn so). */
+    onHighlighted: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = AppTheme.colors
     FocusSurface(
         onClick = onClick,
+        onFocused = onHighlighted,
         modifier = Modifier
             .fillMaxWidth()
             .height(29.dp)
@@ -296,14 +331,14 @@ private fun MenuItem(
 }
 
 @Composable
-private fun rememberClock(): String {
+private fun rememberClock(returns: Int): String {
     // The same way of writing the time as the guide and everywhere else ("21:30").
     fun now() = clockTime(System.currentTimeMillis())
     var text by remember { mutableStateOf(now()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(returns) {
         while (true) {
-            delay(10_000)
             text = now()
+            delay(10_000)
         }
     }
     return text
