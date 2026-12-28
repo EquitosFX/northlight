@@ -1546,6 +1546,8 @@ class LivePlayerController(
         status = PlaybackStatus.Loading
         catchupJob = scope.launch {
             delay(if (settled) CATCHUP_GAP_MILLIS else CATCHUP_SETTLE_MILLIS)
+            // (Skipped straight after the backup player: its connection may still be closing.)
+            BackupHold.awaitFree()
             pendingCatchup = null
             quietRetries = 0
             askedForRest = false
@@ -2459,6 +2461,9 @@ class LivePlayerController(
         val choosing = preferPending && variantIndex == 0
         preferPending = false
         tuneJob?.cancel()
+        // (Nor anything still to come for the last one: a try, or a stall being waited out, would ask the
+        // provider a second time while this one is starting.)
+        cancelRecovery()
         pictureJob?.cancel()
         firstFrameSeen = false
         begun = false
