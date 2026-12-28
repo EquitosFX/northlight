@@ -276,7 +276,7 @@ class MetadataRepository(
         val found = lookup(name, kind)
         // Played already under the wrong details: Home has the right ones from now on too.
         val playedTitle = before?.title?.takeIf { kind == ChannelEntity.KIND_MOVIE }
-        if (found != null && playedTitle != null && played(playedTitle)?.tmdbId == before.tmdbId) playedAs(playedTitle, found)
+        if (found != null && playedTitle != null && played(playedTitle)?.tmdbId == before?.tmdbId) playedAs(playedTitle, found)
         return found
     }
 
