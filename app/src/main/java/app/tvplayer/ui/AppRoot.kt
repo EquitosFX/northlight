@@ -188,7 +188,11 @@ fun AppRoot(
         // The player is only ever driven from the main thread.
         val mainScope = kotlinx.coroutines.CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate)
         LivePlayerController(context.applicationContext, container.http, container.channels, container.settings, mainScope).also { player ->
+            // (However it was chosen: from its page, or by Up next and Next episode in the player.)
+            player.onStarted = { item -> container.watched.record(item.title, item.url) }
             player.onFinished = { item -> container.watched.finished(item.url) }
+            // Paused or stopped: the viewer's other boxes can pick it up from there.
+            player.onPlaceLeft = { item, at -> container.sync.placeLeft(item.url, at) }
             player.onWatchTime = { item, millis -> container.watched.addWatchTime(item.title, millis) }
         }
     }
@@ -401,7 +405,6 @@ fun AppRoot(
 
     fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
         giveUpCatchup()
-        if (!item.catchup) container.watched.record(item.title, item.url)
         controller.playVod(item, episodes, startAt)
         mode = PlayerMode.FULL
         // An episode started on its own (Continue watching, Recents, the Shield's home screen): find
@@ -1164,8 +1167,8 @@ fun AppRoot(
         }
         val name = saved.title.substringBefore(" · ")
         val kind = if (EPISODE_SUFFIX.containsMatchIn(saved.title)) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE
-        container.metadata.peek(name, kind)?.let { value = it }
-        val found = container.metadata.lookup(name, kind)
+        container.metadata.peekPlayed(name, kind)?.let { value = it }
+        val found = container.metadata.lookupPlayed(name, kind)
         // (Offline, what Home remembers of it stays.)
         if (found != null || last?.heroFor != saved.url) value = found
     }
@@ -1249,14 +1252,13 @@ fun AppRoot(
         }
         // The titles watched most lately lead (time spent watching, fading over a fortnight), not just the last opened.
         val ranked = container.watched.ranked()
-        val fresh = rails(container.metadata.recommendations(ranked))
+        // (Films watched to the end aren't suggested again, nor by one row what another already has.)
+        val finished = container.watched.finishedUrls.value
+        val suggested = container.metadata.recommendations(ranked, finished = finished)
+        val fresh = rails(suggested)
         // And the genre watched most, weighted the same way: "More crime for you".
-        val genre = runCatching {
-            container.metadata.genrePicks(ranked) { title ->
-                val (minutes, at) = container.watched.watchTime(title)
-                val days = if (at > 0) (System.currentTimeMillis() - at) / 86_400_000.0 else 14.0
-                (if (minutes > 0) minutes.toDouble() else 10.0) * Math.pow(0.5, days / 14.0)
-            }
+        val genre = app.tvplayer.ui.components.attempt {
+            container.metadata.genrePicks(ranked, finished, shown = suggested.flatMap { it.second }) { container.watched.weight(it) }
         }.getOrNull()
         val genreRail = genre?.let { (name, rows) ->
             HomeRail(
@@ -1320,11 +1322,12 @@ fun AppRoot(
     LaunchedEffect(Unit) {
         while (true) {
             delay(120_000)
-            val found = runCatching { container.newEpisodes.check(container.myList.watchlist.value) }.getOrDefault(emptyList())
+            val found = app.tvplayer.ui.components.attempt { container.newEpisodes.check(container.myList.watchlist.value) }.getOrDefault(emptyList())
             if (found.isNotEmpty()) {
                 notice = if (found.size == 1) "New episodes of ${found.first()} · see My list" else "New episodes of ${found.size} series in My list"
             }
-            delay(NewEpisodes.CHECK_EVERY_MILLIS)
+            // (Each series is still only asked about every few hours, going by when it last was.)
+            delay(NewEpisodes.LOOK_EVERY_MILLIS)
         }
     }
 
@@ -1332,8 +1335,9 @@ fun AppRoot(
     val watchlist by container.myList.watchlist.collectAsStateWithLifecycle()
     val savedRail by produceState(initialValue = last?.myList.orEmpty(), watchlist, playlistList, newEpisodes) {
         if (playlistList == null) return@produceState
-        value = watchlist.mapNotNull { item ->
-            val row = container.channels.findTitle(item.kind, item.name, item.url) ?: return@mapNotNull null
+        // (Looked for in one go, not a title at a time.)
+        value = watchlist.zip(container.channels.findTitles(watchlist)).mapNotNull { (item, found) ->
+            val row = found ?: return@mapNotNull null
             Tile(
                 title = app.tvplayer.ui.components.Names.title(item.name),
                 caption = if (item.kind == "series") "Series" else "Film",
@@ -1356,8 +1360,8 @@ fun AppRoot(
         if (playlistList == null) return@produceState
         delay(3_000)
         val airing = runCatching { container.airingToday.today(watchlist) }.getOrDefault(emptyList())
-        value = airing.mapNotNull { soon ->
-            val row = container.channels.findTitle(soon.item.kind, soon.item.name, soon.item.url) ?: return@mapNotNull null
+        value = airing.zip(container.channels.findTitles(airing.map { it.item })).mapNotNull { (soon, found) ->
+            val row = found ?: return@mapNotNull null
             Tile(
                 title = app.tvplayer.ui.components.Names.title(soon.item.name),
                 caption = airingCaption(soon.episode),
@@ -1642,7 +1646,7 @@ fun AppRoot(
                             value = progress.mapNotNull { saved ->
                                 val isEpisode = EPISODE_SUFFIX.containsMatchIn(saved.title)
                                 val info = runCatching {
-                                    container.metadata.lookup(
+                                    container.metadata.lookupPlayed(
                                         saved.title.substringBefore(" · "),
                                         if (isEpisode) ChannelEntity.KIND_SERIES else ChannelEntity.KIND_MOVIE,
                                     )

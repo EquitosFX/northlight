@@ -253,7 +253,10 @@ class AppContainer(context: Context) {
     /** Logos for channels without one (iptv-org). */
     val logoLibrary: LogoLibrary by lazy { LogoLibrary(http, appContext.filesDir) }
 
-    private val channelsMade = lazy { ChannelsRepository(database, addedDates, logoLibrary) }
+    private val channelsMade = lazy {
+        // (Fewer of the lists that have been opened are kept in memory on a box with little of it.)
+        ChannelsRepository(database, addedDates, logoLibrary, titlesKept = if (app.tvplayer.player.BoxMemory.isSmall(appContext)) 15_000 else 40_000)
+    }
     val channels: ChannelsRepository by channelsMade
 
     /** Lets go of what can be read again (never making the channels only to do so). */
