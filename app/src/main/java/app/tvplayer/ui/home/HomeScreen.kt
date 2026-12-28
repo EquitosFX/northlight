@@ -102,7 +102,7 @@ fun HomeScreen(
         }
         for (rail in rails) {
             if (rail.tiles.isNotEmpty()) {
-                item(key = rail.title) {
+                item(key = rail.id) {
                     // Along a rail, the usual TV scrolling.
                     CompositionLocalProvider(LocalBringIntoViewSpec provides usual) {
                         Rail(

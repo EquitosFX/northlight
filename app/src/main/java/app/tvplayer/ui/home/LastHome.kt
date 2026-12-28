@@ -58,7 +58,7 @@ class LastHome(
         put("myList", list(myList, ::tile))
         put("airing", list(airing, ::tile))
         put("christmas", list(christmas, ::tile))
-        put("suggestions", list(suggestions) { rail -> JSONObject().put("title", rail.title).put("tiles", list(rail.tiles, ::tile)) })
+        put("suggestions", list(suggestions) { rail -> JSONObject().put("title", rail.title).put("id", rail.id).put("tiles", list(rail.tiles, ::tile)) })
     }.toString()
 
     companion object {
@@ -95,7 +95,11 @@ class LastHome(
                 myList = tiles("myList"),
                 airing = tiles("airing"),
                 christmas = tiles("christmas"),
-                suggestions = o.getJSONArray("suggestions").all { r -> HomeRail(r.getString("title"), r.getJSONArray("tiles").all { tile(it, now) }) },
+                suggestions = o.getJSONArray("suggestions").all { r ->
+                    val title = r.getString("title")
+                    // (Kept by a build before rows had an id: the title was it.)
+                    HomeRail(title, r.getJSONArray("tiles").all { tile(it, now) }, id = r.text("id") ?: title)
+                },
             )
         }.getOrNull()
 

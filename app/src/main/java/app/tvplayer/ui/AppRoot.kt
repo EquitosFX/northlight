@@ -1085,6 +1085,7 @@ fun AppRoot(
                         open = row,
                     )
                 },
+                id = "because|${if (watchedTitle.isSeries) "S" else "F"}|${watchedTitle.name}",
             )
         }
         // Last time's rows at once (if Home has none yet), then fresh ones when they're ready.
@@ -1305,7 +1306,7 @@ fun AppRoot(
         }
     }
     // (One list, made again only when a row changes: Home isn't built again each time the menu opens or closes.)
-    val homeRails = remember(continueWatching, savedRail, usualTiles, airingRail, christmasRail, suggestions, recentTiles, channelTiles) { listOf(
+    val homeRails = remember(continueWatching, savedRail, usualTiles, airingRail, christmasRail, suggestions, recentTiles, channelTiles) { (listOf(
         HomeRail("Continue watching", continueWatching),
         HomeRail("My list", savedRail),
         HomeRail("Usually on around now", usualTiles),
@@ -1314,7 +1315,8 @@ fun AppRoot(
     ) + suggestions + listOf(
         HomeRail("Recent channels", recentTiles),
         HomeRail(if (hasFavourites) "Favourites" else "Channels", shownChannels),
-    ) }
+    // (Two rows of one id would close Skyfall.)
+    )).distinctBy { it.id } }
     val openTileNow by androidx.compose.runtime.rememberUpdatedState<(Tile) -> Unit>(::openTile)
     val onHomeTile = remember { { tile: Tile -> openTileNow(tile) } }
     val christmasShown = Christmas.inSeason(java.time.LocalDate.now()) && (lists?.any { it.movieCount + it.seriesCount > 0 } ?: (last?.hasTitles == true))
