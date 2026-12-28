@@ -172,7 +172,12 @@ class GuideMemory {
 }
 
 /** The programme the viewer is on, for the header. A null programme means the channel has no guide data. */
-private data class Focused(val channel: LineupChannel, val programme: ProgrammeEntity?)
+private data class Focused(
+    val channel: LineupChannel,
+    val programme: ProgrammeEntity?,
+    /** Its programmes are still being read, so nothing is said about them yet. */
+    val waiting: Boolean = false,
+)
 
 /** Whether what's on now can be watched from its beginning: the channel keeps catch-up. */
 private fun canRestart(on: Focused): Boolean {
@@ -722,8 +727,8 @@ fun GuideScreen(
                     now = now,
                     earliest = earliest,
                     entry = if (index == entryIndex) entryFocus else null,
-                    onFocus = { programme ->
-                        focusedState.value = Focused(channel, programme)
+                    onFocus = { programme, waiting ->
+                        focusedState.value = Focused(channel, programme, waiting)
                         focusedRow[0] = index
                         // Moving along a row (not up or down) sets the moment Up and Down keep to.
                         if (!movingVertically[0]) {
@@ -950,6 +955,7 @@ private fun Header(
                 maxLines = 1,
             )
         }
+        if (focused.waiting) return@Column
         if (programme == null) {
             Label(text = "No programme information", style = GuideTitleText)
             Label(text = "Press OK to watch this channel.", style = GuideBodyText, color = colors.textDim)
@@ -1082,7 +1088,8 @@ private fun GuideRow(
     now: Long,
     earliest: Long,
     entry: FocusRequester?,
-    onFocus: (ProgrammeEntity?) -> Unit,
+    /** The programme highlighted (null for none), and whether that's only because they're still being read. */
+    onFocus: (ProgrammeEntity?, Boolean) -> Unit,
     onShift: (Long) -> Unit,
     onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
@@ -1106,12 +1113,16 @@ private fun GuideRow(
     // Several hours either side of what's in view, loaded once and laid out once: moving along the
     // grid just slides them, with nothing rebuilt or loaded until a few hours further on.
     // Already read (the category's first screenful is read before it's shown): there from the first frame.
-    var programmes by remember { mutableStateOf(cache?.get(channel, origin)) }
-    var loadedOrigin by remember { mutableLongStateOf(if (programmes != null) origin else Long.MIN_VALUE) }
+    // Looked for again as the guide moves on, so hours or a day read ahead show in the same frame.
+    val known = remember(channel.key, origin, newerGuide) { cache?.get(channel, origin) }
+    var loaded by remember { mutableStateOf(known) }
+    var loadedOrigin by remember { mutableLongStateOf(if (known != null) origin else Long.MIN_VALUE) }
     LaunchedEffect(channel.key, origin, newerGuide) {
-        programmes = cache?.load(channels, channel, origin) ?: channels.programmes(channel, origin, origin + SPAN)
+        loaded = cache?.load(channels, channel, origin) ?: channels.programmes(channel, origin, origin + SPAN)
         loadedOrigin = origin
     }
+    // (Until the new hours are read, the last ones stay: neighbouring hours overlap.)
+    val programmes = if (loadedOrigin == origin) loaded else known ?: loaded
 
     Row(
         modifier = Modifier
@@ -1156,7 +1167,7 @@ private fun GuideRow(
             reminders = reminders,
             entry = entry,
             jumpTime = jumpTime,
-            ready = loadedOrigin == origin,
+            ready = loadedOrigin == origin || known != null,
             onJumped = onJumped,
             onFocus = onFocus,
             onShift = onShift,
@@ -1200,7 +1211,7 @@ private fun ProgrammeRow(
     /** The programmes shown are the ones for [origin] (not the last place's, still loading). */
     ready: Boolean,
     onJumped: () -> Unit,
-    onFocus: (ProgrammeEntity?) -> Unit,
+    onFocus: (ProgrammeEntity?, Boolean) -> Unit,
     onShift: (Long) -> Unit,
     onDayJump: ((Int) -> Unit)? = null,
     onPlay: () -> Unit,
@@ -1222,7 +1233,10 @@ private fun ProgrammeRow(
     val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 48)
     val latestList by androidx.compose.runtime.rememberUpdatedState(list)
     val latestOnFocus by androidx.compose.runtime.rememberUpdatedState(onFocus)
-    val empty = list != null && list.isEmpty()
+    // Another day, whose programmes aren't read yet: that's not the same as having none.
+    val waiting = !ready && list != null && list.isEmpty()
+    val latestWaiting by androidx.compose.runtime.rememberUpdatedState(waiting)
+    val empty = list != null && list.isEmpty() && !waiting
 
     fun inView(p: ProgrammeEntity): Boolean {
         val w = window()
@@ -1231,7 +1245,16 @@ private fun ProgrammeRow(
     fun selected(): ProgrammeEntity? = latestList?.firstOrNull { it.id == selectedId }
     fun select(p: ProgrammeEntity?) {
         selectedId = p?.id
-        if (focused) latestOnFocus(p)
+        if (focused) latestOnFocus(p, false)
+    }
+    // Highlighted without a time to keep to: what's on now, or the first programme in view.
+    fun arrive() {
+        val current = selected()
+        if (current == null || !inView(current)) {
+            val all = latestList.orEmpty()
+            selectedId = (all.firstOrNull { now in it.start until it.stop && inView(it) } ?: all.firstOrNull(::inView) ?: all.firstOrNull())?.id
+        }
+        latestOnFocus(selected(), latestWaiting)
     }
     // What's on at [time] among the programmes in view (or the nearest after it).
     fun at(time: Long): ProgrammeEntity? {
@@ -1255,9 +1278,20 @@ private fun ProgrammeRow(
             withFrameNanos { }
             selectedId = if (empty) null else at(jumpTime)?.id
             // Already here (moved in time on the same channel): the details at the top follow.
-            if (focused) latestOnFocus(if (empty) null else selected())
+            if (focused) latestOnFocus(selected(), false)
             runCatching { requester.requestFocus() }
             onJumped()
+        }
+    }
+
+    // Highlighted while its programmes were being read: now they're here, one of them is.
+    val waited = remember(channel.key) { booleanArrayOf(false) }
+    if (waiting) {
+        SideEffect { waited[0] = true }
+    } else if (waited[0]) {
+        LaunchedEffect(Unit) {
+            waited[0] = false
+            if (focused && selected() == null) arrive()
         }
     }
 
@@ -1292,13 +1326,7 @@ private fun ProgrammeRow(
                     focused = state.isFocused
                     if (state.isFocused) {
                         app.tvplayer.ui.components.KeyTrace.focusMoved()
-                        // Arriving without a time to keep to: what's on now, or the first programme in view.
-                        val current = selected()
-                        if (!empty && (current == null || !inView(current))) {
-                            val all = latestList.orEmpty()
-                            selectedId = (all.firstOrNull { now in it.start until it.stop && inView(it) } ?: all.firstOrNull(::inView) ?: all.firstOrNull())?.id
-                        }
-                        latestOnFocus(if (empty) null else selected())
+                        arrive()
                     }
                 }
                 .onPreviewKeyEvent { event ->
@@ -1428,7 +1456,7 @@ private fun ProgrammeRow(
                         drawText(text, topLeft = Offset(x, (size.height - text.size.height) / 2))
                     }
                     if (shown.isEmpty()) {
-                        cell(0f, size.width, "No programme information", past = false, live = false, catchup = false, reminder = false, highlighted = focused, textFrom = 0f)
+                        cell(0f, size.width, if (waiting) "" else "No programme information", past = false, live = false, catchup = false, reminder = false, highlighted = focused, textFrom = 0f)
                         return@drawBehind
                     }
                     for (p in shown) {
