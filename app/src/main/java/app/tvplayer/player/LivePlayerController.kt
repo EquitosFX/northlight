@@ -458,9 +458,11 @@ class LivePlayerController(
      */
     private fun titleKey(): String? {
         val item = vod
-        if (item != null) return "v|" + item.title.substringBefore(" · ").trim().lowercase()
+        if (item != null) return keyOf(item)
         return current?.key?.let { "c|$it" }
     }
+
+    private fun keyOf(item: VodItem) = "v|" + item.title.substringBefore(" · ").trim().lowercase()
 
     /** Whether lip sync and the boost are set for what's playing (rather than the everyday setting). */
     var soundIsOwn by mutableStateOf(false)
@@ -977,7 +979,8 @@ class LivePlayerController(
     }
 
     /** Plays a film or episode, carrying on from where the viewer left it if they got part-way. */
-    fun playVod(item: VodItem, episodes: List<VodItem> = listOf(item), startAt: Long? = null) {
+    fun playVod(chosen: VodItem, episodes: List<VodItem> = listOf(chosen), startAt: Long? = null) {
+        val item = copyThatWorked(chosen)
         clearTrouble()
         versionNotice = null
         backupWanted = 0
@@ -997,7 +1000,7 @@ class LivePlayerController(
         stopTimeshift()
         addedSubtitles = subtitlesKept(item)
         justAdded = null
-        queue = episodes
+        queue = if (item === chosen) episodes else episodes.map { if (it.url == chosen.url) item else it }
         loadJob?.cancel()
         stopTuning()
         playingRecording = false
@@ -1023,6 +1026,29 @@ class LivePlayerController(
         controlsToken++
         openAt = if (startAt != null) startAt.coerceAtLeast(0) else if (item.fromStart) 0L else null
         openVod(item)
+    }
+
+    /** The past programme just chosen can come from more than one copy of its channel. */
+    private var severalCopies = false
+
+    /**
+     * A past programme, from the copy of its channel that last showed one first: not every copy a provider
+     * lists has recordings, and one without used to be asked every time before the one that has.
+     */
+    private fun copyThatWorked(item: VodItem): VodItem {
+        severalCopies = item.catchup && item.alternatives.isNotEmpty()
+        if (!severalCopies) return item
+        val worked = titlePrefs.getString(COPY + keyOf(item), null) ?: return item
+        val all = listOf(item.copy(alternatives = emptyList())) + item.alternatives
+        val at = all.indexOfFirst { copy -> copy.catchupPlan?.let { directKey(it.liveUrl) } == worked }
+        return if (at <= 0) item else all[at].copy(alternatives = all.filterIndexed { i, _ -> i != at })
+    }
+
+    /** This copy has shown a past programme: kept (by a code, never the address) for next time. */
+    private fun noteCopyWorks() {
+        val item = vod?.takeIf { severalCopies } ?: return
+        val code = item.catchupPlan?.let { directKey(it.liveUrl) } ?: return
+        if (titlePrefs.getString(COPY + keyOf(item), null) != code) titlePrefs.edit().putString(COPY + keyOf(item), code).apply()
     }
 
     /** Opens [item] where it was chosen to start, or else where it was left. */
@@ -1498,6 +1524,8 @@ class LivePlayerController(
 
     /** A catch-up stream that starts on its first request ([QuickCatchup]). */
     private fun catchupSource(url: String, item: VodItem, plan: CatchupPlan, from: Long): MediaSource {
+        // (Not known yet for this one, whatever the last one's answer was.)
+        catchupSized = null
         // What there is of it so far, if it's still on.
         val length = minOf(plan.endMs, System.currentTimeMillis()) - plan.startMs - from
         return sourceFor(url, item.userAgent, item.referrer, subtitleSources(), catchupLength = length)
@@ -1822,6 +1850,7 @@ class LivePlayerController(
                 catchupOffset = 0
                 catchupExact = null
                 loadedUrl = item.url
+                catchupAskedAt = System.currentTimeMillis()
                 player.setMediaSource(catchupSource(item.url, item, item.catchupPlan, 0))
                 player.prepare()
                 player.playWhenReady = !wantsPause
@@ -3182,7 +3211,10 @@ class LivePlayerController(
                 app.tvplayer.ui.components.Timing.record("Channel start", android.os.SystemClock.uptimeMillis() - tunedAt)
             }
             tunedAt = 0L
-            if (vod?.catchup == true) noteCatchupPicture()
+            if (vod?.catchup == true) {
+                noteCatchupPicture()
+                noteCopyWorks()
+            }
             firstFrameSeen = true
             pictureJob?.cancel()
             plainFor?.let { (url, kind) -> if (vod?.url == url) boxPicture.plainShowed(kind) }
@@ -3220,6 +3252,7 @@ class LivePlayerController(
         /** Longer than this between progress saves counts as a jump, not watching. */
         const val WATCH_STEP_MAX_MILLIS = 5 * 60_000L
         const val AUDIO = "audio|"
+        const val COPY = "copy|"
         const val SUBS = "subs|"
         const val OFF = "off"
         const val SEP = "\u0001"
