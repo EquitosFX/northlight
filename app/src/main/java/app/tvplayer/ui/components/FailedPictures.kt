@@ -39,7 +39,8 @@ object FailedPictures : Interceptor {
 
     /** Whether there's a network. (Taken as there until [watch] has looked.) */
     private val online = MutableStateFlow(true)
-    @Volatile private var backAt = 0L
+    /** When the network last came back (long ago, to begin with). */
+    @Volatile private var backAt = -JUST_BACK_MILLIS - 1
     private var watching = false
 
     /** Follows the network coming and going, for as long as Skyfall runs. */
