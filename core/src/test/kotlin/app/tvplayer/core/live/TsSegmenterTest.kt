@@ -1,6 +1,7 @@
 package app.tvplayer.core.live
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -242,5 +243,56 @@ class TsSegmenterTest {
         val d = durations(store.playlist)
         assertTrue(d.isNotEmpty())
         assertEquals(10.0, d.sum(), 0.2)
+    }
+
+    /** A box with no room left: writing fails after [room] bytes, closing too, and what's still open is counted. */
+    private class FullStore(private val room: Int) : SegmentStore {
+        var open = 0
+        private var used = 0
+        override fun open(sequence: Long): OutputStream {
+            open++
+            val full = object : OutputStream() {
+                override fun write(b: Int) { if (++used > room) throw IOException("No space left on device") }
+                override fun close() { open-- }
+            }
+            return java.io.BufferedOutputStream(full, 1024)
+        }
+        override fun delete(sequence: Long) = Unit
+        override fun writePlaylist(text: String) = Unit
+    }
+
+    @Test
+    fun aFullBoxLeavesNoFileOpen() {
+        val store = FullStore(room = 20_000)
+        val segmenter = TsSegmenter(store, windowSeconds = 60.0, maxBytes = Long.MAX_VALUE)
+        val data = stream(4)
+        assertTrue(runCatching { segmenter.feed(data) }.exceptionOrNull() is IOException)
+        segmenter.abandon()
+        assertEquals(0, store.open)
+        // And nothing more to go wrong: it's all been let go of.
+        segmenter.discontinuity()
+        segmenter.abandon()
+        assertEquals(0, store.open)
+    }
+
+    @Test
+    fun aSliceThatCantBeFinishedIsLetGoOf() {
+        val store = FullStore(room = 0)
+        val segmenter = TsSegmenter(store, windowSeconds = 60.0, maxBytes = Long.MAX_VALUE)
+        // Less than is held before writing, so it only goes wrong when the slice is closed.
+        segmenter.feed(pat() + pmt() + packet(videoPid, unitStart = true, randomAccess = true, pcr = 0))
+        assertTrue(runCatching { segmenter.discontinuity() }.exceptionOrNull() is IOException)
+        assertEquals(0, store.open)
+    }
+
+    @Test
+    fun countsWhatWasEverRecordedAndWhatIsKept() {
+        val store = MemoryStore()
+        val segmenter = TsSegmenter(store, windowSeconds = 5.0, maxBytes = Long.MAX_VALUE)
+        segmenter.feed(stream(20))
+        segmenter.finish()
+        assertEquals(20.0, segmenter.everSeconds, 0.3)
+        assertTrue(segmenter.recordedSeconds <= 5.0)
+        assertEquals(store.files.values.sumOf { it.size().toLong() }, segmenter.keptBytes)
     }
 }

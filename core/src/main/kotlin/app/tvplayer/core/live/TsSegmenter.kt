@@ -1,5 +1,6 @@
 package app.tvplayer.core.live
 
+import java.io.IOException
 import java.io.OutputStream
 import java.util.Locale
 
@@ -45,8 +46,9 @@ class TsSegmenter(
     private val slices = ArrayDeque<Slice>()
     private var nextSequence = 0L
     private var discontinuitySequence = 0L
-    private var totalBytes = 0L
-    private var totalSeconds = 0.0
+    // (Read from other threads too: how much is kept, for the player and for working out the room there is.)
+    @Volatile private var totalBytes = 0L
+    @Volatile private var totalSeconds = 0.0
 
     // The slice being written.
     private var out: OutputStream? = null
@@ -86,6 +88,13 @@ class TsSegmenter(
 
     /** Seconds of recording kept. */
     val recordedSeconds: Double get() = totalSeconds
+
+    /** Bytes of recording kept. */
+    val keptBytes: Long get() = totalBytes
+
+    /** Seconds recorded since the start, those since deleted included. */
+    @Volatile var everSeconds = 0.0
+        private set
 
     fun feed(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         var i = offset
@@ -135,6 +144,17 @@ class TsSegmenter(
     /** Ends the recording's current slice so everything received so far can be played. */
     fun finish() {
         closeSlice()
+    }
+
+    /** Lets go of the slice being written without keeping it: the recording is over, or can't be written any more. */
+    fun abandon() {
+        val stream = out ?: return
+        out = null
+        try {
+            stream.close()
+        } catch (e: IOException) {
+            // (Closing writes what's left, which fails again on a full box. The file is let go of all the same.)
+        }
     }
 
     private fun packet(buf: ByteArray, at: Int) {
@@ -264,8 +284,8 @@ class TsSegmenter(
     private fun closeSlice() {
         val stream = out ?: return
         out = null
-        stream.flush()
-        stream.close()
+        // (Let go of even when a full box can't take the last of it.)
+        stream.use { it.flush() }
         val tablesOnly = outBytes <= PACKET * 2L
         if (tablesOnly) {
             store.delete(outSequence)
@@ -281,6 +301,7 @@ class TsSegmenter(
         slices.addLast(Slice(outSequence, seconds, outBytes, outDiscontinuity, outStartedAt, outOnPicture))
         totalBytes += outBytes
         totalSeconds += seconds
+        everSeconds += seconds
         trim()
         store.writePlaylist(playlist())
     }
