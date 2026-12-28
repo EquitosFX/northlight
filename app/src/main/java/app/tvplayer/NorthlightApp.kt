@@ -103,6 +103,15 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         container.scope.launch { runCatching { app.tvplayer.ui.theme.AppType.ready(this@NorthlightApp) } }
         app.tvplayer.ui.components.Timing.codeDoneAt = android.os.SystemClock.uptimeMillis()
     }
+
+    /**
+     * The box is short of memory and Skyfall is well in the background. (Not merely hidden, which comes at a
+     * lower level: a quick trip to another app and back costs nothing.)
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND && ::container.isInitialized) container.giveBack()
+    }
 }
 
 private val FIRST_READ = listOf(
@@ -222,7 +231,13 @@ class AppContainer(context: Context) {
     /** Logos for channels without one (iptv-org). */
     val logoLibrary: LogoLibrary by lazy { LogoLibrary(http, appContext.filesDir) }
 
-    val channels: ChannelsRepository by lazy { ChannelsRepository(database, addedDates, logoLibrary) }
+    private val channelsMade = lazy { ChannelsRepository(database, addedDates, logoLibrary) }
+    val channels: ChannelsRepository by channelsMade
+
+    /** Lets go of what can be read again (never making the channels only to do so). */
+    fun giveBack() {
+        if (channelsMade.isInitialized()) scope.launch { channels.giveBack() }
+    }
 
     val metadata: MetadataRepository by lazy {
         MetadataRepository(database, http, settings, extrasFile = java.io.File(appContext.filesDir, "title-extras.properties"))
