@@ -44,9 +44,12 @@
         android:theme="@style/Theme.App"
         android:usesCleartextTraffic="true">
 
+        <!-- configChanges: the TV or soundbar being switched off and on can change the picture's size or colours.
+             The screens follow that by themselves; without this, Android starts them all again and what's
+             playing is lost. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:configChanges="keyboard|keyboardHidden|navigation|touchscreen|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|colorMode"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="landscape">
