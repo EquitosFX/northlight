@@ -282,7 +282,9 @@ finish() {
   kill "$(cat pictures.pid)" 2>/dev/null
   echo "=== finished after $((SECONDS / 60)) minutes"
 }
-trap 'echo "=== out of time: what was measured"; finish; exit 0' TERM
+# (To the log itself: the first go, below, is silent.)
+exec 3>&1
+trap 'exec >&3; echo "=== out of time: what was measured"; finish; exit 0' TERM
 find_keys
 # (A first go to settle the emulator down, not counted.)
 measure before settling >/dev/null
