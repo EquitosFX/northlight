@@ -2058,7 +2058,10 @@ fun AppRoot(
                 onFavourite = { key -> scope.launch { container.channels.toggleFavourite(key) } },
                 onForget = { key -> scope.launch { container.channels.forgetWatched(key) } },
                 onRemoveResume = { url -> scope.launch { container.channels.clearProgress(url) } },
-                onStartOver = { item -> playVod(item.copy(fromStart = true)) },
+                onStartOver = { item ->
+                    if (dest == Dest.HOME) homePlaces.openHeld() else if (dest == Dest.RECENTS) recentsPlaces.openHeld()
+                    playVod(item.copy(fromStart = true))
+                },
                 onDismiss = { heldTile = null },
             )
         }

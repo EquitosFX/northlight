@@ -49,6 +49,11 @@ class TilePlaces {
         returning = true
     }
 
+    /** What's being held is opened from its quick actions. */
+    internal fun openHeld() {
+        on?.let { open(it) }
+    }
+
     internal fun startAfresh() {
         list = LazyListState()
         rows.clear()
@@ -63,7 +68,12 @@ internal val Tile.identity: String get() = vod?.url ?: channelKey ?: open?.let {
 
 /** Notes when [pick] has the highlight. */
 internal fun Modifier.tileOf(places: TilePlaces, pick: TilePick): Modifier = onFocusChanged {
-    if (it.hasFocus) places.on = pick else if (places.on?.tile == pick.tile && places.on?.row == pick.row) places.on = null
+    val on = places.on
+    if (it.hasFocus) {
+        places.on = pick
+    } else if (on != null && on.row == pick.row && (on.tile == pick.tile || on.tileAt == pick.tileAt)) {
+        places.on = null
+    }
 }
 
 /**
@@ -96,7 +106,12 @@ internal fun KeepPlace(places: TilePlaces, rows: List<TileRow>, back: Boolean, t
     fun focus(spot: TileSpot): Boolean {
         val row = rowsNow.getOrNull(spot.rowAt) ?: return false
         val tile = places.carousel(row.id).tiles[spot.tileAt] ?: return false
-        return runCatching { tile.requestFocus() }.isSuccess && places.on?.tile == row.tiles.getOrNull(spot.tileAt)
+        if (runCatching { tile.requestFocus() }.isFailure) return false
+        val wanted = row.tiles.getOrNull(spot.tileAt) ?: return false
+        val on = places.on ?: return false
+        // (Tiles that don't slide keep their places as what's in them moves up: the highlight was there already.)
+        if (!slidesNow(spot) && on.row == row.id && on.tileAt == spot.tileAt) places.on = on.copy(tile = wanted)
+        return places.on?.tile == wanted
     }
 
     suspend fun goToTop() {
