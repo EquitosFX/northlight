@@ -149,6 +149,25 @@ private fun startSection(setting: String?): Dest? = when (setting) {
     else -> null
 }
 
+/** What Films or Series was showing, to put back as it was. */
+private class TitleShown(state: VodBrowseState) {
+    private val series = state.series
+    private val film = state.film
+    private val trail = state.trail.toList()
+    private val returnTo = state.returnTo
+
+    fun putBack(state: VodBrowseState) {
+        state.series = series
+        state.film = film
+        state.trail.clear()
+        state.trail.addAll(trail)
+        state.returnTo = returnTo
+    }
+}
+
+/** An actor's page a title was opened from, and the page that was under it: Back from the title returns there. */
+private class PersonLeft(val person: TmdbPerson, val dest: Dest, val films: TitleShown, val series: TitleShown)
+
 private const val SPLASH_WINDOW_MILLIS = 3_000L
 
 /** The app shell: themed background, side panel, the open section, and the video when something is playing. */
@@ -499,6 +518,8 @@ fun AppRoot(
 
     // A person's page sits over whatever section opened it; Back returns there.
     var person by remember { mutableStateOf<TmdbPerson?>(null) }
+    // The actors' pages gone through to the title that's open, newest last.
+    val peopleLeft = remember { ArrayList<PersonLeft>() }
 
     // An invisible spot in the content that holds focus while one view replaces another.
     val holder = remember { FocusRequester() }
@@ -515,6 +536,7 @@ fun AppRoot(
     fun leavePages() {
         giveUpCatchup()
         person = null
+        peopleLeft.clear()
         myListFrom = null
         // A film or series page opened from somewhere else (Search, Recents, My list…) isn't where Films or
         // Series should open when chosen from the menu: they open on their own lists again, and Back from
@@ -555,6 +577,30 @@ fun AppRoot(
                 dest = Dest.FILMS
             }
         }
+    }
+
+    /** A title from an actor's page: Back from it returns to the actor, then to what was under that. */
+    fun openFromPerson(row: VodRow) {
+        val from = person ?: return openTitle(row)
+        val under = dest
+        val left = PersonLeft(from, under, TitleShown(filmsState), TitleShown(seriesState))
+        openTitle(row)
+        peopleLeft += left
+        // (Any section will do: it has the title's page ask to go back, rather than show its own section.)
+        filmsState.returnTo = under
+        seriesState.returnTo = under
+    }
+
+    /** Back from a title opened somewhere other than its own section: to the actor it was opened from, or to [section]. */
+    fun returnTo(section: Dest) {
+        val left = peopleLeft.removeLastOrNull() ?: return goTo(section)
+        holdFocus()
+        left.films.putBack(filmsState)
+        left.series.putBack(seriesState)
+        // (Search keeps what was typed: this isn't it being opened afresh.)
+        lastDest[0] = left.dest
+        dest = left.dest
+        person = left.person
     }
 
     val progress by container.channels.continueWatching.collectAsStateWithLifecycle(initialValue = last?.progress.orEmpty())
@@ -792,7 +838,13 @@ fun AppRoot(
         val id = tile.channelId
         val row = tile.open
         when {
-            row != null -> openTitle(row)
+            row != null -> {
+                // Back from it returns to Home, not to the Films or Series library.
+                val from = dest
+                openTitle(row)
+                filmsState.returnTo = from
+                seriesState.returnTo = from
+            }
             vod != null -> playVod(vod)
             key != null -> playKey(key, tile.list)
             id != null -> play(id)
@@ -1521,7 +1573,7 @@ fun AppRoot(
                 LaunchedEffect(Unit) { firstShown[0] = true; appear.animateTo(1f, tween(durationMillis = 110, easing = LinearOutSlowInEasing)) }
                 Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = appear.value; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
                 if (shownPerson != null) {
-                    TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openTitle(row) }) }
+                    TopInset { PersonScreen(person = shownPerson, metadata = container.metadata, onOpen = { row -> openFromPerson(row) }) }
                 } else when (dest) {
                     Dest.HOME -> if (settingUp) app.tvplayer.ui.home.SetupScreen(
                         playlists = container.playlists,
@@ -1582,7 +1634,7 @@ fun AppRoot(
                             holdFocus()
                             person = chosen
                         },
-                        onReturn = { back -> goTo(back) },
+                        onReturn = { back -> returnTo(back) },
                         watched = container.watched,
                         myList = container.myList,
                     )
@@ -1610,7 +1662,7 @@ fun AppRoot(
                             holdFocus()
                             person = chosen
                         },
-                        onReturn = { back -> goTo(back) },
+                        onReturn = { back -> returnTo(back) },
                         watched = container.watched,
                         myList = container.myList,
                     )
