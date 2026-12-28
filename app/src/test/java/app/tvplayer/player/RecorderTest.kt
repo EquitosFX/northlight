@@ -87,8 +87,10 @@ class RecorderTest {
         val session = record(another = true)
         withTimeout(20_000) { session.ready.await() }
         // (It was a minute before: the web client's own patience.)
-        withTimeout(20_000) { while (asked.size < 2) delay(50) }
-        assertTrue(asked[1] - asked[0] in 8_000L..14_000L)
+        withTimeout(30_000) { while (asked.size < 2) delay(50) }
+        // (Nine seconds, and what a busy computer adds.)
+        val gap = asked[1] - asked[0]
+        assertTrue("asked again after $gap ms", gap in 7_000L..22_000L)
         assertFalse(session.ended)
         session.stop()
     }

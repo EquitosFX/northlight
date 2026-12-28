@@ -2257,6 +2257,8 @@ class ScreenshotTest {
         press("right")
         expectFocus("Resume", "Home opens on carrying on with the film")
         press("ok")
+        // (Paused, as sound plays in leaps of minutes here and would be at the end before the subtitles came.)
+        remoteKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
         settle(5)
         press("ok", "down")
         moveTo("Subtitles", "right", step = "Along to Subtitles")
