@@ -19,7 +19,15 @@ object VodVersions {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ShownName>?) = size > 20_000
     }
 
-    private fun shown(raw: String): ShownName = synchronized(parsed) { parsed.getOrPut(raw) { DisplayName.of(raw) } }
+    /**
+     * [raw] as shown, remembered. (Read outside the lock: a category's thousands of names being gathered in the
+     * background never keep the screen waiting for the few it's drawing.)
+     */
+    fun shown(raw: String): ShownName =
+        synchronized(parsed) { parsed[raw] } ?: DisplayName.of(raw).also { synchronized(parsed) { parsed[raw] = it } }
+
+    /** Forgets the names read, when memory is short: they're simply read again. */
+    fun giveBack() = synchronized(parsed) { parsed.clear() }
 
     /** The tidy name, without the provider's language, quality and year marks ("EN - From (2022) 4K" → "From"). */
     fun title(raw: String): String = shown(raw).title

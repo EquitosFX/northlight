@@ -1,19 +1,15 @@
 package app.tvplayer.ui.components
 
-import app.tvplayer.core.vod.DisplayName
 import app.tvplayer.core.vod.ShownName
+import app.tvplayer.core.vod.VodVersions
 
 /**
  * Film and series names as shown everywhere: "EN - Heart of the Beast (2026)" becomes "Heart of the Beast",
- * with "EN" kept as a tag for telling copies apart. Remembered, so a poster grid doesn't work them out
- * again on every frame.
+ * with "EN" kept as a tag for telling copies apart. Remembered (with the names [VodVersions] reads: they're the
+ * same ones), so a poster grid doesn't work them out again on every frame.
  */
 object Names {
-    private val cache = object : LinkedHashMap<String, ShownName>(512, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ShownName>?) = size > 20_000
-    }
-
-    fun shown(raw: String): ShownName = synchronized(cache) { cache.getOrPut(raw) { DisplayName.of(raw) } }
+    fun shown(raw: String): ShownName = VodVersions.shown(raw)
 
     fun title(raw: String): String = shown(raw).title
 
