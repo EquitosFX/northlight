@@ -1145,6 +1145,7 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
                                 controller.addSubtitles(file, result.language.ifBlank { subtitles.language() }, result.release)
                                 onDone()
                             } catch (e: Exception) {
+                                println("PROBE " + e.stackTraceToString().take(3000))
                                 message = e.message ?: "The download didn't work."
                             } finally {
                                 busy = false

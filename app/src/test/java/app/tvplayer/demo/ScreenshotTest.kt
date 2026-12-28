@@ -2209,6 +2209,15 @@ class ScreenshotTest {
      * OpenSubtitles shows by itself, though subtitles were turned off, and heads the list under its own name;
      * and the sound and subtitles are moved from a bar at the top while it plays.
      */
+    @Test fun probe0() = subtitlesAndSync()
+    @Test fun probe1() = subtitlesAndSync()
+    @Test fun probe2() = subtitlesAndSync()
+    @Test fun probe3() = subtitlesAndSync()
+    @Test fun probe4() = subtitlesAndSync()
+    @Test fun probe5() = subtitlesAndSync()
+    @Test fun probe6() = subtitlesAndSync()
+    @Test fun probe7() = subtitlesAndSync()
+
     @Test fun subtitlesAndSync() {
         val progress = app.container.database.progress()
         val partWay = runBlocking(Dispatchers.IO) {
@@ -2270,6 +2279,7 @@ class ScreenshotTest {
         shot("13f-opensubtitles-results")
         press("ok")
         repeat(10) { if (isShown("BluRay.x264-LANTERN")) settle(5) }
+        if (isShown("BluRay.x264-LANTERN")) println("PROBE " + rule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true)).fetchSemanticsNodes().map { textOf(it) })
         play()
         settle(5)
         expectHidden("Downloading", "Once it's downloaded the film carries on")
