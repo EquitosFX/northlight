@@ -17,6 +17,7 @@ import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.FavouriteEntity
 import app.tvplayer.data.db.GroupCount
 import app.tvplayer.data.db.HistoryEntity
+import app.tvplayer.data.db.LiveRow
 import app.tvplayer.data.db.LiveStamp
 import app.tvplayer.data.db.ProgressEntity
 import app.tvplayer.data.db.VodRow
@@ -70,7 +71,7 @@ class ChannelsRepository(
         val stamp = db.playlists().stampBlocking()
         if (stamp == logosCheckedFor && !library.isStale()) return@withContext
         val started = System.nanoTime()
-        val missing = db.channels().liveRowsBlocking().filter { it.logo.isNullOrBlank() }.map { it.baseName to it.epgId }.distinct()
+        val missing = liveRows().filter { it.logo.isNullOrBlank() }.map { it.baseName to it.epgId }.distinct()
         val found = library.update(missing)
         logosCheckedFor = stamp
         app.tvplayer.ui.components.Timing.note(
@@ -149,9 +150,8 @@ class ChannelsRepository(
     suspend fun changeStamp(): app.tvplayer.data.db.LiveStamp = withContext(Dispatchers.IO) { db.playlists().stampBlocking() }
 
     suspend fun lineup(): Lineup = withContext(Dispatchers.IO) {
-        val stamp = db.playlists().stampBlocking()
-        cached?.let { (seen, lineup) -> if (seen == stamp) return@withContext lineup }
-        val rows = db.channels().liveRowsBlocking()
+        cached?.let { (seen, lineup) -> if (seen == db.playlists().stampBlocking()) return@withContext lineup }
+        val (stamp, rows) = unbroken(db.playlists()::stampBlocking) { liveRows() }
         val built = Lineup.build(
             rows.map {
                 LineupRow(
@@ -320,17 +320,21 @@ class ChannelsRepository(
         val result = if (kind != ChannelEntity.KIND_SERIES) {
             groups
         } else {
-            // Count shows, not the separate episodes an M3U playlist lists. Only those episode entries are
+            // Count shows, not the separate episodes an M3U playlist lists. Only those episodes' names are
             // read (Xtream series are already one entry per show, and the database counts them).
-            val episodes = db.channels().episodeEntries(kind)
-            if (episodes.isEmpty()) {
-                groups
-            } else {
-                val byGroup = episodes.groupBy({ it.groupName }, { it.toRow() })
-                groups.map { group ->
-                    val entries = byGroup[group.groupName] ?: return@map group
-                    group.copy(count = group.count - entries.size + showsIn(entries).size)
+            val episodes = HashMap<String?, Int>()
+            val shows = HashMap<String?, HashSet<String>>()
+            inRuns(kind) { first, last ->
+                for (episode in db.channels().episodeNamesBlocking(kind, first, last)) {
+                    episodes[episode.groupName] = (episodes[episode.groupName] ?: 0) + 1
+                    // (As [showsIn] tells them apart.)
+                    val show = EpisodeNames.parse(episode.name)?.show ?: episode.name
+                    shows.getOrPut(episode.groupName) { HashSet() } += "${episode.playlistId}|${EpisodeNames.showKey(show)}"
                 }
+            }
+            groups.map { group ->
+                val listed = episodes[group.groupName] ?: return@map group
+                group.copy(count = group.count - listed + shows.getValue(group.groupName).size)
             }
         }
         // "Recently added" first, when there are dates to go by.
@@ -339,6 +343,25 @@ class ChannelsRepository(
         } else {
             result
         }
+    }
+
+    /**
+     * Every row of [kind], a couple of thousand at a time: [read] is given the first and last number of each
+     * run. (Android gives a long answer 2 MB at a time, and works it out from the beginning again for each.) The
+     * numbers come from an index alone, so films aren't gone through to find the channels between them.
+     */
+    private inline fun inRuns(kind: String, read: (first: Long, last: Long) -> Unit) {
+        val ids = db.channels().idsBlocking(kind).toLongArray()
+        ids.sort()
+        for (from in ids.indices step ROWS_AT_A_TIME) read(ids[from], ids[minOf(from + ROWS_AT_A_TIME, ids.size) - 1])
+    }
+
+    /** Every live channel's row, in the playlists' order. */
+    private fun liveRows(): List<LiveRow> {
+        val rows = ArrayList<LiveRow>()
+        inRuns(ChannelEntity.KIND_LIVE) { first, last -> rows += db.channels().liveRowsBlocking(first, last) }
+        rows.sortWith(compareBy({ it.playlistId }, { it.position }))
+        return rows
     }
 
     /** The categories across every playlist, in the playlists' order; one several playlists have is counted once. */
@@ -361,9 +384,25 @@ class ChannelsRepository(
         val store = added ?: return emptyList()
         // Only ids and keys are read for every title (a hundred thousand full rows would take seconds
         // on a TV box); each date is looked up once and sorted as plain numbers, newest first.
-        val keys = db.channels().addedKeys(kind)
-        val dates = LongArray(keys.size) { i -> keys[i].let { store.dateOf(it.playlistId, it.kind, it.remoteId, it.url) } ?: 0L }
-        val order = LongArray(keys.size)
+        var titles = LongArray(KEYS_AT_A_TIME)
+        var dates = LongArray(KEYS_AT_A_TIME)
+        var count = 0
+        var after = 0L
+        while (true) {
+            val page = db.channels().addedKeys(kind, after, KEYS_AT_A_TIME)
+            if (count + page.size > titles.size) {
+                titles = titles.copyOf(titles.size * 2)
+                dates = dates.copyOf(dates.size * 2)
+            }
+            for (key in page) {
+                titles[count] = key.id
+                dates[count++] = store.dateOf(key.playlistId, key.kind, key.remoteId, key.url) ?: 0L
+            }
+            if (page.size < KEYS_AT_A_TIME) break
+            after = page.last().id
+        }
+        dates = dates.copyOf(count)
+        val order = LongArray(count)
         sortNewestFirst(order, dates)
         // Then the full rows of the newest, a batch at a time. M3U episodes are gathered under their
         // show (dated by its newest episode, which comes first), so a batch may give fewer shows.
@@ -371,7 +410,7 @@ class ChannelsRepository(
         val seenShows = HashSet<String>()
         var next = 0
         while (result.size < RECENT_LIMIT && next < order.size) {
-            val ids = (next until minOf(next + RECENT_BATCH, order.size)).map { keys[order[it].toInt()].id }
+            val ids = (next until minOf(next + RECENT_BATCH, order.size)).map { titles[order[it].toInt()] }
             next += ids.size
             val byId = db.channels().vodRows(ids).associateBy { it.id }
             for (id in ids) {
@@ -532,6 +571,8 @@ class ChannelsRepository(
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
         private const val NAMES_AT_A_TIME = 4_000
+        private const val KEYS_AT_A_TIME = 4_000
+        private const val ROWS_AT_A_TIME = 2_000
 
         /** How many titles' versions are remembered from outside the categories, and when memory is short. */
         private const val VERSIONS_KEPT = 2_000
