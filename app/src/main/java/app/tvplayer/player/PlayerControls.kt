@@ -290,7 +290,8 @@ fun PlayerControls(
                                 }
                                 // OK again pauses (above, when the button is let go).
                                 Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                    okPressed = true
+                                    // (Not the repeats of the OK that opened the controls, still held.)
+                                    if (event.nativeKeyEvent.repeatCount == 0) okPressed = true
                                     true
                                 }
                                 else -> false

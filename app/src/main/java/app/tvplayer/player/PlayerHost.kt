@@ -215,9 +215,9 @@ fun PlayerHost(
 
         if (mode == PlayerMode.FULL) SubtitleOverlay(cues = controller.cues, look = subtitleLook)
         if (mode == PlayerMode.FULL && controller.vod != null) {
-            VodLayer(controller = controller, subtitles = subtitles, metadata = metadata, intros = intros, onClose = onClose)
+            VodLayer(controller = controller, subtitles = subtitles, metadata = metadata, intros = intros, covered = backup != null, onClose = onClose)
         } else if (mode == PlayerMode.FULL) {
-            FullScreenLayer(controller = controller, subtitles = subtitles, onMinimise = onMinimise, onClose = onClose)
+            FullScreenLayer(controller = controller, subtitles = subtitles, covered = backup != null, onMinimise = onMinimise, onClose = onClose)
         } else {
             MiniLayer(onExpand = onExpand)
         }
@@ -315,6 +315,8 @@ internal fun mediaKey(event: KeyEvent, controller: LivePlayerController): Boolea
 private fun FullScreenLayer(
     controller: LivePlayerController,
     subtitles: SubtitlesRepository,
+    /** The backup player is over it, and has the keys. */
+    covered: Boolean,
     onMinimise: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -359,8 +361,8 @@ private fun FullScreenLayer(
 
     // (While the sound or subtitles are being moved, the bar at the top has the keys.)
     val adjusting = controller.adjusting != null
-    LaunchedEffect(listOpen, controlsOpen, adjusting) {
-        if (!listOpen && !controlsOpen && !adjusting) runCatching { surfaceFocus.requestFocus() }
+    LaunchedEffect(listOpen, controlsOpen, adjusting, covered) {
+        if (!listOpen && !controlsOpen && !adjusting && !covered) runCatching { surfaceFocus.requestFocus() }
     }
 
     Box(
@@ -522,6 +524,8 @@ private fun VodLayer(
     subtitles: SubtitlesRepository,
     metadata: MetadataRepository,
     intros: IntroRepository,
+    /** The backup player is over it, and has the keys. */
+    covered: Boolean,
     onClose: () -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -536,7 +540,8 @@ private fun VodLayer(
     BackHandler { onClose() }
     // The controls are up, or the bar for moving the sound or subtitles: that has the keys, and the rest keeps clear.
     val busy = controlsOpen || controller.adjusting != null
-    LaunchedEffect(busy) { if (!busy) runCatching { focus.requestFocus() } }
+    // (And taken back when the backup player goes, which had them.)
+    LaunchedEffect(busy, covered) { if (!busy && !covered) runCatching { focus.requestFocus() } }
 
     // Skip intro / recap and an early Up next, from TheIntroDB's timings.
     // Asked again once the length is known (SkipDB matches timings to the file's length).
@@ -622,7 +627,8 @@ private fun VodLayer(
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     // OK opens the controls (pause, skip, subtitles, audio, next episode).
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    // (Once a press: held, it could skip an intro, open the controls and pause, one after the other.)
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (event.nativeKeyEvent.repeatCount > 0) true else {
                         when {
                             controller.status == PlaybackStatus.Failed -> controller.retry()
                             controller.status is PlaybackStatus.UpNext || controller.status is PlaybackStatus.StillWatching || upNext -> controller.skipEpisode(+1)
