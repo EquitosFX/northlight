@@ -720,7 +720,7 @@ internal suspend fun readyLibrary(kind: String, state: VodBrowseState, channels:
 private suspend fun documentaryCategories(channels: ChannelsRepository): List<VodRow> {
     val lists = listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES).flatMap { kind ->
         channels.groups(kind).filter { it.groupName?.let(DocumentaryWords::containsMatchIn) == true }.map { group ->
-            channels.inGroup(kind, group.groupName).take(10)
+            channels.firstInGroup(kind, group.groupName, 10)
         }
     }
     val out = ArrayList<VodRow>()
@@ -819,8 +819,8 @@ private fun CategoryRow(
     onOpen: (VodRow, String) -> Unit,
     onSeeAll: (String) -> Unit,
 ) {
-    val rows by produceState(initialValue = channels.cachedInGroup(kind, group.groupName)?.take(ROW_MAX), kind, group.groupName) {
-        value = channels.inGroup(kind, group.groupName).take(ROW_MAX)
+    val rows by produceState(initialValue = channels.cachedFirstInGroup(kind, group.groupName, ROW_MAX), kind, group.groupName) {
+        value = channels.firstInGroup(kind, group.groupName, ROW_MAX)
     }
     val label = categoryLabel(group.groupName)
     val list = rows.orEmpty()
