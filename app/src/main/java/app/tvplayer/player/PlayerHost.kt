@@ -656,7 +656,7 @@ private fun VodLayer(
                 value = if (episode != null) {
                     metadata.lookup(item.title.substringBefore(" · "), ChannelEntity.KIND_SERIES)
                 } else {
-                    metadata.lookup(item.title, ChannelEntity.KIND_MOVIE)
+                    metadata.lookupPlayed(item.title, ChannelEntity.KIND_MOVIE)
                 }
             }
             PlayerControls(

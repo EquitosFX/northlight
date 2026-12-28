@@ -1072,7 +1072,7 @@ private fun FindSubtitles(controller: LivePlayerController, subtitles: Subtitles
 
     LaunchedEffect(item.url) {
         try {
-            val found = subtitles.search(item)
+            val found = subtitles.search(item, controller.frameRate)
             results = found
             message = if (found.isEmpty()) "OpenSubtitles has nothing for this in your language." else null
         } catch (e: Exception) {

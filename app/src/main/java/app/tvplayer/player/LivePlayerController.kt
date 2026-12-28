@@ -491,6 +491,7 @@ class LivePlayerController(
             // Speed belongs to the film or series it was set for: a new one starts at normal speed.
             if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
             speed = 1f
+            audioDelay.decodeForSpeed = false
         }
     }
 
@@ -505,6 +506,12 @@ class LivePlayerController(
     fun chooseSpeed(value: Float) {
         if (vod == null) return
         speed = value
+        // Surround sound sent to the soundbar undecoded only plays at normal speed: this box decodes it instead,
+        // so the film picks up from the same point. (Left so until the next title, as the boost is.)
+        if (value != 1f && !audioDelay.decodeForSpeed) {
+            audioDelay.decodeForSpeed = true
+            if (soundPassedThrough) retry()
+        }
         player.setPlaybackSpeed(value)
         controlsToken++
     }
@@ -765,6 +772,7 @@ class LivePlayerController(
                     androidx.media3.exoplayer.mediacodec.MediaCodecUtil.warmDecoderInfoCache(type, false, false)
                 }
                 androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()
+                boxPicture.showsFourK
             }
         }
         if (!stopped) player
@@ -855,6 +863,7 @@ class LivePlayerController(
     /** [list] is the category it was chosen from (null for every channel): Up and Down stay in it. */
     fun open(channelId: Long?, key: String? = null, list: String? = null) {
         clearTrouble()
+        giveUpRewind()
         leaveVod()
         loadJob?.cancel()
         cancelRecovery()
@@ -915,6 +924,7 @@ class LivePlayerController(
         // (Not each one passed on the way: back goes to the one that was being watched.)
         if (after == 0L) current?.takeIf { it.key != channel.key }?.let { previousChannel = it }
         clearTrouble()
+        giveUpRewind()
         leaveVod()
         backupEnded()
         cancelRecovery()
@@ -961,6 +971,8 @@ class LivePlayerController(
         clearTrouble()
         versionNotice = null
         backupWanted = 0
+        // (A past programme's own job is what plays it, so only for anything else.)
+        if (!item.catchup) giveUpRewind()
         leaveVod()
         backupEnded()
         // (Timed from the press, unless this one started by itself.)
@@ -987,10 +999,13 @@ class LivePlayerController(
         nowNext = emptyList()
         streamInfo = null
         vod = item
+        // (After leaving the last one, whose place was saved just then: this is the later of the two.)
+        if (!item.catchup) onStarted?.invoke(item)
         attempt = 0
         frozenRounds = 0
         backupStartAt = null
         backupTriedFor = null
+        savedPlace = null
         status = PlaybackStatus.Loading
         controlsToken++
         tuneJob = scope.launch {
@@ -1143,6 +1158,7 @@ class LivePlayerController(
         val pause = if (handingOver) !wantsPause else player.playWhenReady
         wantsPause = pause
         if (pause) player.pause() else if (!handingOver) player.play()
+        if (pause && vod != null) placeLeft()
         // Carrying on with this one after being asked whether anyone's still watching.
         if (status is PlaybackStatus.StillWatching) status = PlaybackStatus.Playing
         controlsToken++
@@ -1230,6 +1246,9 @@ class LivePlayerController(
 
     /** Called when a film or episode has been watched to the end. */
     var onFinished: ((VodItem) -> Unit)? = null
+
+    /** A film or episode has started, however it was chosen (Up next and Next episode too). */
+    var onStarted: ((VodItem) -> Unit)? = null
 
     /** For catch-up: where the stream being played starts, measured from the programme's start. */
     private var catchupOffset = 0L
@@ -1426,6 +1445,15 @@ class LivePlayerController(
     var rewindIntoCatchup: (suspend (LineupChannel, Long) -> Boolean)? = null
     private var rewindJob: Job? = null
 
+    /** A past programme being got ready is given up on: something else was chosen, or he's left. */
+    private fun giveUpRewind() {
+        rewindJob?.cancel()
+        carryOnJob?.cancel()
+    }
+
+    /** What follows a finished past programme, being got ready. */
+    private var carryOnJob: Job? = null
+
     /** When what's on this channel started, if it can be watched from there (from this box's recording, or catch-up). */
     val restartFrom: Long?
         get() {
@@ -1473,7 +1501,7 @@ class LivePlayerController(
         if (rewindJob?.isActive == true) return
         catchupAsked()
         // (A moment in, so it's this programme and not the end of the last.)
-        rewindJob = scope.launch { runCatching { into(channel, start + 1_000) } }
+        rewindJob = scope.launch { app.tvplayer.ui.components.attempt { into(channel, start + 1_000) } }
     }
 
     /** Whether rewinding the live channel can carry on back into its catch-up. */
@@ -1524,7 +1552,7 @@ class LivePlayerController(
             controlsToken++
             catchupAsked()
             rewindJob = scope.launch {
-                val worked = runCatching { into(channel, at) }.getOrDefault(false)
+                val worked = app.tvplayer.ui.components.attempt { into(channel, at) }.getOrDefault(false)
                 if (!worked && liveSeekable && current?.key == channel.key) player.seekTo(0)
             }
             return
@@ -1607,7 +1635,7 @@ class LivePlayerController(
     fun addSubtitles(file: File, language: String, name: String) {
         val item = vod ?: return
         val added = AddedSubtitle(file, language, name.replace(SEP, " ").replace('\n', ' ').trim().ifEmpty { "Downloaded subtitles" })
-        addedSubtitles = (listOf(added) + addedSubtitles.filter { it.file != file }).take(MAX_ADDED)
+        addedSubtitles = (listOf(added) + addedSubtitles.filter { it.id != added.id }).take(MAX_ADDED)
         justAdded = added.id
         titleKey()?.let { key ->
             titlePrefs.edit()
@@ -1729,6 +1757,12 @@ class LivePlayerController(
 
     /** Called with time actually watched of a film or episode (for suggestions). */
     var onWatchTime: ((VodItem, Long) -> Unit)? = null
+
+    /** A film or episode was paused or stopped, and where. */
+    var onPlaceLeft: ((VodItem, Long) -> Unit)? = null
+
+    /** The place last saved, so a paused film doesn't keep claiming to be the newest one watched. */
+    private var savedPlace: Pair<String, Long>? = null
     private var timedUrl: String? = null
     private var timedAt = -1L
 
@@ -1748,6 +1782,8 @@ class LivePlayerController(
         timedUrl = item.url
         timedAt = position
         if (position < MIN_RESUME_MILLIS) return
+        if (savedPlace == item.url to position) return
+        savedPlace = item.url to position
         scope.launch {
             if (app.tvplayer.core.player.Finished.isOver(position, duration, credits)) {
                 channels.clearProgress(item.url)
@@ -1770,6 +1806,15 @@ class LivePlayerController(
         }
     }
 
+    /** Saves the place as a film or episode is paused or stopped, and says so. */
+    private fun placeLeft() {
+        val item = vod ?: return
+        saveVodProgress()
+        if (item.catchup) return
+        val position = if (backupActive) backupPosition else player.currentPosition
+        if (position >= MIN_RESUME_MILLIS) onPlaceLeft?.invoke(item, position)
+    }
+
     /** Saves where a film got to before something else plays. */
     private fun leaveVod() {
         upNextJob?.cancel()
@@ -1777,7 +1822,7 @@ class LivePlayerController(
         pendingCatchup = null
         forgetSkip()
         if (vod == null) return
-        saveVodProgress()
+        placeLeft()
         progressJob?.cancel()
         creditsAt = null
         vod = null
@@ -1902,7 +1947,7 @@ class LivePlayerController(
     fun onStop() {
         pausedAway = vod != null && made.isInitialized() && !player.playWhenReady
         if (vod != null) {
-            saveVodProgress()
+            placeLeft()
             resumeAt = mediaPosition()
             progressJob?.cancel()
         }
@@ -1910,6 +1955,7 @@ class LivePlayerController(
         idleJob?.cancel()
         habitJob?.cancel()
         cancelRecovery()
+        giveUpRewind()
         stopTuning()
         // Nothing starts playing while the app is away: the next episode's countdown, a catch-up skip
         // waiting to be made, or the black-screen check.
@@ -1954,6 +2000,7 @@ class LivePlayerController(
         // A sleep timer belongs to the watching it was set for: stopping clears it, so it can't switch
         // off something started later.
         cancelSleep()
+        giveUpRewind()
         leaveVod()
         backupEnded()
         loadJob?.cancel()
@@ -2013,11 +2060,22 @@ class LivePlayerController(
         // played before), not just what its name says.
         // (One that wouldn't start a little while ago goes last, whatever its picture.)
         val wanted = streamChoices.getString(PICK + channel.key, null)
-            ?: return app.tvplayer.core.vod.RealQuality.order(rows, { app.tvplayer.data.SeenQuality.heightOf(context, it?.url) }, { it?.quality ?: 0 })
+            ?: return app.tvplayer.core.vod.RealQuality.order(rows, { app.tvplayer.data.SeenQuality.heightOf(context, it?.url) }, { it?.quality ?: 0 }, most = tallestFor(rows))
                 .sortedBy { row -> row != null && failedCopies.has(row.url) }
         // The chosen copy first.
         val at = namesOf(rows).indexOf(wanted)
         return if (at > 0) listOf(rows[at]) + rows.filterIndexed { i, _ -> i != at } else rows
+    }
+
+    /**
+     * The tallest picture worth trying first: a 4K copy goes after the ones a 1080p box can show. (What the
+     * box can show is slow to find out the first time, so it's only asked where there's a 4K copy.)
+     */
+    private fun tallestFor(rows: List<ChannelEntity?>): Int {
+        val fourK = rows.any { row ->
+            row != null && (app.tvplayer.data.SeenQuality.heightOf(context, row.url) ?: app.tvplayer.core.vod.RealQuality.claimedHeight(row.quality)) > 1200
+        }
+        return if (!fourK || boxPicture.showsFourK) Int.MAX_VALUE else 1080
     }
 
     /** Whether the channel has a copy after the one being tried. */
@@ -2845,7 +2903,7 @@ class LivePlayerController(
                         if (next == null && item.catchup && carryOn != null) {
                             // A catch-up programme that's finished: on to the next one, or back to live.
                             status = PlaybackStatus.Loading
-                            scope.launch { runCatching { carryOn(item) }.onFailure { status = PlaybackStatus.Finished } }
+                            carryOnJob = scope.launch { app.tvplayer.ui.components.attempt { carryOn(item) }.onFailure { status = PlaybackStatus.Finished } }
                         } else if (next == null) {
                             status = PlaybackStatus.Finished
                         } else {
