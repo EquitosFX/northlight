@@ -227,7 +227,8 @@ class PlaylistRepository(
     suspend fun restore(backups: List<PlaylistBackup>, onDone: (List<Long>) -> Unit) {
         // In the app-wide scope: leaving the screen that asked mustn't leave a backup half restored.
         val adding = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val existing = db.playlists().getAllBlocking()
+            // (One on its way out isn't here any more: it's added afresh.)
+            val existing = db.playlists().getAllBlocking().filter { it.id !in removing.value }
             val ids = backups.map { backup ->
                 existing.firstOrNull { it.address == backup.address && it.username == backup.username }?.id
                     ?: db.playlists().insertBlocking(
@@ -271,10 +272,10 @@ class PlaylistRepository(
     private val reloadTried = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     private fun due(playlist: PlaylistEntity, maxAgeHours: Int): Due? {
-        // (Never loaded: still being added.)
-        val refreshed = playlist.refreshedAt ?: return null
         if (playlist.id in removing.value) return null
         val now = System.currentTimeMillis()
+        // Never loaded: being added now (it's looked at again once that's done), or Skyfall was closed half-way.
+        val refreshed = playlist.refreshedAt ?: return if (now - (reloadTried[playlist.id] ?: 0L) > TRY_AGAIN) Due.RELOAD else null
         val partly = mark("partly.${playlist.id}")
         val old = now - refreshed > maxAgeHours * 3_600_000L || (partly != null && now - partly > PARTLY_AGAIN)
         if (maxAgeHours > 0 && old && now - (reloadTried[playlist.id] ?: 0L) > TRY_AGAIN) return Due.RELOAD
@@ -297,7 +298,10 @@ class PlaylistRepository(
      */
     suspend fun upkeep(maxAgeHours: Int, onlyGuideGone: Boolean = false, ready: suspend (guideGone: Boolean) -> Unit = {}) = withContext(Dispatchers.IO) {
         for (id in db.playlists().getAllBlocking().filter { due(it, maxAgeHours) != null }.map { it.id }) {
-            val gone = db.refresh().nextProgrammeBlocking(id, System.currentTimeMillis()) == null
+            val looked = db.playlists().getBlocking(id) ?: continue
+            // (One that never had a guide has none to run out. One never loaded has nothing at all to show.)
+            val gone = looked.refreshedAt == null ||
+                (looked.guideUrls.isNotBlank() && looked.programmeCount > 0 && db.refresh().nextProgrammeBlocking(id, System.currentTimeMillis()) == null)
             if (onlyGuideGone && !gone) continue
             ready(gone)
             turn.withLock {
@@ -315,7 +319,9 @@ class PlaylistRepository(
                         }
                     }
                 } catch (e: Exception) {
-                    // (Everything's as it was, and it's tried again next time.)
+                    // (Everything's as it was, and it's tried again next time.) Its guide may well be there all the same.
+                    val still = if (due == Due.RELOAD) db.playlists().getBlocking(id) else null
+                    if (still != null && due(still, maxAgeHours) == Due.GUIDE) runCatching { quietly { importGuide(still, quiet = true) } }
                 } finally {
                     settled()
                 }
@@ -361,11 +367,9 @@ class PlaylistRepository(
     /** The episode list fetched last time this session (however long ago), to show while it's checked. */
     fun cachedSeriesDetails(series: VodRow): SeriesDetails? = seriesCache.get(seriesKey(series))?.second
 
-    /** A series' seasons and episodes, from its Xtream Codes server; [fresh] asks again even if they were fetched lately. */
-    suspend fun seriesDetails(series: VodRow, fresh: Boolean = false): SeriesDetails {
-        if (!fresh) {
-            seriesCache.get(seriesKey(series))?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.let { return it.second }
-        }
+    /** A series' seasons and episodes, from its Xtream Codes server, or as fetched in the last half hour. */
+    suspend fun seriesDetails(series: VodRow): SeriesDetails {
+        seriesCache.get(seriesKey(series))?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.let { return it.second }
         return seriesAsked(series).await()
     }
 
@@ -650,7 +654,7 @@ class PlaylistRepository(
             urls.indices.map { index ->
                 async { lanes.withPermit { get(index) } }
             }.awaitAll().mapIndexed { index, first ->
-                if (first.isSuccess) return@mapIndexed first
+                if (first.isSuccess || first.exceptionOrNull() is NoRoom) return@mapIndexed first
                 // (By itself this time, after a breath: a provider that refuses several at once may well allow one.)
                 kotlinx.coroutines.delay(RETRY_DOWNLOAD_MILLIS)
                 get(index)
@@ -663,7 +667,14 @@ class PlaylistRepository(
             java.security.DigestInputStream(input, digest).use { hashed -> file.outputStream().use { hashed.copyTo(it, 64 * 1024) } }
         }
         Downloaded(file, digest.hex())
-    }.onFailure { file.delete() }
+    }.recoverCatching { e ->
+        file.delete()
+        val full = generateSequence(e) { it.cause }.any { it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC }
+        throw if (full) NoRoom() else e
+    }
+
+    /** There wasn't room for the file, which says nothing about the provider: it's read from the internet instead. */
+    private class NoRoom : IOException("There's no room left on this box.")
 
     /** What to do when an import can't get all of a playlist's lists. */
     private enum class Missing {
@@ -906,7 +917,8 @@ class PlaylistRepository(
                     )
                 }
                 try {
-                    if (files != null) files[index].getOrThrow().file.inputStream().buffered(64 * 1024).use(read) else fetch(url, read)
+                    val ready = files?.get(index)?.takeIf { it.exceptionOrNull() !is NoRoom }
+                    if (ready != null) ready.getOrThrow().file.inputStream().buffered(64 * 1024).use(read) else fetch(url, read)
                     // (An empty guide where there was one before is a provider caught half-way through making it.)
                     if (listed == 0 && hadBefore) throw IOException("The guide was empty.")
                 } catch (e: Exception) {
@@ -1324,7 +1336,7 @@ class PlaylistRepository(
 
     private fun <T> fetch(url: String, block: (InputStream) -> T): T {
         // Downloaded already for this import: read from the file (or known not to be there to download).
-        prefetched[url]?.let { ready -> return ready.getOrThrow().file.inputStream().buffered(64 * 1024).use { block(it) } }
+        prefetched[url]?.takeIf { it.exceptionOrNull() !is NoRoom }?.let { ready -> return ready.getOrThrow().file.inputStream().buffered(64 * 1024).use { block(it) } }
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("The server answered with error ${response.code}.")

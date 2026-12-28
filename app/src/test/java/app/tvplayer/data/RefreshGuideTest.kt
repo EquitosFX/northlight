@@ -89,7 +89,7 @@ class RefreshGuideTest {
 
     private fun listed(id: Long, channel: String): List<ProgrammeEntity> = runBlocking { db.programmes().inRange(id, channel, start - 1000 * hour, start + 1000 * hour) }
     private fun titles(id: Long, channel: String) = listed(id, channel).map { it.title }
-    private fun match(name: String): String? = db.channels().liveRowsBlocking().first { it.baseName == name }.epgId
+    private fun match(name: String): String? = db.channels().liveRowsBlocking(0, Long.MAX_VALUE).first { it.baseName == name }.epgId
 
     @Test fun aGuideThatFailsKeepsTheListingsAndTheMatches() {
         // Matched by its name: its own guide id is nowhere in the guide.
@@ -196,7 +196,7 @@ class RefreshGuideTest {
 
         // Run out, with reloads turned off: just the guide.
         db.programmes().deleteForPlaylistBlocking(id)
-        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = old, guideRefreshedAt = old, programmeCount = 0))
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = old, guideRefreshedAt = old))
         File(dir, "guides.properties").delete()
         asked.clear()
         val fresh = PlaylistRepository(db, http, CoroutineScope(SupervisorJob() + Dispatchers.IO), guideDir = dir)
@@ -216,5 +216,28 @@ class RefreshGuideTest {
         runBlocking { repeat(3) { repo.upkeep(24) } }
         assertEquals("Once, and its one more try", 2, asked["list.m3u"])
         assertEquals(listOf("News"), titles(id, "one"))
+    }
+
+    @Test fun theGuideIsStillFetchedWhenThePlaylistItselfWontLoad() {
+        playlist(1, "North One" to "one")
+        answers["guide1.xml"] = guide(mapOf("one" to "North One"), listOf(programme("one", 2, "News")))
+        val id = add()
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 1L, guideRefreshedAt = 1L))
+        answers.remove("list.m3u")
+        answers["guide1.xml"] = guide(mapOf("one" to "North One"), listOf(programme("one", 2, "Newer")))
+        runBlocking { repo.upkeep(24) }
+        assertEquals(listOf("Newer"), titles(id, "one"))
+    }
+
+    @Test fun aPlaylistWithoutAGuideIsNeverHurried() {
+        answers["list.m3u"] = "#EXTM3U\n#EXTINF:-1,One\nhttp://tv.invalid/1.ts"
+        val id = add()
+        db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 1L))
+        asked.clear()
+        runBlocking { repo.upkeep(24, onlyGuideGone = true) }
+        assertTrue(asked.isEmpty())
+        val told = ArrayList<Boolean>()
+        runBlocking { repo.upkeep(24) { told += it } }
+        assertEquals(listOf(false), told)
     }
 }

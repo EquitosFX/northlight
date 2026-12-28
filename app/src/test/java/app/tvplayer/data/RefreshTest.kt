@@ -98,8 +98,8 @@ class RefreshTest {
         return finished()
     }
 
-    private fun rows(id: Long, kind: String): List<ChannelEntity> = runBlocking { db.channels().allInSection(kind) }
-        .filter { it.playlistId == id }.map { db.channels().getBlocking(it.id)!! }
+    private fun rows(id: Long, kind: String): List<ChannelEntity> = db.channels().idsBlocking(kind).sorted()
+        .map { db.channels().getBlocking(it)!! }.filter { it.playlistId == id }
 
     /** Everything kept about a kind but its row numbers, for telling whether it's as it was. */
     private fun names(id: Long, kind: String) = rows(id, kind).map { listOf(it.name, it.url, it.groupName) }
@@ -348,5 +348,29 @@ class RefreshTest {
         runBlocking { for (one in series.drop(1)) repo.readySeries(one) }
         assertEquals(70, series.size)
         assertEquals(40, series.count { repo.cachedSeriesDetails(it) != null })
+    }
+
+    @Test fun aFirstImportCutOffIsPickedUpAtTheNextOpening() {
+        goodProvider()
+        val id = db.playlists().insertBlocking(
+            PlaylistEntity(name = "Half", type = PlaylistEntity.TYPE_XTREAM, address = "http://tv.invalid", username = "u", password = "p", addedAt = 1L),
+        )
+        val told = ArrayList<Boolean>()
+        // (Even with automatic refreshes off.)
+        runBlocking { repo.upkeep(0, onlyGuideGone = true) { told += it } }
+        assertEquals(listOf(true), told)
+        assertEquals(60, rows(id, "live").size)
+        assertEquals(ImportState.Idle, repo.importState.value)
+    }
+
+    @Test fun aPlaylistOnItsWayOutIsRestoredAfresh() {
+        goodProvider()
+        val id = add().id
+        repo.removing.value = setOf(id)
+        var ids = emptyList<Long>()
+        runBlocking { repo.restore(listOf(backup)) { ids = it } }
+        assertTrue(finished() is ImportState.Done)
+        assertTrue(ids.single() != id)
+        assertEquals(60, rows(ids.single(), "live").size)
     }
 }
