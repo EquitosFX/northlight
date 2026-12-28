@@ -1384,7 +1384,7 @@ class LivePlayerController(
             else -> liveSeekable
         }
 
-    /** Where a run of skips along a film has got to, before it's been moved there. */
+    /** Where a run of skips along a film or past programme has got to, before it's been moved there. */
     private var pendingSkip: Long? = null
     private var skipRunJob: Job? = null
     private var lastSkipAt = 0L
@@ -1404,17 +1404,17 @@ class LivePlayerController(
         val running = now - lastSkipAt < SKIP_RUN_MILLIS
         lastSkipAt = now
         skipRunJob?.cancel()
-        val distance = t - player.currentPosition
-        if (!running) {
+        // (A past programme's stream starts part-way into it.)
+        fun jump() {
             pendingSkip = null
-            jumpTo(t, distance)
-            return
+            val to = if (vod?.catchup == true) (t - catchupOffset).coerceAtLeast(0) else t
+            jumpTo(to, to - player.currentPosition)
         }
+        if (!running) return jump()
         pendingSkip = t
         skipRunJob = scope.launch {
             delay(SKIP_REST_MILLIS)
-            pendingSkip = null
-            jumpTo(t, t - player.currentPosition)
+            jump()
             // (The run may have gone past what's loaded: the film's server is made ready for the next.)
             vod?.let { ConnectAhead.warm(it.url, http) }
         }
@@ -1445,8 +1445,16 @@ class LivePlayerController(
         timeCatchup(CATCHUP_SKIP)
         val loaded = player.duration
         // Within the part already being streamed, and the stream allows it: a normal seek.
-        if (pendingCatchup == null && player.isCurrentMediaItemSeekable && loaded > 0 && t >= catchupOffset && t < catchupOffset + loaded) {
-            player.seekTo(t - catchupOffset)
+        // (A run of presses is one move, as in a film. A stopped player has nothing to move along in.)
+        if (pendingCatchup == null && player.playbackState != Player.STATE_IDLE && player.isCurrentMediaItemSeekable && loaded > 0 &&
+            t >= catchupOffset && t < catchupOffset + loaded
+        ) {
+            if (settled) {
+                forgetSkip()
+                jumpTo(t - catchupOffset, t - catchupOffset - player.currentPosition)
+            } else {
+                moveTo(t)
+            }
             return
         }
         // Otherwise ask the server again from the new time. It works in whole minutes, so moving
@@ -1454,6 +1462,7 @@ class LivePlayerController(
         // Several presses in a row (5 min, 5 min, 5 min) make one request, once they stop.
         val forward = t > mediaPosition()
         val from = (if (forward) ceilMinute(t) else t - t % MINUTE).coerceIn(0, (plan.lengthMs - MINUTE).coerceAtLeast(0))
+        forgetSkip()
         pendingCatchup = from
         catchupJob?.cancel()
         // Let go of the old stream first: most providers allow one connection at a time, and a second one
@@ -1470,9 +1479,14 @@ class LivePlayerController(
         catchupJob = scope.launch {
             delay(if (settled) CATCHUP_GAP_MILLIS else CATCHUP_SETTLE_MILLIS)
             pendingCatchup = null
+            quietRetries = 0
+            askedForRest = false
             restartCatchup(from, exact = null)
         }
     }
+
+    /** The rest of a past programme has been asked for, after what the provider sent first ran out. */
+    private var askedForRest = false
 
     /** The decoders were kept through a catch-up skip; from when it's playing again they're let go of as usual. */
     private var decodersKept = false
