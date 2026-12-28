@@ -22,14 +22,25 @@ object ViewingHabits {
     /** Bumps whenever something is learnt, so Home can look again. */
     val changed: StateFlow<Int> = changes
     @Volatile private var app: Context? = null
+    private var loaded = false
 
+    /** Nothing is read yet: hundreds of channels take a slow box a while, and the first screen can do without. */
     @Synchronized
     fun init(context: Context) {
         app = context.applicationContext
         counts.clear()
+        loaded = false
+    }
+
+    /** Reads what's been learnt, if that hasn't been done. Everything here does so first; sooner is better. */
+    @Synchronized
+    fun ensureLoaded() {
+        if (loaded) return
+        val context = app ?: return
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).all.forEach { (key, value) ->
             decode(value as? String)?.let { counts[key] = it }
         }
+        loaded = true
     }
 
     private fun decode(text: String?): IntArray? {
@@ -46,6 +57,7 @@ object ViewingHabits {
     /** A mark for [channelKey] at [at] (call every 10 minutes it's watched). */
     @Synchronized
     fun record(channelKey: String, at: Long = System.currentTimeMillis()) {
+        ensureLoaded()
         val row = counts.getOrPut(channelKey) { IntArray(HOURS) }
         row[slot(at)]++
         // Kept to the channels watched most.
@@ -68,7 +80,10 @@ object ViewingHabits {
      * time more than once are offered.
      */
     @Synchronized
-    fun around(at: Long = System.currentTimeMillis(), limit: Int = 8): List<String> = scores(counts, slot(at)).take(limit)
+    fun around(at: Long = System.currentTimeMillis(), limit: Int = 8): List<String> {
+        ensureLoaded()
+        return scores(counts, slot(at)).take(limit)
+    }
 
     internal fun scores(table: Map<String, IntArray>, now: Int): List<String> {
         val hour = now % 24
@@ -90,11 +105,15 @@ object ViewingHabits {
 
     /** Everything learnt, for copying to the viewer's other boxes: channel key to 168 hourly marks. */
     @Synchronized
-    fun export(): Map<String, String> = counts.mapValues { it.value.joinToString(",") }
+    fun export(): Map<String, String> {
+        ensureLoaded()
+        return counts.mapValues { it.value.joinToString(",") }
+    }
 
     /** Takes in another box's marks: each hour keeps the larger count, so nothing is counted twice. */
     @Synchronized
     fun merge(other: Map<String, String>) {
+        ensureLoaded()
         var any = false
         val editor = app?.getSharedPreferences(FILE, Context.MODE_PRIVATE)?.edit()
         for ((key, text) in other) {

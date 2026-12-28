@@ -22,6 +22,21 @@ object CrashLog {
     }
 
     /**
+     * A job in the background failed in a way nobody expected. It isn't worth closing Skyfall for, but it's noted
+     * the same way, so it can be seen and fixed (once: a job that fails every hour says the same each time).
+     */
+    fun noteBackground(context: Context, error: Throwable) {
+        val app = context.applicationContext
+        val what = describe(app, Thread.currentThread(), error)
+        Timing.note("Background job failed", what.lines().drop(1).take(3).joinToString(" "))
+        runCatching { if (read(app) == null) File(app.filesDir, FILE).writeText(KEPT_GOING + "\n" + what) }
+            .onFailure { android.util.Log.w("Skyfall", "Couldn't save the note: ${it.javaClass.simpleName}") }
+    }
+
+    /** Starts a note about something that didn't close Skyfall. */
+    private const val KEPT_GOING = "Skyfall carried on: only a job in the background stopped."
+
+    /**
      * Crashes inside the video and sound engines (VLC, FFmpeg) and "not responding" freezes don't go
      * through the handler above. Android records why the app last ended, so that's checked when it
      * starts and noted the same way. (Android 11 and later: both the Shield and Google TV.)
@@ -56,8 +71,8 @@ object CrashLog {
                 android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "Android closed Skyfall while you were using it because the box ran out of memory.$using"
                 else -> return
             }
-            // A Java crash already wrote its own, fuller note.
-            if (read(app) != null) return
+            // A Java crash already wrote its own, fuller note. (One about a background job gives way to this.)
+            if (read(app)?.startsWith(KEPT_GOING) == false) return
             val build = runCatching {
                 @Suppress("DEPRECATION")
                 app.packageManager.getPackageInfo(app.packageName, 0).versionCode
@@ -119,5 +134,5 @@ object CrashLog {
 
     /** Takes addresses out of a message, in case one carries account details. */
     private fun scrub(message: String?): String =
-        message.orEmpty().replace(Regex("""https?://\S+"""), "<address>").take(400)
+        message.orEmpty().replace(Regex("""\w+://\S+"""), "<address>").take(400)
 }

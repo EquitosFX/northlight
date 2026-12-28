@@ -44,9 +44,13 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         coil.ImageLoader.Builder(this)
             .respectCacheHeaders(false)
             // How many pictures load and how long they take to unpack, for the speed test.
-            .eventListener(app.tvplayer.ui.components.PictureStats)
-            // TMDB pictures are fetched at the size they're shown, not full size.
+            .eventListenerFactory { app.tvplayer.ui.components.PictureStats.Watch() }
+            // Fetched with a client of their own, which gives up sooner on a server that doesn't answer.
+            .okHttpClient { app.tvplayer.ui.components.FailedPictures.client() }
             .components {
+                // First, so it sees what became of each picture in the end.
+                add(app.tvplayer.ui.components.FailedPictures)
+                // TMDB pictures are fetched at the size they're shown, not full size.
                 add(app.tvplayer.ui.components.SmallerPictures)
                 // Provider-hosted pictures: a small ready copy kept after the first showing.
                 add(app.tvplayer.ui.components.PosterCopies)
@@ -93,16 +97,35 @@ class NorthlightApp : Application(), coil.ImageLoaderFactory {
         container.scope.launch(Dispatchers.IO) {
             runCatching { container.database.openHelper.readableDatabase }
             runCatching { coil.Coil.imageLoader(this@NorthlightApp) }
+            app.tvplayer.ui.components.FailedPictures.watch(this@NorthlightApp)
+        }
+        // What the first screen asks for as it's built, made before it does; and what's been learnt of the viewer's habits.
+        container.scope.launch(Dispatchers.IO) {
+            container.http
+            container.myList
+            container.watched
+            container.channelCheck
+            container.updates
+            app.tvplayer.data.ViewingHabits.ensureLoaded()
         }
         // The lettering in its four weights: the first screen's words are measured with it all at once.
         container.scope.launch { runCatching { app.tvplayer.ui.theme.AppType.ready(this@NorthlightApp) } }
         app.tvplayer.ui.components.Timing.codeDoneAt = android.os.SystemClock.uptimeMillis()
     }
+
+    /**
+     * The box is short of memory and Skyfall is well in the background. (Not merely hidden, which comes at a
+     * lower level: a quick trip to another app and back costs nothing.)
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && ::container.isInitialized) container.giveBack()
+    }
 }
 
 private val FIRST_READ = listOf(
     "at_a_glance", "crash_log", "connect_ahead", "watched_titles", "my_list", "new_episodes", "updates", "per_title", "direct_only", "stream_choices", "backup_first", "box_picture",
-    "favourite_order", "viewing_habits",
+    "favourite_order", "viewing_habits", "channel_check", "speed_test", "sync",
 )
 
 /** The app's long-lived objects, created once and shared. */
@@ -110,10 +133,23 @@ class AppContainer(context: Context) {
 
     private val appContext = context.applicationContext
 
-    /** Work started here carries on when the user moves between screens. */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * Work started here carries on when the user moves between screens. A job that fails in a way it didn't
+     * expect is noted (see [CrashLog]) and stops there, rather than closing Skyfall.
+     */
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, error -> CrashLog.noteBackground(appContext, error) },
+    )
 
     val settings = SettingsRepository(appContext)
+
+    /**
+     * Whether Skyfall has opened where Settings › Appearance › Start on says. Kept here, not with the screen:
+     * the screen's own notes come back after Android has cleared Skyfall from memory, but opening it then is
+     * a fresh start.
+     */
+    @Volatile var startHandled = false
 
     /** Home as it was last time ([app.tvplayer.ui.home.LastHome]), being read from the moment Skyfall starts. */
     private val lastHomeFile = java.io.File(appContext.noBackupFilesDir, "last-home.json")
@@ -217,7 +253,13 @@ class AppContainer(context: Context) {
     /** Logos for channels without one (iptv-org). */
     val logoLibrary: LogoLibrary by lazy { LogoLibrary(http, appContext.filesDir) }
 
-    val channels: ChannelsRepository by lazy { ChannelsRepository(database, addedDates, logoLibrary) }
+    private val channelsMade = lazy { ChannelsRepository(database, addedDates, logoLibrary) }
+    val channels: ChannelsRepository by channelsMade
+
+    /** Lets go of what can be read again (never making the channels only to do so). */
+    fun giveBack() {
+        if (channelsMade.isInitialized()) scope.launch { channels.giveBack() }
+    }
 
     val metadata: MetadataRepository by lazy {
         MetadataRepository(database, http, settings, extrasFile = java.io.File(appContext.filesDir, "title-extras.properties"))

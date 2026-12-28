@@ -3,6 +3,7 @@ package app.tvplayer.ui.components
 import android.os.SystemClock
 import coil.intercept.Interceptor
 import coil.memory.MemoryCache
+import coil.request.ImageRequest
 import coil.request.ImageResult
 import kotlinx.coroutines.delay
 
@@ -15,7 +16,7 @@ import kotlinx.coroutines.delay
 object NotWhileFlyingPast : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val request = chain.request
-        if (Quiet.flyingPast() && request.context.let(coil.Coil::imageLoader).memoryCache?.get(MemoryCache.Key(request.data.toString())) == null) {
+        if (Quiet.flyingPast() && !inMemory(request)) {
             val from = SystemClock.uptimeMillis()
             PictureStats.waited.incrementAndGet()
             // (Not for ever: at the end of a list, with the key still held, nothing's moving any more.)
@@ -24,6 +25,10 @@ object NotWhileFlyingPast : Interceptor {
         }
         return chain.proceed(request)
     }
+
+    /** (Provider posters are remembered under a name of their own: see [PosterCopies].) */
+    private fun inMemory(request: ImageRequest): Boolean =
+        coil.Coil.imageLoader(request.context).memoryCache?.get(request.memoryCacheKey ?: MemoryCache.Key(request.data.toString())) != null
 
     private const val MOST_MILLIS = 600L
 }

@@ -161,10 +161,16 @@ class SettingsRepository(private val context: Context) {
     val libraryView: Flow<Boolean> = context.settingsStore.data.map { prefs -> prefs[libraryViewKey] ?: true }
 
     /** Where Skyfall opens: "home" (the usual), "last" (the last channel, playing), "guide", "films" or "series". */
-    val startScreen: Flow<String> = context.settingsStore.data.map { prefs -> prefs[startScreenKey] ?: "home" }
+    val startScreen: Flow<String> = context.settingsStore.data.map { prefs ->
+        (prefs[startScreenKey] ?: "home").also { if (it != lastStart) glance.edit().putString("start_screen", it).apply() }
+    }
+
+    /** [startScreen] as last known, without waiting: Skyfall opens there straight away, not on Home first. */
+    val lastStart: String get() = glance.getString("start_screen", null) ?: "home"
 
     suspend fun setStartScreen(screen: String) {
         context.settingsStore.edit { prefs -> prefs[startScreenKey] = screen }
+        glance.edit().putString("start_screen", screen).apply()
     }
 
     suspend fun setLibraryView(on: Boolean) {
