@@ -1043,7 +1043,7 @@ class LivePlayerController(
         // (Timed from the press, unless this one started by itself.)
         if (item.catchup) {
             val since = android.os.SystemClock.uptimeMillis() - catchupTimedFrom
-            if (since > 20_000 || catchupTimedAs != CATCHUP_START) catchupAsked()
+            if (since > 20_000 || catchupTimedAs != CATCHUP_START) timeCatchup(CATCHUP_START)
         } else {
             catchupTimedFrom = 0L
         }
@@ -1608,7 +1608,11 @@ class LivePlayerController(
         private set
 
     /** The viewer has asked for a past programme: timed from now until its picture shows. */
-    fun catchupAsked() = timeCatchup(CATCHUP_START)
+    fun catchupAsked() {
+        // (A rewind still being got ready would open over it.)
+        giveUpRewind()
+        timeCatchup(CATCHUP_START)
+    }
 
     private fun timeCatchup(name: String) {
         catchupTimedFrom = android.os.SystemClock.uptimeMillis()
