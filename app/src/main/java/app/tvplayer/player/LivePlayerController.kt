@@ -1874,10 +1874,12 @@ class LivePlayerController(
     private fun saveVodProgress() {
         val item = vod ?: return
         if (item.catchup) return
+        // (Not until it's been opened: the player still has the last thing's place.)
+        if (loadedUrl != item.url) return
         // (From the backup player, while it's the one playing.)
         if (backupActive && backupPosition < 0) return
         val position = if (backupActive) backupPosition else player.currentPosition
-        val duration = if (backupActive) backupLength else player.duration.coerceAtLeast(0)
+        val known = if (backupActive) backupLength else player.duration.coerceAtLeast(0)
         val credits = creditsAt
         // Time watched since the last save: forward play only (not a jump ahead or back).
         if (timedUrl == item.url && timedAt >= 0) {
@@ -1890,6 +1892,8 @@ class LivePlayerController(
         if (savedPlace == item.url to position) return
         savedPlace = item.url to position
         scope.launch {
+            // Left before it had loaded: its length is what it was before, not nothing.
+            val duration = if (known > 0) known else channels.progressFor(item.url)?.durationMs ?: 0L
             if (app.tvplayer.core.player.Finished.isOver(position, duration, credits)) {
                 channels.clearProgress(item.url)
                 leaveNextEpisode(item)
@@ -1915,7 +1919,7 @@ class LivePlayerController(
     private fun placeLeft() {
         val item = vod ?: return
         saveVodProgress()
-        if (item.catchup) return
+        if (item.catchup || loadedUrl != item.url) return
         val position = if (backupActive) backupPosition else player.currentPosition
         if (position >= MIN_RESUME_MILLIS) onPlaceLeft?.invoke(item, position)
     }
