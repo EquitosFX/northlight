@@ -193,7 +193,8 @@ class LivePlayerController(
             vod = replacement
             quietRetries = 0
             shortEnds = 0
-            askedForRest = false
+            // (Still only after the rest: if no copy has it, what he's seen is all there is.)
+            askedForRest = askedForRest && !begun
             clearTrouble()
             status = PlaybackStatus.Loading
             startVod(replacement, at)
@@ -2086,6 +2087,8 @@ class LivePlayerController(
     /** [dead]: it isn't there, or isn't something that can be played. */
     private fun recoverVod(dead: Boolean) {
         val item = vod ?: return
+        // (The rest was there and has been playing: a drop now is an ordinary one.)
+        if (begun && mediaPosition() - catchupOffset >= MINUTE) askedForRest = false
         val offline = waitForInternet()
         // A catch-up request that fails straight away is usually the provider not having let go of the
         // last connection yet: try again quietly ("Tuning", not "Reconnecting").
