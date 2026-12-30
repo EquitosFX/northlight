@@ -1,5 +1,6 @@
 package app.tvplayer.demo
 
+import app.tvplayer.core.channels.ChannelVariants
 import app.tvplayer.data.db.ProgrammeEntity
 import app.tvplayer.data.db.ProgressEntity
 import app.tvplayer.data.db.PlaylistEntity
@@ -1435,7 +1436,7 @@ class ScreenshotTest {
                 listOf(
                     ChannelEntity(
                         playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = listed, baseName = listed,
-                        variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(listed), url = url,
+                        variantKey = ChannelVariants.keyOf(listed), url = url,
                         remoteId = 1903L, logo = null, groupName = "Thriller", number = 0, guideId = null, epgId = null, position = 1903,
                     ),
                 ),
