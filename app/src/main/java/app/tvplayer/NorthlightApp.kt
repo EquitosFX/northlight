@@ -246,8 +246,11 @@ class AppContainer(context: Context) {
 
     /** When films and series were added, for "Recently added". */
     val addedDates: AddedDatesStore by lazy { AddedDatesStore(java.io.File(appContext.filesDir, "added")) }
+    /** Films the viewer has said the provider names wrongly ("Wrong film?"). */
+    val titleFixes: app.tvplayer.data.TitleFixes by lazy { app.tvplayer.data.TitleFixes(appContext, database) }
+
     val playlists: PlaylistRepository by lazy {
-        PlaylistRepository(database, http, scope, addedDates, guideDir = java.io.File(appContext.cacheDir, "guides"), zonesFile = java.io.File(appContext.filesDir, "server-zones.properties"))
+        PlaylistRepository(database, http, scope, addedDates, guideDir = java.io.File(appContext.cacheDir, "guides"), zonesFile = java.io.File(appContext.filesDir, "server-zones.properties"), fixes = titleFixes)
     }
 
     /** Logos for channels without one (iptv-org). */
@@ -255,7 +258,7 @@ class AppContainer(context: Context) {
 
     private val channelsMade = lazy {
         // (Fewer of the lists that have been opened are kept in memory on a box with little of it.)
-        ChannelsRepository(database, addedDates, logoLibrary, titlesKept = if (app.tvplayer.player.BoxMemory.isSmall(appContext)) 15_000 else 40_000)
+        ChannelsRepository(database, addedDates, logoLibrary, titlesKept = if (app.tvplayer.player.BoxMemory.isSmall(appContext)) 15_000 else 40_000, fixes = titleFixes)
     }
     val channels: ChannelsRepository by channelsMade
 
@@ -265,7 +268,7 @@ class AppContainer(context: Context) {
     }
 
     val metadata: MetadataRepository by lazy {
-        MetadataRepository(database, http, settings, extrasFile = java.io.File(appContext.filesDir, "title-extras.properties"))
+        MetadataRepository(database, http, settings, extrasFile = java.io.File(appContext.filesDir, "title-extras.properties"), fixes = titleFixes)
     }
 
     val updates: UpdateRepository by lazy { UpdateRepository(appContext, http, scope) }
@@ -284,12 +287,12 @@ class AppContainer(context: Context) {
     /** When series in My list have episodes out today (TVmaze). */
     val airingToday: AiringToday by lazy { AiringToday(appContext, http, metadata) }
 
-    val backup: BackupRepository by lazy { BackupRepository(appContext, database, settings, myList, playlists) }
+    val backup: BackupRepository by lazy { BackupRepository(appContext, database, settings, myList, playlists, titleFixes) }
 
     /** Sets this box up from another one on the same network. */
     val boxCopy: app.tvplayer.data.BoxCopy by lazy { app.tvplayer.data.BoxCopy(http) }
 
-    val sync: app.tvplayer.data.SyncRepository by lazy { app.tvplayer.data.SyncRepository(appContext, database, myList, channels, http, scope) }
+    val sync: app.tvplayer.data.SyncRepository by lazy { app.tvplayer.data.SyncRepository(appContext, database, myList, channels, titleFixes, http, scope) }
 
     val channelCheck: ChannelCheckRepository by lazy { ChannelCheckRepository(appContext, database, http, scope) }
     /** Live scores for Sport (ESPN's free feeds). */

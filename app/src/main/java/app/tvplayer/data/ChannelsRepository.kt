@@ -41,6 +41,8 @@ class ChannelsRepository(
     private val logoLibrary: LogoLibrary? = null,
     /** How many titles, over all the categories opened, are kept in memory (fewer on a box with little of it). */
     titlesKept: Int = 15_000,
+    /** Films the viewer has said the provider names wrongly. */
+    val fixes: TitleFixes? = null,
 ) {
 
     @Volatile private var cached: Pair<LiveStamp, Lineup>? = null
@@ -576,6 +578,14 @@ class ChannelsRepository(
         val list = gathered(rows)
         synchronized(versions) { list.versions.forEach { (id, all) -> versions[id] = Versions(all, list.order) } }
         return list.rows
+    }
+
+    init {
+        // A copy has moved from one film to another: no list read before then is right.
+        fixes?.onChange = {
+            synchronized(versions) { versions.clear() }
+            checkStamp()
+        }
     }
 
     private fun gathered(rows: List<VodRow>): TitleList {

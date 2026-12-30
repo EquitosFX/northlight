@@ -29,6 +29,7 @@ class BackupRepository(
     private val settings: SettingsRepository,
     private val myList: MyListRepository,
     private val playlists: PlaylistRepository,
+    private val fixes: TitleFixes,
 ) {
     private val saved = File(context.filesDir, "backups/skyfall-backup.json")
 
@@ -47,7 +48,8 @@ class BackupRepository(
             BackupData(
                 createdAt = System.currentTimeMillis(),
                 playlists = lists.map { PlaylistBackup(it.name, it.type, it.address, it.username, it.password, it.guideUrls) },
-                settings = settings.exportAll(),
+                // (The corrections go among the settings, so an older Skyfall can still read the file.)
+                settings = settings.exportAll() + if (fixes.all.value.isEmpty()) emptyMap() else mapOf(FIXES to "s:" + kotlinx.serialization.json.Json.encodeToString(FIXES_FORM, fixes.all.value)),
                 favourites = db.favourites().allKeys().mapNotNull(::portable),
                 watchlist = myList.watchlist.value,
                 reminders = myList.reminders.value.mapNotNull { r -> portable(r.channelKey)?.let { r.copy(channelKey = it) } },
@@ -75,7 +77,11 @@ class BackupRepository(
      */
     suspend fun restore(text: String): String {
         val data = BackupCodec.decode(text)
-        settings.importAll(data.settings)
+        settings.importAll(data.settings - FIXES)
+        // Before the playlists load, so their films come in under the right names. Added to those here.
+        data.settings[FIXES]?.let { text ->
+            runCatching { kotlinx.serialization.json.Json.decodeFromString(FIXES_FORM, text.drop(2)) }.getOrNull()?.let { fixes.replaceAll(fixes.all.value + it) }
+        }
         playlists.restore(data.playlists) { ids ->
             fun local(key: String): String? {
                 if (!key.startsWith("p")) return null
@@ -106,5 +112,12 @@ class BackupRepository(
             context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
             "Downloads/Skyfall/$name"
         }.getOrNull()
+    }
+
+    private companion object {
+        const val FIXES = "title_fixes"
+        val FIXES_FORM = kotlinx.serialization.builtins.MapSerializer(
+            kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>(),
+        )
     }
 }

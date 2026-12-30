@@ -19,6 +19,31 @@ object TitleCleaner {
         """(?i)\b(4k|uhd|fhd|hd|sd|2160p|1080p|720p|hevc|x265|x264|h\.?265|h\.?264|hdr|multi(?:-?sub)?|vostfr|dubbed)\b""",
     )
 
+    private const val NUMBER = "(?:[2-9]|1[0-9]|II|III|IV|V|VI{1,3}|IX|X|One|Two|Three|Four|Five)"
+    private val partOf = Regex("""(?i)^(?:part|pt\.?|vol\.?|volume|chapter)\s*(?:1|I|$NUMBER)$""")
+    private val partAlone = Regex("^(?:[2-9]|II|III|IV)$")
+    private val partAfter = Regex("""(?i)[)\]]\s*((?:part|vol\.?|volume|chapter)\s+(?:1|I|$NUMBER))\b""")
+
+    /** The part of a story named in the brackets from [from] on ("Part 2", "II"), or null; [isPart] says what counts. */
+    private fun sequel(text: String, from: Int): String? {
+        var i = from
+        while (i < text.length) {
+            if (NameScan.opens(text[i])) {
+                var close = i + 1
+                while (close < text.length && !NameScan.closes(text[close])) close++
+                if (close >= text.length) break
+                val inside = text.substring(i + 1, close).trim()
+                if (isPart(inside)) return inside
+                i = close
+            }
+            i++
+        }
+        return if (text.length - from > 6) partAfter.find(text, from)?.groupValues?.get(1) else null
+    }
+
+    /** Whether what's in a bracket is which part of a story it is: "Part 2", "Vol. 2", "2", "II". */
+    fun isPart(inside: String): Boolean = inside.length in 1..14 && (partAlone.matches(inside) || (inside.length > 3 && partOf.matches(inside)))
+
     // (See NameScan for why this isn't a handful of patterns.)
     fun clean(name: String): Pair<String, Int?> {
         var text = name.trim()
@@ -34,7 +59,12 @@ object TitleCleaner {
         }
         // Everything from the first bracket on is tags or the year.
         val firstBracket = NameScan.firstBracket(text)
-        if (firstBracket > 0) text = text.substring(0, firstBracket)
+        if (firstBracket > 0) {
+            // Except which part of a story it is: "Film (Part 2)" isn't another copy of "Film".
+            val part = sequel(text, firstBracket)
+            text = text.substring(0, firstBracket)
+            if (part != null) text = "$text $part"
+        }
         if (NameScan.mayHaveQuality(text)) text = text.replace(tags, " ")
         text = NameScan.tidySpaces(text).trim('-', '|', ':', '.', ' ')
         return (text.ifEmpty { name.trim() }) to year
@@ -435,7 +465,8 @@ class LibraryIndex private constructor(
     }
 
     companion object {
-        private const val FORMAT = 1
+        // (2: "Film (Part 2)" is a film of its own.)
+        private const val FORMAT = 2
 
         private const val MOST_COPIES = 16
 

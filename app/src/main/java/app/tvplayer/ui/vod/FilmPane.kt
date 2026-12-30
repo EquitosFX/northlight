@@ -71,10 +71,13 @@ internal fun FilmPane(
     myList: MyListRepository? = null,
     /** Opens one of the "Films like" titles. */
     onOpenTitle: (VodRow) -> Unit = {},
+    /** A copy was really another film: the page to show now, the copy as it was, and what stands in its place in lists. */
+    onMoved: (VodRow, VodRow, VodRow) -> Unit = { _, _, _ -> },
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
     var matching by remember(film.id) { mutableStateOf(false) }
+    var wrong by remember(film.id) { mutableStateOf(false) }
     var rematched by remember(film.id) { mutableStateOf<MetadataEntity?>(null) }
     // (Looked up as its poster was highlighted, usually: there from the first moment.)
     val looked by produceState<MetadataEntity?>(initialValue = metadata.peek(film.name, film.kind), film.id) { value = metadata.lookup(film.name, film.kind) }
@@ -230,7 +233,7 @@ internal fun FilmPane(
                 val watched = LocalWatched.current
                 val seen = film.url in watched
                 AppButton(text = if (seen) "✓ Watched" else "Mark as watched") { watched.mark(film.url, !seen) }
-                AppButton(text = "Wrong info?") { matching = true }
+                AppButton(text = "Wrong film?") { wrong = true }
             }
             // Down from the buttons reaches the director and cast; selecting one shows their other titles.
             // The row runs to the screen edge and scrolls, so no name is cut short.
@@ -238,6 +241,24 @@ internal fun FilmPane(
             // Further down: films like this one, from the playlists.
             LikeThisRow(row = film, title = title, metadata = metadata, onOpen = onOpenTitle, modifier = Modifier.padding(top = 12.dp))
         }
+    }
+    val fixes = channels.fixes
+    if (wrong && fixes != null) {
+        WrongFilmDialog(
+            title = title,
+            current = info?.tmdbId,
+            versions = versions,
+            chosen = chosen,
+            fixes = fixes,
+            metadata = metadata,
+            onWrongDetails = { wrong = false; matching = true },
+            onMoved = { was, now, open ->
+                wrong = false
+                val left = versions.firstOrNull { it.id != was.id }
+                onMoved(if (open || left == null) now else left, was, left ?: now)
+            },
+            onDismiss = { wrong = false },
+        )
     }
     if (matching) {
         TitleMatchPicker(

@@ -42,6 +42,10 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlists WHERE id = :id")
     fun deleteBlocking(id: Long)
+
+    /** Titles in these playlists have changed names: whatever was read from them is out of date, as after a refresh. */
+    @Query("UPDATE playlists SET refreshedAt = COALESCE(refreshedAt, 0) + 1 WHERE id IN (:ids)")
+    suspend fun touch(ids: List<Long>)
 }
 
 /** The few columns the channel list needs, so a large playlist loads quickly. */
@@ -227,6 +231,10 @@ interface ChannelDao {
             "WHERE $IN_PLAYLISTS variantKey = :key AND kind = :kind AND name = :name",
     )
     suspend fun vodByKey(kind: String, key: String, name: String): List<VodRow>
+
+    /** Another name for copies of a film ([app.tvplayer.data.TitleFixes]). */
+    @Query("UPDATE channels SET name = :name, baseName = :name, variantKey = :key WHERE id IN (:ids)")
+    suspend fun rename(ids: List<Long>, name: String, key: String)
 
     /** Every series entry in a playlist; M3U playlists list one per episode. */
     @Query(

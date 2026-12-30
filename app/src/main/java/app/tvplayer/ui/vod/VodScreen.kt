@@ -90,6 +90,7 @@ class VodBrowseState {
     var groupChosen by mutableStateOf(false)
     var series by mutableStateOf<VodRow?>(null)
     var film by mutableStateOf<VodRow?>(null)
+    internal var filmReading by mutableIntStateOf(0)
     var lastIndex by mutableIntStateOf(0)
     var returnToGrid by mutableStateOf(false)
     /** Set when a title was opened from another section (Movie night): Back goes back there. */
@@ -210,9 +211,11 @@ fun VodScreen(
         }
         return
     }
-    val film = state.film
+    // (A tile may have been read before the viewer said it's another film.)
+    val film = state.film?.let { channels.fixes?.now(it) ?: it }
     if (film != null) {
-        key(film.id) {
+        // Which reading of the page this is: read again when one of its copies has turned out to be another film.
+        key(film.id, state.filmReading) {
         FilmPane(
             film = film,
             channels = channels,
@@ -228,6 +231,13 @@ fun VodScreen(
             },
             myList = myList,
             onOpenTitle = { openFrom(film, it) },
+            onMoved = { page, was, stands ->
+                holdFocus()
+                // The library's rows as last shown: the tile stands for a copy that's still this film.
+                state.libraryShelves = state.libraryShelves?.mapValues { (_, row) -> row.map { if (it.id == was.id) stands else it }.distinctBy { it.id } }
+                state.filmReading++
+                state.film = page
+            },
         )
         }
         return

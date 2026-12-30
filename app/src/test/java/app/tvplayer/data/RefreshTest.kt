@@ -104,6 +104,36 @@ class RefreshTest {
     /** Everything kept about a kind but its row numbers, for telling whether it's as it was. */
     private fun names(id: Long, kind: String) = rows(id, kind).map { listOf(it.name, it.url, it.groupName) }
 
+    /** A film the viewer has said is another one keeps its right name through a refresh, until he puts it back. */
+    @Test fun aCorrectedFilmStaysCorrected() = kotlinx.coroutines.runBlocking {
+        context.getSharedPreferences("title_fixes", 0).edit().clear().commit()
+        val fixes = TitleFixes(context, db)
+        val mine = PlaylistRepository(db, http, CoroutineScope(SupervisorJob() + Dispatchers.IO), added, guideDir = File(dir, "guides"), fixes = fixes)
+        goodProvider()
+        val id = add().id
+        val stamp = db.playlists().getBlocking(id)!!.refreshedAt!!
+        fun named(name: String) = rows(id, "movie").filter { it.name == name }.map { it.remoteId }
+        val wrong = kotlinx.coroutines.runBlocking { db.channels().vodByUrls(listOf(rows(id, "movie").first { it.remoteId == 1005L }.url)).single() }
+        fixes.set(wrong, "Title 1005 Part Two (2024)")
+        assertEquals(listOf(1005L), named("Title 1005 Part Two (2024)"))
+        assertTrue("What was read before is out of date", db.playlists().getBlocking(id)!!.refreshedAt!! > stamp)
+        assertEquals("Title 1005", fixes.providersName(fixes.now(wrong)))
+
+        mine.refresh(id)
+        Thread.sleep(100)
+        repeat(600) { if (mine.importState.value is ImportState.Working) Thread.sleep(25) }
+        assertEquals(200, rows(id, "movie").size)
+        assertEquals(listOf(1005L), named("Title 1005 Part Two (2024)"))
+        assertEquals(emptyList<Long>(), named("Title 1005"))
+
+        // Skyfall started again: still known. And put back.
+        val later = TitleFixes(context, db)
+        assertEquals(fixes.all.value, later.all.value)
+        later.set(later.now(wrong), null)
+        assertEquals(listOf(1005L), named("Title 1005"))
+        assertTrue(later.all.value.isEmpty())
+    }
+
     @Test fun filmsThatWontDownloadStayAsTheyWere() {
         goodProvider()
         val id = add().id

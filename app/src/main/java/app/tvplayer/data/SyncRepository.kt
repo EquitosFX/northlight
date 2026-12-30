@@ -64,6 +64,7 @@ class SyncRepository(
     private val db: AppDatabase,
     private val myList: MyListRepository,
     private val channels: ChannelsRepository,
+    private val fixes: TitleFixes,
     private val http: OkHttpClient,
     private val scope: CoroutineScope,
 ) {
@@ -173,6 +174,7 @@ class SyncRepository(
                         db.favourites().observeKeys().distinctUntilChanged().drop(1),
                         myList.watchlist.drop(1),
                         FavouriteOrder.order.drop(1),
+                        fixes.all.drop(1),
                         // Which titles, not how far through: a film saves its place every ten seconds, and
                         // each save would otherwise be a sync on every box. In any order, or two boxes both
                         // playing would keep setting each other off.
@@ -395,6 +397,7 @@ class SyncRepository(
             order = SyncMerge.stamp(load("order"), if (order.isEmpty()) emptyMap() else mapOf("order" to order.joinToString("\n")), now),
             list = SyncMerge.prune(SyncMerge.stamp(load("list"), list, now, stampOf = { key, _ -> addedAt[key] ?: now }), week),
             progress = SyncMerge.prune(SyncMerge.stamp(load("progress"), progress, now, stampOf = { key, _ -> updatedAt[key] ?: now }), week),
+            fixes = SyncMerge.prune(SyncMerge.stamp(load("fixes"), fixes.all.value, now), week),
         )
         save(state)
         return state
@@ -427,6 +430,8 @@ class SyncRepository(
         val order = state.order["order"]
         val wanted = if (order?.present == true) order.value.lines().mapNotNull(names::local) else emptyList()
         if (wanted != FavouriteOrder.order.value) FavouriteOrder.save(wanted)
+        // Copies the viewer has said are another film.
+        fixes.replaceAll(state.fixes.filterValues { it.present }.mapValues { it.value.value })
         // My list, newest first.
         val list = state.list.values.filter { it.present }.flatMap { MyListJson.decodeWatchlist(it.value) }.sortedByDescending { it.addedAt }
         myList.setWatchlist(list)
@@ -481,7 +486,7 @@ class SyncRepository(
 
     private fun save(state: SyncState) {
         dir.mkdirs()
-        for ((name, map) in listOf("favourites" to state.favourites, "order" to state.order, "list" to state.list, "progress" to state.progress)) {
+        for ((name, map) in listOf("favourites" to state.favourites, "order" to state.order, "list" to state.list, "progress" to state.progress, "fixes" to state.fixes)) {
             if (kept[name] == map && name !in unwritten) continue
             kept[name] = map
             val written = runCatching {

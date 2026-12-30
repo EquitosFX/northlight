@@ -1421,6 +1421,103 @@ class ScreenshotTest {
         }
     }
 
+    /**
+     * The provider lists the second film under the first one's name, so Skyfall joined them: said on the film's
+     * page, that copy leaves it for the right film, and can be put back.
+     */
+    @Test fun wrongFilm() {
+        val db = app.container.database
+        val url = "http://demo.invalid/movie/demo/demo/1903.mkv"
+        val listed = "EN - Copper Sky (2022) [4K]"
+        runBlocking(Dispatchers.IO) {
+            val pid = db.playlists().getAllBlocking().first().id
+            db.channels().insertAllBlocking(
+                listOf(
+                    ChannelEntity(
+                        playlistId = pid, kind = ChannelEntity.KIND_MOVIE, name = listed, baseName = listed,
+                        variantKey = app.tvplayer.core.channels.ChannelVariants.keyOf(listed), url = url,
+                        remoteId = 1903L, logo = null, groupName = "Thriller", number = 0, guideId = null, epgId = null, position = 1903,
+                    ),
+                ),
+            )
+            db.playlists().updateBlocking(db.playlists().getBlocking(pid)!!.copy(refreshedAt = System.currentTimeMillis()))
+        }
+        val demo = app.container.testResponder!!
+        app.container.testResponder = okhttp3.Interceptor { chain ->
+            val path = chain.request().url.encodedPath
+            fun reply(body: String) = okhttp3.Response.Builder()
+                .request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toByteArray().toResponseBody("application/json".toMediaType())).build()
+            val first = """"id":5011,"title":"Copper Sky","release_date":"2022-03-01","vote_count":900"""
+            val second = """"id":7999,"title":"Copper Sky 2","release_date":"2025-03-01","vote_count":400"""
+            when {
+                chain.request().url.host != "api.themoviedb.org" -> demo.intercept(chain)
+                path.endsWith("/search/movie") -> reply("""{"results":[{$first},{"id":7998,"title":"A Copper Sky at Night","release_date":"1999-03-01","vote_count":5000},{$second}]}""")
+                path.endsWith("/movie/5011") -> reply("""{$first,"overview":"A retired marshal is pulled back for one last job."}""")
+                path.endsWith("/movie/7999") -> reply("""{$second,"overview":"The marshal rides again.","runtime":118}""")
+                else -> demo.intercept(chain)
+            }
+        }
+        fun names() = runBlocking(Dispatchers.IO) { app.container.channels.search("copper").map { it.name } }
+        fun stored() = runBlocking(Dispatchers.IO) { db.channels().vodByUrls(listOf(url)).map { it.name } }
+        if (names().size != 1) problems += "To begin with the two are one film, but were ${names()}"
+
+        open(Dest.SEARCH)
+        press("right")
+        press("ok")
+        type("copper")
+        press("back")
+        press("down")
+        press("ok")
+        expectFocus("Play", "The film's page")
+        moveTo("Wrong film?", "right", step = "Along to Wrong film?")
+        press("ok")
+        settle()
+        expectShown(listed, "It says what the provider calls this copy")
+        expectFocus("It plays a different film", "The first choice is highlighted")
+        shot("18d-wrong-film")
+        press("ok")
+        settle()
+        expectFocus("plays now", "Which copy: the one that plays now is highlighted")
+        shot("18e-wrong-film-copy")
+        press("ok")
+        settle()
+        expectFocus("Copper Sky 2 (2025)", "The rest of the series is offered first")
+        expectHidden("Copper Sky (2022)  ", "Not the film it's said not to be")
+        shot("18f-wrong-film-which")
+        press("ok")
+        settle()
+        expectShown("Now listed as Copper Sky 2 (2025)", "It says what's happened")
+        shot("18g-wrong-film-done")
+        if (stored() != listOf("Copper Sky 2 (2025) [EN] [4K]")) problems += "The copy should have the right name, but is ${stored()}"
+        if (names().size != 2) problems += "They should be two films now, but were ${names()}"
+        press("right", "ok")
+        settle()
+        expectFocus("Play", "Staying on the first film")
+        expectHidden("Version:", "The first film has one copy left")
+
+        // The second film has its own page and details, and can go back to what the provider said.
+        press("back")
+        type("copper sky 2")
+        press("back")
+        press("down")
+        press("ok")
+        settle()
+        expectShown("The marshal rides again", "The second film's own page")
+        shot("18h-wrong-film-moved")
+        moveTo("Wrong film?", "right", step = "Along to Wrong film? again")
+        press("ok")
+        settle()
+        expectShown(listed, "Still says what the provider calls it")
+        moveTo("Go back to your provider's name", "down", max = 3, step = "Down to going back")
+        shot("18i-wrong-film-back")
+        press("ok")
+        settle()
+        if (stored() != listOf(listed)) problems += "The provider's name should be back, but it's ${stored()}"
+        if (names().size != 1) problems += "They should be one film again, but were ${names()}"
+        app.container.testResponder = demo
+    }
+
     @Test fun missingChannelLogos() = runBlocking<Unit>(Dispatchers.IO) {
         val db = app.container.database
         val pid = db.playlists().getAllBlocking().first().id

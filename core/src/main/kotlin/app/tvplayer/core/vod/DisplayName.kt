@@ -63,7 +63,7 @@ object DisplayName {
                 continue
             }
             val inside = rest.substring(i + 1, close).trim()
-            val said = (inside.length == 4 && NameScan.year(inside, 0) != null) || isQuality(inside) || inside.split(' ').all(::isQuality)
+            val said = (inside.length == 4 && NameScan.year(inside, 0) != null) || isQuality(inside) || inside.split(' ').all(::isQuality) || TitleCleaner.isPart(inside)
             if (!said) tags += inside
             i = close + 1
         }

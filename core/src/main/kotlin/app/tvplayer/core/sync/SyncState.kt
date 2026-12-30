@@ -52,12 +52,15 @@ data class SyncState(
     val order: Map<String, SyncEntry> = emptyMap(),
     val list: Map<String, SyncEntry> = emptyMap(),
     val progress: Map<String, SyncEntry> = emptyMap(),
+    /** Copies the viewer has said are another film ([app.tvplayer.core.vod.TitleFix]). */
+    val fixes: Map<String, SyncEntry> = emptyMap(),
 ) {
     fun merge(theirs: SyncState) = SyncState(
         favourites = SyncMerge.merge(favourites, theirs.favourites),
         order = SyncMerge.merge(order, theirs.order),
         list = SyncMerge.merge(list, theirs.list),
         progress = SyncMerge.merge(progress, theirs.progress),
+        fixes = SyncMerge.merge(fixes, theirs.fixes),
     )
 
     /** To send: with the sender's name and its viewing [habits] (by this box's own channel keys). */
@@ -67,6 +70,7 @@ data class SyncState(
         put("order", SyncMerge.encode(order))
         put("list", SyncMerge.encode(list))
         put("prog", SyncMerge.encode(progress))
+        put("fix", SyncMerge.encode(fixes))
         // "habits", which older builds send and look for, went by the sender's own playlist numbers, so its
         // marks could land on another provider's channel. It's neither sent nor read any more: a box still
         // on an older build finds no habits to take in, and swaps everything else as before.
@@ -81,6 +85,7 @@ data class SyncState(
             order = SyncMerge.decode(json["order"] as? JsonObject),
             list = SyncMerge.decode(json["list"] as? JsonObject),
             progress = SyncMerge.decode(json["prog"] as? JsonObject),
+            fixes = SyncMerge.decode(json["fix"] as? JsonObject),
         )
 
         /** Another box's viewing habits by this box's channel keys, without channels it hasn't got. */

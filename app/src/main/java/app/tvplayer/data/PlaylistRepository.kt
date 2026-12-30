@@ -101,6 +101,8 @@ class PlaylistRepository(
     private val guideDir: java.io.File? = null,
     /** Where each provider's time zone is kept, so catch-up needn't ask for it before starting. */
     private val zonesFile: java.io.File? = null,
+    /** Films the viewer has said the provider names wrongly. */
+    private val fixes: TitleFixes? = null,
 ) {
     /** Each playlist's guide fingerprint last stored, and when its guide was last checked. */
     private val guideMarks = java.util.Properties()
@@ -1276,7 +1278,7 @@ class PlaylistRepository(
 
         fun add(
             kind: String,
-            name: String,
+            listedAs: String,
             url: String,
             remoteId: Long? = null,
             logo: String? = null,
@@ -1293,6 +1295,7 @@ class PlaylistRepository(
             if (kind in kept) return
             clear(kind)
             val isLive = kind == ChannelEntity.KIND_LIVE
+            val name = if (isLive) listedAs else fixes?.rightName(kind, url, listedAs) ?: listedAs
             if (!isLive) dates.getOrPut(kind) { ArrayList() } += AddedDatesStore.key(kind, remoteId, url) to added
             val info = if (isLive) ChannelVariants.analyse(name) else null
             val match = info?.key to guideId

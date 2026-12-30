@@ -43,6 +43,7 @@ class MetadataRepository(
     private val settings: SettingsRepository,
     /** Where IMDb ids and OMDb ratings are kept between runs. */
     private val extrasFile: java.io.File? = null,
+    private val fixes: TitleFixes? = null,
 ) {
     /** "imdb.movie.123" → "tt…"; "ratings.tt…" → "time|imdb|rt|mc". */
     // (Read when it's first wanted, always away from the screen's own thread: it grows to thousands of lines,
@@ -259,13 +260,13 @@ class MetadataRepository(
     private fun cacheKeyOf(type: String, title: String, year: Int?): String = metadataCacheKey(type, title, year)
 
     /** The titles on TMDB this could be, for choosing the right one when the details are wrong. */
-    suspend fun candidates(name: String, kind: String): List<app.tvplayer.core.tmdb.TmdbResult> = withContext(Dispatchers.IO) {
+    suspend fun candidates(name: String, kind: String, most: Int = 8): List<app.tvplayer.core.tmdb.TmdbResult> = withContext(Dispatchers.IO) {
         val key = settings.tmdbKey.first().trim()
         if (key.isEmpty()) return@withContext emptyList()
         val type = if (kind == ChannelEntity.KIND_SERIES) "tv" else "movie"
         val (title, _) = TitleCleaner.clean(name)
         runCatching { TmdbParser.parseSearch(get(TmdbUrls.search(type, title, null), key)) }.getOrDefault(emptyList())
-            .sortedByDescending { it.votes }.take(8)
+            .sortedByDescending { it.votes }.take(most)
     }
 
     /** The viewer says which TMDB title this is: its details (pictures, episode names, runtimes) from that one from now on. */
@@ -830,7 +831,7 @@ class MetadataRepository(
     private val indexLock = kotlinx.coroutines.sync.Mutex()
 
     /** Changes whenever the films and series do. */
-    private suspend fun libraryStamp(): String = "${db.channels().vodCount()}|${db.channels().newestId()}"
+    private suspend fun libraryStamp(): String = "${db.channels().vodCount()}|${db.channels().newestId()}" + fixes?.stamp.orEmpty()
 
     private suspend fun libraryIndex(): LibraryIndex = indexLock.withLock {
         val stamp = libraryStamp()
