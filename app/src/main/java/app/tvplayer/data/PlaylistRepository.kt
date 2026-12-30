@@ -1046,7 +1046,7 @@ class PlaylistRepository(
                 XtreamParser.parseStreams(input) { stream ->
                     batch.add(
                         kind = ChannelEntity.KIND_LIVE,
-                        name = stream.name,
+                        listedAs = stream.name,
                         url = XtreamUrls.live(account, stream.streamId),
                         remoteId = stream.streamId,
                         logo = stream.icon,
@@ -1066,7 +1066,7 @@ class PlaylistRepository(
                 XtreamParser.parseStreams(input) { film ->
                     batch.add(
                         kind = ChannelEntity.KIND_MOVIE,
-                        name = film.name,
+                        listedAs = film.name,
                         url = XtreamUrls.movie(account, film.streamId, film.containerExtension),
                         remoteId = film.streamId,
                         logo = film.icon,
@@ -1083,7 +1083,7 @@ class PlaylistRepository(
                 XtreamParser.parseSeries(input) { series ->
                     batch.add(
                         kind = ChannelEntity.KIND_SERIES,
-                        name = series.name,
+                        listedAs = series.name,
                         url = XtreamUrls.series(account, series.seriesId),
                         remoteId = series.seriesId,
                         logo = series.cover,
@@ -1103,7 +1103,7 @@ class PlaylistRepository(
             M3uParser.parse(input.reader(), onHeader = { header -> guideUrls = header.guideUrls }) { entry ->
                 batch.add(
                     kind = entry.kind.name.lowercase(),
-                    name = entry.name,
+                    listedAs = entry.name,
                     url = entry.url,
                     logo = entry.logo,
                     group = entry.group,
