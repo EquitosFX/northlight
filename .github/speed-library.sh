@@ -248,12 +248,14 @@ extras_big() {
   give big.db databases/northlight.db
   give settings.preferences_pb files/datastore/settings.preferences_pb
   # (Once to get everything ready in the background, which is done after a playlist's been downloaded.)
-  open_fresh 75
+  open_fresh 60
   memory "with 32,000 more films"
   for go in 1 2; do
+    # (Posters fetched afresh each time. The first long category is the one Films opens on.)
+    adb shell "rm -rf $DATA/cache/image_cache $DATA/cache/poster-copies"
     open_fresh 9
     repeat_key 20 3; sleep 4; repeat_key 22 1; sleep 1
-    for c in 1 2 3 4; do
+    for c in 2 3 4; do
       : > lib.pictures
       local from=$(date +%s%3N) ms
       keys tap 20 1 100 >/dev/null; sleep 3
@@ -330,8 +332,8 @@ for round in $(seq 1 $ROUNDS); do
     measure $v
     [ "$round" -eq "$ROUNDS" ] && where $v
     [ $half = yes ] && extras $v
-    [ "$round" -le 2 ] && extras_big $v
     [ $all = yes ] && extras_library $v
+    if [ "$round" -eq 1 ]; then big=$SECONDS; extras_big $v; began=$((began + SECONDS - big)); fi
   done
   took=$((SECONDS - began))
 done

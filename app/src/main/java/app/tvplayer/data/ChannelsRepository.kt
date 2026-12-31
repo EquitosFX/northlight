@@ -551,6 +551,13 @@ class ChannelsRepository(
         else -> db.channels().inGroup(kind, group)
     }
 
+    /** [readGroup] by name alone: neither pictures nor addresses, which are most of what's read. */
+    private suspend fun namesIn(kind: String, group: String?): List<VodRow> {
+        if (group == RECENTLY_ADDED) return recentlyAdded(kind)
+        val rows = db.channels().namesInGroup(kind, group).map { VodRow(it.id, it.playlistId, kind, it.name, "", null, "", it.remoteId, null, null) }
+        return if (kind == ChannelEntity.KIND_SERIES) showsIn(rows) else rows
+    }
+
     // ---- Categories worked out beforehand ----
 
     @Volatile private var ready: ReadyLists? = null
@@ -587,7 +594,7 @@ class ChannelsRepository(
             kinds[kind] = readGroups(kind).map { group ->
                 pause()
                 val from = android.os.SystemClock.uptimeMillis()
-                val list = gathered(readGroup(kind, group.groupName), remember = false)
+                val list = gathered(namesIn(kind, group.groupName), remember = false)
                 // (Changed meanwhile: begun again for the new, by whoever asks next.)
                 if (currentStamp() != stamp) return@withContext
                 busy += android.os.SystemClock.uptimeMillis() - from
@@ -598,10 +605,15 @@ class ChannelsRepository(
         val made = ReadyLists(stamp, kinds)
         ready = made
         runCatching { made.write(readyFile, build) }
+        // (Everything read through once: the database lets go of what it kept of it.)
+        android.database.sqlite.SQLiteDatabase.releaseMemory()
         app.tvplayer.ui.components.Timing.note(
             "Categories made ready", "${kinds.values.sumOf { it.size }} in $busy ms of work, over ${(android.os.SystemClock.uptimeMillis() - started) / 1000} s",
         )
     }
+
+    /** Whether a category is long enough to be worth starting with its first titles, the rest a moment behind. */
+    suspend fun opensInTwo(kind: String, group: String?): Boolean = withContext(Dispatchers.IO) { (readyLists()?.category(kind, group)?.shown?.size ?: 0) > PICKED_OUT }
 
     /** A category's titles ([most]: only the first so many) as worked out beforehand; null if they haven't been. */
     private suspend fun fromReady(kind: String, group: String?, most: Int = Int.MAX_VALUE): TitleList? {

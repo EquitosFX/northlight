@@ -81,6 +81,9 @@ data class VodRow(
     val referrer: String?,
 )
 
+/** A film or series by name alone. */
+data class VodName(val id: Long, val playlistId: Long, val name: String, val remoteId: Long?)
+
 data class GroupCount(val groupName: String?, val count: Int)
 
 /** One playlist's share of a category, and its first title there (they're stored in the playlist's order). */
@@ -182,6 +185,10 @@ interface ChannelDao {
             "WHERE id > :after AND kind = :kind ORDER BY id LIMIT :limit",
     )
     suspend fun addedKeys(kind: String, after: Long, limit: Int): List<AddedKeyRow>
+
+    /** The names in a category, in order: all that's needed to work out what it shows. */
+    @Query("SELECT id, playlistId, name, remoteId FROM channels WHERE $IN_PLAYLISTS kind = :kind AND groupName IS :group ORDER BY playlistId, position")
+    suspend fun namesInGroup(kind: String, group: String?): List<VodName>
 
     @Query("SELECT id, playlistId, kind, name, variantKey, logo, url, remoteId, userAgent, referrer FROM channels WHERE id IN (:ids)")
     suspend fun vodRows(ids: List<Long>): List<VodRow>

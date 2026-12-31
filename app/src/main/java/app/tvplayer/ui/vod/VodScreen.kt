@@ -327,8 +327,8 @@ fun VodScreen(
         val known = channels.cachedInGroup(kind, group)
         if (known != null) {
             value = Listed(group, known)
-        } else if (state.lastIndex < FIRST_POSTERS / 2) {
-            // Opened for the first time: the first few screens of posters at once, and the rest a moment behind.
+        } else if (state.lastIndex < FIRST_POSTERS / 2 && channels.opensInTwo(kind, group)) {
+            // A long one opened for the first time: the first few screens of posters at once, and the rest a moment behind.
             val started = android.os.SystemClock.uptimeMillis()
             channels.startOfGroup(kind, group, FIRST_POSTERS)?.let {
                 value = Listed(group, it)
