@@ -88,6 +88,8 @@ class ReadyCategoriesTest {
         // A playlist that's changed: what was kept isn't used, and is made again.
         val id = db.playlists().getAllBlocking().first().id
         db.channels().insertAllBlocking(listOf(row(id, "movie", "Brand New Film (2026)", null, 9_999, 1L)))
+        // (Other titles, though the playlists say they're as old as ever: not used at the next opening either.)
+        assertNull(ChannelsRepository(db, keptIn = dir, build = 1).startOfGroup("movie", null, 60))
         db.playlists().updateBlocking(db.playlists().getBlocking(id)!!.copy(refreshedAt = 2_000L))
         assertNull(later.startOfGroup("movie", null, 60))
         assertTrue(later.inGroup("movie", null).any { it.name.startsWith("Brand New") })

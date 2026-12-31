@@ -56,6 +56,9 @@ class ReadyLists(
 
     private val byName = kinds.mapValues { (_, list) -> list.associateBy { it.name } }
 
+    /** The same, marked as worked out for another state of the playlists. */
+    fun at(stamp: Long) = ReadyLists(stamp, kinds)
+
     /** The categories of [kind], in order. */
     fun categories(kind: String): List<Category>? = kinds[kind]
 

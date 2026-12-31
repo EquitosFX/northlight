@@ -16,6 +16,7 @@ import app.tvplayer.core.live.LineupChannel
 import app.tvplayer.core.live.LineupRow
 import app.tvplayer.core.mylist.WatchItem
 import app.tvplayer.data.db.AppDatabase
+import app.tvplayer.ui.components.attempt
 import app.tvplayer.data.db.ChannelEntity
 import app.tvplayer.data.db.FavouriteEntity
 import app.tvplayer.data.db.GroupCount
@@ -367,6 +368,12 @@ class ChannelsRepository(
             playlists.sumOf { it.id }
     }
 
+    /**
+     * The same for what's kept in a file, with the newest title's number too: a file outlives a database put back
+     * or begun again, whose playlists can look just as old.
+     */
+    private suspend fun keptStamp(stamp: Long): Long = stamp * 31 + (db.channels().newestId() ?: 0L)
+
     private fun checkStamp(): Long = currentStamp().also(lists::at)
 
     /**
@@ -576,7 +583,9 @@ class ChannelsRepository(
         return readyLock.withLock {
             ready?.let { if (it.stamp == stamp) return@withLock it }
             if (noneReadyFor == stamp) return@withLock null
-            ReadyLists.read(file, stamp, build).also { if (it == null) noneReadyFor = stamp else ready = it }
+            val kept = ReadyLists.read(file, keptStamp(stamp), build)?.at(stamp)
+            if (kept == null) noneReadyFor = stamp else ready = kept
+            kept
         }
     }
 
@@ -589,6 +598,7 @@ class ChannelsRepository(
         val stamp = currentStamp()
         val started = android.os.SystemClock.uptimeMillis()
         var busy = 0L
+        var gone = 0
         val kinds = LinkedHashMap<String, List<ReadyLists.Category>>()
         for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
             kinds[kind] = readGroups(kind).map { group ->
@@ -598,14 +608,19 @@ class ChannelsRepository(
                 // (Changed meanwhile: begun again for the new, by whoever asks next.)
                 if (currentStamp() != stamp) return@withContext
                 busy += android.os.SystemClock.uptimeMillis() - from
+                // (Everything's read through once: the database lets go of what it kept of it as it goes.)
+                gone += list.rows.size
+                if (gone > ROWS_AT_A_TIME) {
+                    gone = 0
+                    android.database.sqlite.SQLiteDatabase.releaseMemory()
+                }
                 ReadyLists.Category.of(group.groupName, group.count, list.rows.map { it.id }, list.versions.values.map { all -> all.map { it.id } })
                     ?: return@withContext
             }
         }
         val made = ReadyLists(stamp, kinds)
         ready = made
-        runCatching { made.write(readyFile, build) }
-        // (Everything read through once: the database lets go of what it kept of it.)
+        attempt { made.at(keptStamp(stamp)).write(readyFile, build) }
         android.database.sqlite.SQLiteDatabase.releaseMemory()
         app.tvplayer.ui.components.Timing.note(
             "Categories made ready", "${kinds.values.sumOf { it.size }} in $busy ms of work, over ${(android.os.SystemClock.uptimeMillis() - started) / 1000} s",
@@ -917,13 +932,13 @@ class ChannelsRepository(
             withContext(NonCancellable) {
                 val file = keptIn?.let { java.io.File(it, "names.bin") }
                 val started = android.os.SystemClock.uptimeMillis()
-                val kept = file?.let { SavedNames.read(it, now, build) }?.let { now to it }
+                val kept = file?.let { SavedNames.read(it, keptStamp(now), build) }?.let { now to it }
                 val found = kept ?: unbroken(::currentStamp) { readNames() }
                 searchIndex = found
                 app.tvplayer.ui.components.Timing.note(
                     "Names for searching", "${found.second.ids.size} ${if (kept != null) "read back" else "made"} in ${android.os.SystemClock.uptimeMillis() - started} ms",
                 )
-                if (kept == null && file != null) runCatching { found.second.write(file, found.first, build) }
+                if (kept == null && file != null) attempt { found.second.write(file, keptStamp(found.first), build) }
                 found.second
             }
         }
