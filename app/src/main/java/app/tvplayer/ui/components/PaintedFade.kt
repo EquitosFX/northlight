@@ -18,6 +18,7 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import app.tvplayer.ui.theme.ThemeId
@@ -291,7 +292,16 @@ private fun DrawScope.extras(extras: FadeExtras) = when (extras) {
  */
 fun Modifier.paintedScrim(from: Float, color: Color): Modifier = drawBehind {
     val strip = strips.getOrPut(from to color) { strip(from, color) }
-    drawImage(strip, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+    // (Only where there's something to it: the clear part above was painted over the picture all the same.)
+    val clear = (from * (strip.height - 1)).toInt().coerceIn(0, strip.height - 1)
+    val whole = IntSize(size.width.roundToInt(), size.height.roundToInt())
+    val top = (whole.height * clear / strip.height.toFloat()).roundToInt()
+    if (whole.width <= 0 || whole.height <= top) return@drawBehind
+    drawImage(
+        strip,
+        srcOffset = IntOffset(0, clear), srcSize = IntSize(strip.width, strip.height - clear),
+        dstOffset = IntOffset(0, top), dstSize = IntSize(whole.width, whole.height - top),
+    )
 }
 
 private val strips = ConcurrentHashMap<Pair<Float, Color>, ImageBitmap>()
