@@ -1557,6 +1557,7 @@ class ScreenshotTest {
         popUpShot("18j-wrong-film-back")
         popUpPress("ok")
         settle()
+        expectShown("your provider's own name for it again", "It says it's gone back")
         if (stored() != listOf(listed)) problems += "The provider's name should be back, but it's ${stored()}"
         if (names().size != 1) problems += "They should be one film again, but were ${names()}"
         app.container.testResponder = demo

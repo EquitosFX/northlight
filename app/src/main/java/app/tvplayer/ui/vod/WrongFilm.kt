@@ -107,7 +107,8 @@ internal fun WrongFilmDialog(
             onDismiss = { onMoved(copy, done, !left) },
         ) {
             Label(
-                text = "It stays that way when your playlist refreshes, and on your other boxes if you sync them. \"Wrong film?\" on its page puts it back.",
+                text = if (fixes.providersName(done) == null) "That's your provider's own name for it again."
+                else "It stays that way when your playlist refreshes, and on your other boxes if you sync them. \"Wrong film?\" on its page puts it back.",
                 style = AppType.body, color = colors.textDim, maxLines = 3,
             )
         }
