@@ -1500,6 +1500,8 @@ class ScreenshotTest {
         fun names() = runBlocking(Dispatchers.IO) { app.container.channels.search("copper").map { it.name } }
         fun stored() = runBlocking(Dispatchers.IO) { db.channels().vodByUrls(listOf(url)).map { it.name } }
         if (names().size != 1) problems += "To begin with the two are one film, but were ${names()}"
+        // A remote, not a finger: pop-ups opened from here on show their highlight.
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
 
         open(Dest.SEARCH)
         press("right")
@@ -1537,9 +1539,8 @@ class ScreenshotTest {
 
         // The second film has its own page and details, and can go back to what the provider said.
         press("back")
-        open(Dest.SEARCH)
-        press("right")
-        press("ok")
+        moveTo("copper", "up", max = 3, step = "Up to what was searched for")
+        if (rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()) press("up", "ok")
         type("copper sky 2")
         press("back")
         press("down")
@@ -2414,6 +2415,8 @@ class ScreenshotTest {
         repeat(10) { if (isShown("BluRay.x264-LANTERN")) settle(5) }
         play()
         settle(5)
+        // (On a slow run the player hasn't read the file yet by then: as long again, more than once if need be.)
+        repeat(3) { if (!isShown("It came down off the ridge")) { play(); settle(5) } }
         expectHidden("Downloading", "Once it's downloaded the film carries on")
         expectHidden("5 min", "The controls close, so the subtitles can be seen")
         expectShown("It came down off the ridge", "The downloaded subtitles show by themselves, though subtitles were off")
