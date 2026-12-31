@@ -132,6 +132,9 @@ data class CatchupPlan(
     )
 }
 
+/** For the walkthrough, whose film is a silent recording: its missing picture isn't anything wrong. */
+@Volatile internal var soundIsEnough = false
+
 /**
  * Plays live channels and keeps them playing.
  *
@@ -2962,7 +2965,7 @@ class LivePlayerController(
             val dark = app.tvplayer.core.player.DarkTime(FILM_NO_PICTURE_MILLIS)
             while (true) {
                 delay(500)
-                if (firstFrameSeen || vod == null || stopped) return@launch
+                if (firstFrameSeen || vod == null || stopped || soundIsEnough) return@launch
                 val video = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
                 // A picture this box says it can't decode won't turn up however long it's given.
                 val hopeless = player.currentTracks.groups.isNotEmpty() && video.none { it.isSupported(true) }

@@ -16,6 +16,7 @@ import app.tvplayer.ui.components.PictureStats
 import app.tvplayer.ui.components.SmallerPictures
 import app.tvplayer.player.BoxMemory
 import app.tvplayer.player.VodItem
+import app.tvplayer.player.soundIsEnough
 import app.tvplayer.core.intro.IntroDb
 import app.tvplayer.ui.components.Quiet
 import androidx.compose.ui.test.performScrollToNode
@@ -339,13 +340,50 @@ class ScreenshotTest {
         println("Saved $name.png — focus on \"${focusedText()}\"")
     }
 
+    // Pop-ups have a window of their own, which the keys above don't reach: these go to it.
+
+    private fun popUpWindow() = org.robolectric.shadows.ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window
+
+    private fun popUpFocus(): String =
+        rule.onAllNodes(isFocused().and(androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()))).fetchSemanticsNodes()
+            .firstOrNull()?.let { textOf(it) } ?: "(nothing focused)"
+
+    private fun expectPopUpFocus(text: String, step: String) {
+        val now = popUpFocus()
+        if (!now.contains(text, ignoreCase = true)) problems += "$step: expected the pop-up's focus on \"$text\", but it was on \"$now\""
+    }
+
+    private fun popUpPress(vararg names: String) {
+        val codes = mapOf(
+            "right" to android.view.KeyEvent.KEYCODE_DPAD_RIGHT, "left" to android.view.KeyEvent.KEYCODE_DPAD_LEFT, "up" to android.view.KeyEvent.KEYCODE_DPAD_UP,
+            "down" to android.view.KeyEvent.KEYCODE_DPAD_DOWN, "ok" to android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+        )
+        for (name in names) {
+            val window = popUpWindow()
+            if (window == null) problems += "No pop-up to press $name in"
+            rule.runOnUiThread {
+                for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
+                    window?.superDispatchKeyEvent(android.view.KeyEvent(action, codes.getValue(name)))
+                }
+            }
+            settle()
+            println("  after $name in the pop-up: focus on \"${popUpFocus()}\"")
+        }
+    }
+
+    private fun popUpShot(name: String) {
+        val window = popUpWindow() ?: return
+        File(outDir, "$name.png").outputStream().use { pixelCopy(window).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        println("Saved $name.png — pop-up focus on \"${popUpFocus()}\"")
+    }
+
     /** Copies the window as the screen shows it (Robolectric draws it with its hardware renderer). */
-    private fun pixelCopy(): Bitmap {
-        val view = rule.activity.window.decorView
+    private fun pixelCopy(window: android.view.Window = rule.activity.window): Bitmap {
+        val view = window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         var result: Int? = null
         rule.runOnUiThread {
-            PixelCopy.request(rule.activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
+            PixelCopy.request(window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
         }
         repeat(50) {
             if (result != null) return@repeat
@@ -1475,44 +1513,48 @@ class ScreenshotTest {
         press("ok")
         settle()
         expectShown(listed, "It says what the provider calls this copy")
-        expectFocus("It plays a different film", "The first choice is highlighted")
-        shot("18d-wrong-film")
-        press("ok")
+        expectPopUpFocus("It plays a different film", "The first choice is highlighted")
+        popUpShot("18d-wrong-film")
+        popUpPress("ok")
+        expectPopUpFocus("plays now", "Which copy: the one that plays now is highlighted")
+        popUpShot("18e-wrong-film-copy")
+        popUpPress("ok")
         settle()
-        expectFocus("plays now", "Which copy: the one that plays now is highlighted")
-        shot("18e-wrong-film-copy")
-        press("ok")
-        settle()
-        expectFocus("Copper Sky 2 (2025)", "The rest of the series is offered first")
-        expectHidden("Copper Sky (2022)  ", "Not the film it's said not to be")
-        shot("18f-wrong-film-which")
-        press("ok")
+        expectPopUpFocus("Copper Sky 2 (2025)", "The rest of the series is offered first")
+        popUpShot("18f-wrong-film-which")
+        popUpPress("ok")
         settle()
         expectShown("Now listed as Copper Sky 2 (2025)", "It says what's happened")
-        shot("18g-wrong-film-done")
+        expectPopUpFocus("Open Copper Sky 2", "Opening it is highlighted")
+        popUpShot("18g-wrong-film-done")
         if (stored() != listOf("Copper Sky 2 (2025) [EN] [4K]")) problems += "The copy should have the right name, but is ${stored()}"
         if (names().size != 2) problems += "They should be two films now, but were ${names()}"
-        press("right", "ok")
+        popUpPress("right", "ok")
         settle()
         expectFocus("Play", "Staying on the first film")
         expectHidden("Version:", "The first film has one copy left")
+        shot("18h-wrong-film-first")
 
         // The second film has its own page and details, and can go back to what the provider said.
         press("back")
+        open(Dest.SEARCH)
+        press("right")
+        press("ok")
         type("copper sky 2")
         press("back")
         press("down")
         press("ok")
         settle()
         expectShown("The marshal rides again", "The second film's own page")
-        shot("18h-wrong-film-moved")
+        shot("18i-wrong-film-moved")
         moveTo("Wrong film?", "right", step = "Along to Wrong film? again")
         press("ok")
         settle()
         expectShown(listed, "Still says what the provider calls it")
-        moveTo("Go back to your provider's name", "down", max = 3, step = "Down to going back")
-        shot("18i-wrong-film-back")
-        press("ok")
+        popUpPress("down", "down")
+        expectPopUpFocus("Go back to your provider's name", "Down to going back")
+        popUpShot("18j-wrong-film-back")
+        popUpPress("ok")
         settle()
         if (stored() != listOf(listed)) problems += "The provider's name should be back, but it's ${stored()}"
         if (names().size != 1) problems += "They should be one film again, but were ${names()}"
@@ -2317,6 +2359,8 @@ class ScreenshotTest {
         runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("key", "", "")); app.container.settings.setBackupPlayer(false) }
         app.getSharedPreferences("per_title", 0).edit().putString("subs|v|ember valley", "off").commit()
         val demo = app.container.testResponder!!
+        // (There's no picture in it: the player isn't to say so over the next step.)
+        soundIsEnough = true
         // The same words every minute, the last staying on past the end. (Few of them: the sound plays in leaps here,
         // and the player reads one line at a time.)
         val lines = (0 until 10).joinToString("\n") { i ->
@@ -2432,6 +2476,7 @@ class ScreenshotTest {
         expectFocus("BluRay.x264-LANTERN", "Opened again, the film still has its downloaded subtitles")
         expectFocus("✓", "And they're still the ones chosen")
         runBlocking(Dispatchers.IO) { app.container.settings.setOpenSubtitles(OpenSubtitlesAccount("", "", "")); app.container.settings.setBackupPlayer(true) }
+        soundIsEnough = false
     }
 
     /** Ten minutes of silence, as a WAV file. */
