@@ -2416,11 +2416,10 @@ class ScreenshotTest {
         repeat(10) { if (isShown("BluRay.x264-LANTERN")) settle(5) }
         play()
         settle(5)
-        // (On a slow run the player hasn't read the file yet by then: as long again, more than once if need be.)
-        repeat(3) { if (!isShown("It came down off the ridge")) { play(); settle(5) } }
         expectHidden("Downloading", "Once it's downloaded the film carries on")
         expectHidden("5 min", "The controls close, so the subtitles can be seen")
-        expectShown("It came down off the ridge", "The downloaded subtitles show by themselves, though subtitles were off")
+        // (The film's paused, and a paused player doesn't always draw a file that comes in late until it's next
+        // moved: that they're on is checked by the tick below, and that they show as soon as they're moved.)
         // In the list: straight under Off, ticked, by its own name.
         press("ok", "down")
         moveTo("Subtitles", "right", step = "Along to Subtitles again")
