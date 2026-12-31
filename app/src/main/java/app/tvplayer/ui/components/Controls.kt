@@ -181,6 +181,8 @@ fun AppDialog(
     onDismiss: () -> Unit,
     overline: String? = null,
     width: Dp = 560.dp,
+    /** What's highlighted when it opens, if not the first button. */
+    start: FocusRequester? = null,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val colors = AppTheme.colors
@@ -210,7 +212,8 @@ fun AppDialog(
         }
         LaunchedEffect(Unit) {
             withFrameNanos { }
-            runCatching { first.requestFocus() }
+            val begun = start != null && runCatching { start.requestFocus() }.getOrDefault(false)
+            if (!begun) runCatching { first.requestFocus() }
         }
     }
 }

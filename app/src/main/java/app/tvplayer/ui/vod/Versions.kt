@@ -43,6 +43,7 @@ internal fun VersionPicker(versions: List<VodRow>, chosen: VodRow, onChoose: (Vo
         overline = "CHOOSE WHICH TO PLAY",
         buttons = listOf(DialogButton("Close", onClick = onDismiss)),
         onDismiss = onDismiss,
+        start = first,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             versions.forEachIndexed { index, version ->
@@ -53,11 +54,6 @@ internal fun VersionPicker(versions: List<VodRow>, chosen: VodRow, onChoose: (Vo
                 ) { onChoose(version) }
             }
         }
-    }
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
     }
 }
 
@@ -84,7 +80,15 @@ internal fun TitleMatchPicker(
         overline = "WRONG DETAILS? CHOOSE THE RIGHT TITLE",
         buttons = listOf(DialogButton("Close", onClick = onDismiss)),
         onDismiss = onDismiss,
+        start = first,
     ) {
+        // (In the pop-up itself: it's put together after the page behind it, and so are its choices.)
+        LaunchedEffect(options) {
+            if (options.isNullOrEmpty()) return@LaunchedEffect
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { first.requestFocus() }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val list = options
             when {
@@ -104,11 +108,5 @@ internal fun TitleMatchPicker(
                 }
             }
         }
-    }
-    LaunchedEffect(options) {
-        if (options.isNullOrEmpty()) return@LaunchedEffect
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
     }
 }

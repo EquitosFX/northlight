@@ -69,14 +69,7 @@ internal fun WrongFilmDialog(
         val name = asked.ifBlank { copy.name }
         value = TitleFix.likeliest(metadata.candidates(name, copy.kind, 20), VodVersions.title(name)).filter { it.id != current }.take(5)
     }
-    // Focus starts on the first choice of each step, once it's there.
     val ready = step != WrongStep.FILM || options != null
-    LaunchedEffect(step, ready, asked) {
-        if (!ready || step == WrongStep.DONE) return@LaunchedEffect
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { first.requestFocus() }
-    }
 
     fun move(name: String?, tmdbId: Long? = null) {
         if (saving) return
@@ -121,97 +114,104 @@ internal fun WrongFilmDialog(
         return
     }
 
-    androidx.compose.runtime.key(step) {
-        AppDialog(
-            title = when (step) {
-                WrongStep.COPY -> "Which copy is wrong?"
-                WrongStep.FILM -> "Which film is it really?"
-                else -> "What's wrong with $title?"
-            },
-            overline = when (step) {
-                WrongStep.COPY -> "YOUR PROVIDER'S NAME FOR EACH"
-                WrongStep.FILM -> "IT'LL BE LISTED UNDER THE FILM YOU CHOOSE"
-                else -> "WRONG FILM?"
-            },
-            buttons = listOf(
-                if (step == WrongStep.ASK) DialogButton("Close", onClick = onDismiss)
-                else DialogButton("Back") { step = if (step == WrongStep.FILM && versions.size > 1) WrongStep.COPY else WrongStep.ASK },
-            ),
-            onDismiss = {
-                when {
-                    step == WrongStep.ASK -> onDismiss()
-                    step == WrongStep.FILM && versions.size > 1 -> step = WrongStep.COPY
-                    else -> step = WrongStep.ASK
+    AppDialog(
+        title = when (step) {
+            WrongStep.COPY -> "Which copy is wrong?"
+            WrongStep.FILM -> "Which film is it really?"
+            else -> "What's wrong with $title?"
+        },
+        overline = when (step) {
+            WrongStep.COPY -> "YOUR PROVIDER'S NAME FOR EACH"
+            WrongStep.FILM -> "IT'LL BE LISTED UNDER THE FILM YOU CHOOSE"
+            else -> "WRONG FILM?"
+        },
+        buttons = listOf(
+            if (step == WrongStep.ASK) DialogButton("Close", onClick = onDismiss)
+            else DialogButton("Back") { step = if (step == WrongStep.FILM && versions.size > 1) WrongStep.COPY else WrongStep.ASK },
+        ),
+        onDismiss = {
+            when {
+                step == WrongStep.ASK -> onDismiss()
+                step == WrongStep.FILM && versions.size > 1 -> step = WrongStep.COPY
+                else -> step = WrongStep.ASK
+            }
+        },
+        start = first,
+    ) {
+        // Each step starts on its first choice, once that's there. (In the pop-up itself, which is put together
+        // after the page behind it.)
+        LaunchedEffect(step, ready, asked) {
+            if (!ready) return@LaunchedEffect
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { first.requestFocus() }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when (step) {
+                WrongStep.ASK -> {
+                    val corrected = fixes.providersName(chosen)
+                    Label(text = "Your provider calls this copy:", style = AppType.caption, color = colors.textDim)
+                    Label(text = providers(chosen), style = AppType.body, maxLines = 2)
+                    Label(
+                        text = if (corrected != null) "You've said it's really ${VodVersions.title(chosen.name)}."
+                        else "If that's the wrong name for what plays, the mistake is your provider's. You can put it right here.",
+                        style = AppType.caption, color = colors.textDim, maxLines = 2,
+                    )
+                    ChoiceChip("It plays a different film", selected = false, modifier = Modifier.fillMaxWidth().focusRequester(first)) {
+                        step = if (versions.size > 1) WrongStep.COPY else WrongStep.FILM
+                    }
+                    ChoiceChip("The picture or description is wrong", selected = false, modifier = Modifier.fillMaxWidth(), onClick = onWrongDetails)
+                    if (corrected != null) {
+                        ChoiceChip("Go back to your provider's name", selected = false, modifier = Modifier.fillMaxWidth()) {
+                            copy = chosen
+                            move(null)
+                        }
+                    }
                 }
-            },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                when (step) {
-                    WrongStep.ASK -> {
-                        val corrected = fixes.providersName(chosen)
-                        Label(text = "Your provider calls this copy:", style = AppType.caption, color = colors.textDim)
-                        Label(text = providers(chosen), style = AppType.body, maxLines = 2)
-                        Label(
-                            text = if (corrected != null) "You've said it's really ${VodVersions.title(chosen.name)}."
-                            else "If that's the wrong name for what plays, the mistake is your provider's. You can put it right here.",
-                            style = AppType.caption, color = colors.textDim, maxLines = 2,
+                WrongStep.COPY -> versions.take(8).forEachIndexed { index, version ->
+                    ChoiceChip(
+                        label = providers(version) + if (version.id == chosen.id) "  ·  plays now" else "",
+                        selected = version.id == chosen.id,
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (version.id == chosen.id || (index == 0 && versions.take(8).none { it.id == chosen.id })) Modifier.focusRequester(first) else Modifier,
+                        ),
+                    ) {
+                        copy = version
+                        step = WrongStep.FILM
+                    }
+                }
+                else -> {
+                    val list = options
+                    when {
+                        list == null -> Label(text = "Looking on TMDB…", style = AppType.body)
+                        list.isEmpty() -> Label(
+                            text = "TMDB has no other film by that name (or there's no TMDB key). Type the film's name below.",
+                            style = AppType.body, color = colors.textDim, maxLines = 2,
                         )
-                        ChoiceChip("It plays a different film", selected = false, modifier = Modifier.fillMaxWidth().focusRequester(first)) {
-                            step = if (versions.size > 1) WrongStep.COPY else WrongStep.FILM
-                        }
-                        ChoiceChip("The picture or description is wrong", selected = false, modifier = Modifier.fillMaxWidth(), onClick = onWrongDetails)
-                        if (corrected != null) {
-                            ChoiceChip("Go back to your provider's name", selected = false, modifier = Modifier.fillMaxWidth()) {
-                                copy = chosen
-                                move(null)
-                            }
-                        }
-                    }
-                    WrongStep.COPY -> versions.take(8).forEachIndexed { index, version ->
-                        ChoiceChip(
-                            label = providers(version) + if (version.id == chosen.id) "  ·  plays now" else "",
-                            selected = version.id == chosen.id,
-                            modifier = Modifier.fillMaxWidth().then(
-                                if (version.id == chosen.id || (index == 0 && versions.take(8).none { it.id == chosen.id })) Modifier.focusRequester(first) else Modifier,
-                            ),
-                        ) {
-                            copy = version
-                            step = WrongStep.FILM
-                        }
-                    }
-                    else -> {
-                        val list = options
-                        when {
-                            list == null -> Label(text = "Looking on TMDB…", style = AppType.body)
-                            list.isEmpty() -> Label(
-                                text = "TMDB has no other film by that name (or there's no TMDB key). Type the film's name below.",
-                                style = AppType.body, color = colors.textDim, maxLines = 2,
-                            )
-                            else -> list.forEachIndexed { index, option ->
-                                ChoiceChip(
-                                    label = option.title + (option.year?.let { " ($it)" } ?: ""),
-                                    selected = false,
-                                    modifier = Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(first) else Modifier),
-                                ) { move(TitleFix.named(providers(copy), option.title, option.year), option.id) }
-                            }
-                        }
-                        if (list != null && asked.isNotBlank()) {
-                            val typed = VodVersions.shown(asked)
+                        else -> list.forEachIndexed { index, option ->
                             ChoiceChip(
-                                label = "Just call it \"${asked.trim()}\"",
+                                label = option.title + (option.year?.let { " ($it)" } ?: ""),
                                 selected = false,
-                                modifier = Modifier.fillMaxWidth().then(if (list.isEmpty()) Modifier.focusRequester(first) else Modifier),
-                            ) { move(TitleFix.named(providers(copy), typed.title, typed.year)) }
+                                modifier = Modifier.fillMaxWidth().then(if (index == 0) Modifier.focusRequester(first) else Modifier),
+                            ) { move(TitleFix.named(providers(copy), option.title, option.year), option.id) }
                         }
-                        TvTextField(
-                            value = typing,
-                            onValueChange = { typing = it },
-                            label = "Not there? Type its name",
-                            placeholder = "Film's name",
-                            modifier = if (list != null && list.isEmpty() && asked.isBlank()) Modifier.focusRequester(first) else Modifier,
-                            onDone = { asked = typing.trim() },
-                        )
                     }
+                    if (list != null && asked.isNotBlank()) {
+                        val typed = VodVersions.shown(asked)
+                        ChoiceChip(
+                            label = "Just call it \"${asked.trim()}\"",
+                            selected = false,
+                            modifier = Modifier.fillMaxWidth().then(if (list.isEmpty()) Modifier.focusRequester(first) else Modifier),
+                        ) { move(TitleFix.named(providers(copy), typed.title, typed.year)) }
+                    }
+                    TvTextField(
+                        value = typing,
+                        onValueChange = { typing = it },
+                        label = "Not there? Type its name",
+                        placeholder = "Film's name",
+                        modifier = if (list != null && list.isEmpty() && asked.isBlank()) Modifier.focusRequester(first) else Modifier,
+                        onDone = { asked = typing.trim() },
+                    )
                 }
             }
         }
