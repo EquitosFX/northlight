@@ -852,8 +852,10 @@ private fun LibraryPoster(row: VodRow, onClick: () -> Unit, onFocus: () -> Unit,
     // Holding OK: My list and watched, without opening the page.
     var actions by remember { mutableStateOf(false) }
     if (actions) TitleActionsDialog(row) { actions = false }
+    val covered = remember { app.tvplayer.ui.components.Covered() }
     FocusSurface(
         onClick = onClick,
+        covered = covered,
         onLongClick = { actions = true },
         modifier = modifier
             .width(PosterWidth)
@@ -863,7 +865,7 @@ private fun LibraryPoster(row: VodRow, onClick: () -> Unit, onFocus: () -> Unit,
         focusScale = 1.08f,
         onFocused = onFocus,
     ) {
-        PosterArt(row)
+        PosterArt(row, covered)
         Names.shown(row.name).tagLine.takeIf { it.isNotEmpty() }?.let {
             QualityBadge(it, Modifier.align(Alignment.BottomStart).padding(6.dp))
         }
@@ -918,8 +920,10 @@ private fun WideTile(
     val wide by produceState(initialValue = metadata.peek(name, kind)?.backdrop, name, kind) {
         value = attempt { metadata.lookup(name, kind)?.backdrop }.getOrNull()
     }
+    val covered = remember { app.tvplayer.ui.components.Covered() }
     FocusSurface(
         onClick = onClick,
+        covered = covered,
         modifier = modifier
             .width(212.dp)
             .aspectRatio(16f / 9f),
@@ -931,12 +935,10 @@ private fun WideTile(
     ) {
         val picture = wide ?: fallback
         if (picture != null && GpuProbe.hide != GpuProbe.Part.POSTER_PICTURES) {
-            AsyncImage(
+            app.tvplayer.ui.components.TilePicture(
                 model = picture,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+                covered = covered,
                 alignment = if (wide != null) Alignment.Center else Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
             )
         }
         Box(Modifier.fillMaxSize().paintedScrim(0.45f, colors.scrim))

@@ -25,6 +25,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -49,6 +50,8 @@ fun FocusSurface(
     onLongClick: (() -> Unit)? = null,
     /** Called as it takes the highlight, at once. */
     onFocused: (() -> Unit)? = null,
+    /** Says when its picture hides all of it, and its colour needn't be painted underneath. */
+    covered: Covered? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     val held = remember { booleanArrayOf(false) }
@@ -122,7 +125,7 @@ fun FocusSurface(
                 },
             )
             .then(if (festive.on) Modifier.clip(shape) else Modifier)
-            .background(fill)
+            .then(if (covered == null) Modifier.background(fill) else Modifier.drawBehind { if (!covered.whole) drawRect(fill) })
             .border(width = ringWidth, color = ringColor, shape = shape)
             .then(if (snow != null) Modifier.snowOn(snow) else Modifier)
             .clickable(

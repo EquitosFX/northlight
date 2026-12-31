@@ -761,8 +761,10 @@ internal fun PosterCard(
     var actions by remember { mutableStateOf(false) }
     if (actions) TitleActionsDialog(row) { actions = false }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val covered = remember { app.tvplayer.ui.components.Covered() }
         FocusSurface(
             onClick = onClick,
+            covered = covered,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f),
@@ -771,7 +773,7 @@ internal fun PosterCard(
             onLongClick = { actions = true },
             onFocused = onFocus,
         ) {
-            PosterArt(row)
+            PosterArt(row, covered)
             if (row.kind == ChannelEntity.KIND_MOVIE && row.url in watched) WatchedTick(Modifier.align(Alignment.TopEnd))
             if (newEpisodes) NewEpisodesBadge(Modifier.align(Alignment.TopStart))
         }
@@ -782,7 +784,7 @@ internal fun PosterCard(
 
 /** A poster's picture: the playlist's own, or TMDB's if that's missing or won't load, over the title. */
 @Composable
-internal fun PosterArt(row: VodRow) {
+internal fun PosterArt(row: VodRow, covered: app.tvplayer.ui.components.Covered) {
     val colors = AppTheme.colors
     var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
     // The title goes underneath, so it shows if the poster is missing, slow to come or fails to load. (Most come
@@ -804,13 +806,12 @@ internal fun PosterArt(row: VodRow) {
     // (Only the few whose own picture is missing go looking for another: it's work for every poster otherwise.)
     val picture = if (ownFailed) posterFromTmdb(row) else row.logo
     if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
-        AsyncImage(
+        app.tvplayer.ui.components.TilePicture(
             model = picture,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
+            covered = covered,
+            name = if (ownFailed || waited) null else Names.title(row.name),
             onSuccess = { came[0] = true },
             onError = { if (!ownFailed) ownFailed = true },
-            modifier = Modifier.fillMaxSize(),
         )
     }
 }

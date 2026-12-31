@@ -89,6 +89,8 @@ private data class PaintedFadeElement(val colors: List<Color>, val vertical: Boo
         if (extras != FadeExtras.NONE) {
             CanvasDrawScope().draw(density, LayoutDirection.Ltr, Canvas(bitmap.asImageBitmap()), Size(size.width.toFloat(), size.height.toFloat())) { extras(extras) }
         }
+        // (Nothing see-through in it, and said so: it's then copied to the screen rather than mixed with what's under it.)
+        if (colors.all { it.alpha == 1f }) bitmap.setHasAlpha(false)
         return bitmap
     }
 }

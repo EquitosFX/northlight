@@ -202,10 +202,12 @@ private fun ResumeCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Mod
     val colors = AppTheme.colors
     val art = Color(tile.color)
     val hold = LocalTileHold.current
+    val covered = remember { app.tvplayer.ui.components.Covered() }
     FocusSurface(
         onClick = onClick,
         // Holding OK: start over, or take it off Continue watching.
         onLongClick = hold?.let { { it(tile) } },
+        covered = covered,
         modifier = modifier.aspectRatio(16f / 9f),
         shape = RoundedCornerShape(10.dp),
         container = art,
@@ -214,13 +216,7 @@ private fun ResumeCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Mod
         focusScale = 1.04f,
     ) {
         if (tile.logo != null) {
-            AsyncImage(
-                model = tile.logo,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
+            app.tvplayer.ui.components.TilePicture(model = tile.logo, covered = covered, alignment = Alignment.TopCenter)
         }
         Box(
             modifier = Modifier
@@ -409,10 +405,12 @@ private fun TileCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modif
     val colors = AppTheme.colors
     val art = Color(tile.color)
     val hold = LocalTileHold.current
+    val covered = remember { app.tvplayer.ui.components.Covered() }
 
     FocusSurface(
         onClick = onClick,
         onLongClick = hold?.let { { it(tile) } },
+        covered = covered,
         modifier = modifier.size(width = 163.dp, height = 92.dp),
         shape = RoundedCornerShape(9.dp),
         container = art,
@@ -421,13 +419,7 @@ private fun TileCard(tile: Tile, onClick: () -> Unit, modifier: Modifier = Modif
     ) {
         if ((tile.vod != null || tile.open != null) && tile.logo != null) {
             // Films and episodes (to carry on with, or suggested) fill the card with their artwork.
-            AsyncImage(
-                model = tile.logo,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
+            app.tvplayer.ui.components.TilePicture(model = tile.logo, covered = covered, alignment = Alignment.TopCenter)
         } else if (tile.logo != null) {
             Logo(
                 url = tile.logo,

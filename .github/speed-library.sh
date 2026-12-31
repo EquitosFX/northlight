@@ -274,15 +274,27 @@ extras_big() {
 # ONLY=moving: the processor time each kind of press costs, screen by screen (what a slow box feels), and what
 # the screen's own thread spends it on. The emulator draws without a graphics chip, so its frames say little.
 rthread_ms() { adb shell "p=\$(pidof $PKG); for t in /proc/\$p/task/*; do [ \"\$(cat \$t/comm)\" = RenderThread ] && cat \$t/schedstat; done" 2>/dev/null | tr -d '\r' | awk '{s+=$1} END {printf "%d", s/1e6}'; }
+# What drawing costs without a graphics chip: the emulator paints every pixel on the server's processor, outside the
+# "TV box" itself (everything it runs but the box's own processors). More painted over more = more of this.
+chip_ms() {
+  local p=$(pgrep -f 'qemu-system' | head -1) t c
+  for t in /proc/$p/task/*; do
+    c=$(cat $t/comm 2>/dev/null); case "$c" in CPU*|*vcpu*) ;; *) echo "$(cut -d' ' -f1 $t/schedstat 2>/dev/null) $c";; esac
+  done | awk '{s+=$1} END {printf "%d", s/1e6}'
+}
+chip_threads() {
+  local p=$(pgrep -f 'qemu-system' | head -1) t
+  for t in /proc/$p/task/*; do echo "$(cut -d' ' -f1 $t/schedstat) $(cat $t/comm)"; done | awk '{n=$1; $1=""; s[$0]+=n} END {for (k in s) printf "%8d ms %s\n", s[k]/1e6, k}' | sort -rn | head -14
+}
 costs() {
-  local name=$1 presses=$2 m r m2 r2; shift 2
+  local name=$1 presses=$2 m r m2 r2 c c2; shift 2
   adb shell dumpsys gfxinfo $PKG reset >/dev/null
-  m=$(thread_ms); r=$(rthread_ms)
+  m=$(thread_ms); r=$(rthread_ms); c=$(chip_ms)
   "$@"; sleep 1.5
-  m2=$(thread_ms); r2=$(rthread_ms)
+  m2=$(thread_ms); r2=$(rthread_ms); c2=$(chip_ms)
   if ! in_front; then echo "$variant: $name: Skyfall wasn't on screen"; return; fi
   echo "$variant: $name: screen's thread $((m2 - m)) ms, drawing thread $((r2 - r)) ms for $presses presses; frames $(frames)"
-  rec "$name: screen's thread, ms" $((m2 - m)); rec "$name: drawing thread, ms" $((r2 - r))
+  rec "$name: screen's thread, ms" $((m2 - m)); rec "$name: drawing thread, ms" $((r2 - r)); rec "$name: painting, ms" $((c2 - c))
 }
 spent_on() {
   local name=$1; shift
@@ -331,6 +343,7 @@ extras_moving() {
     [ $go -eq 3 ] && { sleep 1; spent_on "guide, one at a time" keys tap 20 14 350; }
   done
   adb exec-out screencap -p > "lib.screen.$variant.png"
+  echo "$variant: the emulator's own threads:"; chip_threads
   crashed
 }
 zigzag() { for i in 1 2 3; do keys tap 22 2 300 >/dev/null; keys tap 21 2 300 >/dev/null; done; }
