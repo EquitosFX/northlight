@@ -275,11 +275,11 @@ extras_big() {
 # the screen's own thread spends it on. The emulator draws without a graphics chip, so its frames say little.
 rthread_ms() { adb shell "p=\$(pidof $PKG); for t in /proc/\$p/task/*; do [ \"\$(cat \$t/comm)\" = RenderThread ] && cat \$t/schedstat; done" 2>/dev/null | tr -d '\r' | awk '{s+=$1} END {printf "%d", s/1e6}'; }
 # What drawing costs without a graphics chip: the emulator paints every pixel on the server's processor, outside the
-# "TV box" itself (everything it runs but the box's own processors). More painted over more = more of this.
+# "TV box" itself, on a thread of its own. More painted over more = more of this.
 chip_ms() {
   local p=$(pgrep -f 'qemu-system' | head -1) t c
   for t in /proc/$p/task/*; do
-    c=$(cat $t/comm 2>/dev/null); case "$c" in CPU*|*vcpu*) ;; *) echo "$(cut -d' ' -f1 $t/schedstat 2>/dev/null) $c";; esac
+    c=$(cat $t/comm 2>/dev/null); [ "$c" = RenderThread ] && echo "$(cut -d' ' -f1 $t/schedstat 2>/dev/null) $c"
   done | awk '{s+=$1} END {printf "%d", s/1e6}'
 }
 chip_threads() {
@@ -398,6 +398,36 @@ find_keys
 measure before settling >/dev/null
 echo "sizes: before $(du -k before.apk | cut -f1) KB, after $(du -k after.apk | cut -f1) KB; before is Skyfall $(adb shell dumpsys package $PKG | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1)"
 rm -f lib.starts.* lib.cpu.* lib.timings.*
+# ONLY=layers: how many times over each dot of the main screens is painted (the work a slow graphics chip feels most).
+layers() {
+  local name=$1
+  adb exec-out screencap -p > plain.png
+  adb shell "setprop debug.hwui.overdraw show; service call activity 1599295570" >/dev/null; sleep 2
+  adb exec-out screencap -p > tinted.png
+  adb shell "setprop debug.hwui.overdraw false; service call activity 1599295570" >/dev/null; sleep 1
+  echo "$variant: painted over: $name: $(python3 .github/speed-layers.py plain.png tinted.png)"
+}
+if [ "${ONLY:-}" = layers ]; then
+  python3 -c "import numpy, PIL" 2>/dev/null || pip install -q numpy pillow
+  for v in before after; do
+    variant=$v; adb uninstall $PKG >/dev/null 2>&1; adb install -r "$v.apk" >/dev/null; compiled
+    adb shell am start -W -n $ACT >/dev/null; sleep 4
+    adb shell am force-stop $PKG; sleep 1
+    adb shell "rm -f $DATA/databases/northlight.db*"
+    give big.db databases/northlight.db
+    give settings.preferences_pb files/datastore/settings.preferences_pb
+    open_fresh 45
+    layers "Home, the menu open"
+    repeat_key 22 1; sleep 2; keys tap 20 3 400 >/dev/null; sleep 3; layers "Home, among its rows"
+    open_fresh 6; repeat_key 20 3; sleep 6; layers "Films, the menu open"
+    repeat_key 22 1; sleep 1; keys tap 20 1 100 >/dev/null; sleep 3; repeat_key 22 1; sleep 2
+    keys tap 20 3 400 >/dev/null; sleep 4; layers "Films, a category's posters"
+    open_fresh 6; repeat_key 20 1; sleep 3; repeat_key 22 1; sleep 3; layers "the guide"
+    crashed
+  done
+  kill "$(cat pictures.pid)" 2>/dev/null
+  echo "=== finished after $((SECONDS / 60)) minutes"; exit 0
+fi
 if [ "${ONLY:-}" = moving ]; then
   for round in 1 2; do
     if [ $round -eq 1 ]; then order="before after"; else order="after before"; fi
