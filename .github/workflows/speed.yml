@@ -16,7 +16,7 @@ on:
 
 jobs:
   speed:
-    if: inputs.only != 'library'
+    if: inputs.only != 'library' && inputs.only != 'moving'
     runs-on: ubuntu-latest
     # (On a branch, a failure here is for looking at, not an email.)
     continue-on-error: ${{ github.ref != 'refs/heads/main' }}
@@ -90,7 +90,7 @@ jobs:
           target: google_apis
           disable-animations: false
           disk-size: 6000M
-          script: timeout -k 240 2520 bash .github/speed-library.sh || true
+          script: ONLY=${{ inputs.only }} timeout -k 240 2520 bash .github/speed-library.sh || true
 
       # Each number as noted, and the screen the long show's page was left on, to check by eye.
       - uses: actions/upload-artifact@v4
@@ -140,7 +140,7 @@ jobs:
   # Installing as the in-app updater does, with the startup profile beside the APK: Android should
   # compile Skyfall for speed straight away (Android 14, like the Google TV Streamer).
   install-profile:
-    if: inputs.only != 'library'
+    if: inputs.only != 'library' && inputs.only != 'moving'
     runs-on: ubuntu-latest
     # (On a branch, a failure here is for looking at, not an email.)
     continue-on-error: ${{ github.ref != 'refs/heads/main' }}
@@ -180,7 +180,7 @@ jobs:
 
   # How long each load takes with a big playlist (on the build machine, for comparing changes).
   load-times:
-    if: inputs.only != 'library'
+    if: inputs.only != 'library' && inputs.only != 'moving'
     runs-on: ubuntu-latest
     # (On a branch, a failure here is for looking at, not an email.)
     continue-on-error: ${{ github.ref != 'refs/heads/main' }}

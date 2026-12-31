@@ -271,6 +271,69 @@ extras_big() {
   give seed.db databases/northlight.db
   crashed
 }
+# ONLY=moving: the processor time each kind of press costs, screen by screen (what a slow box feels), and what
+# the screen's own thread spends it on. The emulator draws without a graphics chip, so its frames say little.
+rthread_ms() { adb shell "p=\$(pidof $PKG); for t in /proc/\$p/task/*; do [ \"\$(cat \$t/comm)\" = RenderThread ] && cat \$t/schedstat; done" 2>/dev/null | tr -d '\r' | awk '{s+=$1} END {printf "%d", s/1e6}'; }
+costs() {
+  local name=$1 presses=$2 m r m2 r2; shift 2
+  adb shell dumpsys gfxinfo $PKG reset >/dev/null
+  m=$(thread_ms); r=$(rthread_ms)
+  "$@"; sleep 1.5
+  m2=$(thread_ms); r2=$(rthread_ms)
+  if ! in_front; then echo "$variant: $name: Skyfall wasn't on screen"; return; fi
+  echo "$variant: $name: screen's thread $((m2 - m)) ms, drawing thread $((r2 - r)) ms for $presses presses; frames $(frames)"
+  rec "$name: screen's thread, ms" $((m2 - m)); rec "$name: drawing thread, ms" $((r2 - r))
+}
+spent_on() {
+  local name=$1; shift
+  adb shell "simpleperf record -p \$(pidof $PKG) -e cpu-clock -f 2000 -g --duration 6 -o /data/local/tmp/p.data" >/dev/null 2>&1 &
+  local job=$!
+  sleep 1; "$@"; wait $job
+  local main=$(adb shell pidof $PKG | tr -d '\r')
+  echo "=== $variant: $name: by thread"; adb shell "simpleperf report -i /data/local/tmp/p.data --sort comm" 2>/dev/null | head -22
+  echo "=== $variant: $name: the screen's thread, with what it called"
+  adb shell "simpleperf report -i /data/local/tmp/p.data --tids $main --children --sort symbol" 2>/dev/null | grep -v "^$" | head -170 | cut -c1-210
+}
+extras_moving() {
+  variant=$1
+  adb logcat -c
+  adb shell am force-stop $PKG; sleep 1
+  adb shell "rm -f $DATA/databases/northlight.db*"
+  give big.db databases/northlight.db
+  give settings.preferences_pb files/datastore/settings.preferences_pb
+  open_fresh ${SETTLE:-45}
+  for go in 1 2 3; do
+    open_fresh 9
+    # Home: down its rows and along them.
+    repeat_key 22 1; sleep 1
+    costs "Home, 5 down" 5 keys tap 20 5 400
+    costs "Home, 8 along" 8 keys tap 22 8 300
+    open_fresh 6
+    # Films, a long category: down its posters singly, held, and back up; and along.
+    repeat_key 20 3; sleep 4; repeat_key 22 1; sleep 1; keys tap 20 1 100 >/dev/null; sleep 3
+    costs "categories, 10 down quickly" 10 keys tap 20 10 150
+    keys tap 19 10 150 >/dev/null; sleep 3
+    repeat_key 22 1; sleep 2
+    costs "posters, 20 down one at a time" 20 keys tap 20 20 350
+    costs "posters, 20 back up" 20 keys tap 19 20 350
+    costs "posters, 12 along and back" 12 zigzag
+    costs "posters, down held 4 s" 80 keys hold 20 4
+    costs "posters, up held 3 s" 60 keys hold 19 3
+    if [ $go -eq 3 ]; then
+      sleep 1; spent_on "posters, one at a time" keys tap 20 14 350
+      sleep 1; spent_on "posters, held" keys hold 20 4
+    fi
+    # The guide.
+    open_fresh 6
+    repeat_key 20 1; sleep 3; keys tap 20 1 100 >/dev/null; sleep 1; repeat_key 22 1; repeat_key 23 1; sleep 3
+    costs "guide, 15 down" 15 keys tap 20 15 350
+    costs "guide, down held 4 s" 80 keys hold 20 4
+    [ $go -eq 3 ] && { sleep 1; spent_on "guide, one at a time" keys tap 20 14 350; }
+  done
+  adb exec-out screencap -p > "lib.screen.$variant.png"
+  crashed
+}
+zigzag() { for i in 1 2 3; do keys tap 22 2 300 >/dev/null; keys tap 21 2 300 >/dev/null; done; }
 # Where the processor's time goes in the first few seconds.
 where() {
   variant=$1
@@ -322,6 +385,19 @@ find_keys
 measure before settling >/dev/null
 echo "sizes: before $(du -k before.apk | cut -f1) KB, after $(du -k after.apk | cut -f1) KB; before is Skyfall $(adb shell dumpsys package $PKG | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1)"
 rm -f lib.starts.* lib.cpu.* lib.timings.*
+if [ "${ONLY:-}" = moving ]; then
+  for round in 1 2; do
+    if [ $round -eq 1 ]; then order="before after"; else order="after before"; fi
+    for v in $order; do
+      variant=$v; adb uninstall $PKG >/dev/null 2>&1; adb install -r "$v.apk" >/dev/null; compiled
+      adb shell am start -W -n $ACT >/dev/null; sleep 4
+      extras_moving $v
+    done
+  done
+  python3 .github/speed-extras.py compare lib.numbers.before lib.numbers.after
+  kill "$(cat pictures.pid)" 2>/dev/null
+  echo "=== finished after $((SECONDS / 60)) minutes"; exit 0
+fi
 for round in $(seq 1 $ROUNDS); do
   if [ $((round % 2)) -eq 1 ]; then order="before after"; else order="after before"; fi
   # What this round has time for, going by the last: all the extras, the first half (7 minutes less), or none.
