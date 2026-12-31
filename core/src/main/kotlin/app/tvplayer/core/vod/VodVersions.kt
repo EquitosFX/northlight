@@ -33,11 +33,15 @@ object VodVersions {
     fun title(raw: String): String = shown(raw).title
 
     /** What makes copies the same title: its tidy name. */
-    fun key(raw: String): String = shown(raw).title.lowercase().filter(Char::isLetterOrDigit)
+    fun key(raw: String): String = keyOf(shown(raw))
+
+    private fun keyOf(name: ShownName): String = name.title.lowercase().filter(Char::isLetterOrDigit)
 
     /** 4 for 4K, 3 for FHD (1080p), 2 for HD (720p) or unmarked, 1 for SD. */
-    fun quality(raw: String): Int {
-        val tags = shown(raw).tags
+    fun quality(raw: String): Int = qualityOf(shown(raw))
+
+    private fun qualityOf(name: ShownName): Int {
+        val tags = name.tags
         return when {
             "4K" in tags -> 4
             "FHD" in tags -> 3
@@ -47,8 +51,10 @@ object VodVersions {
     }
 
     /** 2 for marked English, 1 for no language marked, 0 for another language. */
-    fun english(raw: String): Int {
-        val tags = shown(raw).tags.map { it.uppercase() }
+    fun english(raw: String): Int = englishOf(shown(raw))
+
+    private fun englishOf(name: ShownName): Int {
+        val tags = name.tags.map { it.uppercase() }
         return when {
             tags.any { it in ENGLISH } -> 2
             tags.any { it in LANGUAGES } -> 0
@@ -60,13 +66,14 @@ object VodVersions {
      * The order versions are tried in: English (or no language marked) before other languages, then
      * the best quality, then marked English before unmarked, then as listed.
      */
-    fun <T> best(items: List<T>, name: (T) -> String): List<T> =
-        items.withIndex().sortedWith(
-            compareByDescending<IndexedValue<T>> { if (english(name(it.value)) == 0) 0 else 1 }
-                .thenByDescending { quality(name(it.value)) }
-                .thenByDescending { english(name(it.value)) }
-                .thenBy { it.index },
-        ).map { it.value }
+    fun <T> best(items: List<T>, name: (T) -> String): List<T> = order(items) { shown(name(it)) }
+
+    private fun <T> order(items: List<T>, read: (T) -> ShownName): List<T> {
+        class Copy(val item: T, val english: Int, val quality: Int)
+        return items.map { item -> read(item).let { Copy(item, englishOf(it), qualityOf(it)) } }.sortedWith(
+            compareByDescending<Copy> { if (it.english == 0) 0 else 1 }.thenByDescending { it.quality }.thenByDescending { it.english },
+        ).map { it.item }
+    }
 
     /**
      * [items] with copies of the same title gathered: each title once, at the place its first copy
@@ -74,26 +81,35 @@ object VodVersions {
      * Copies with different years are different titles (a remake), except copies with no year, which
      * join the one year-group of their title when there's exactly one.
      */
-    fun <T> gather(items: List<T>, name: (T) -> String): List<Pair<T, List<T>>> {
-        val groups = LinkedHashMap<String, MutableList<T>>()
+    fun <T> gather(items: List<T>, name: (T) -> String): List<Pair<T, List<T>>> = gather(items, remember = true, name)
+
+    /** The same; [remember]: whether the names read are kept for next time (not when going through the whole library). */
+    fun <T> gather(items: List<T>, remember: Boolean, name: (T) -> String): List<Pair<T, List<T>>> {
+        // (Each name is read, and its key made, once.)
+        val read = ArrayList<ShownName>(items.size)
+        val keys = ArrayList<String>(items.size)
         val yearsByTitle = HashMap<String, MutableSet<Int>>()
         for (item in items) {
-            val year = shown(name(item)).year
-            year?.let { yearsByTitle.getOrPut(key(name(item))) { HashSet() } += it }
-        }
-        for (item in items) {
             val raw = name(item)
-            val title = key(raw)
+            val shown = if (remember) shown(raw) else synchronized(parsed) { parsed[raw] } ?: DisplayName.of(raw)
+            val key = keyOf(shown)
+            read += shown
+            keys += key
+            shown.year?.let { yearsByTitle.getOrPut(key) { HashSet(2) } += it }
+        }
+        val groups = LinkedHashMap<String, MutableList<Int>>()
+        for (i in items.indices) {
+            val title = keys[i]
             if (title.isEmpty()) {
-                groups.getOrPut("\u0000" + groups.size) { ArrayList(1) } += item
+                groups.getOrPut("\u0000" + groups.size) { ArrayList(1) } += i
                 continue
             }
-            val year = shown(raw).year ?: yearsByTitle[title]?.singleOrNull()
-            groups.getOrPut("$title|${year ?: ""}") { ArrayList(2) } += item
+            val year = read[i].year ?: yearsByTitle[title]?.singleOrNull()
+            groups.getOrPut("$title|${year ?: ""}") { ArrayList(2) } += i
         }
         return groups.values.map { copies ->
-            val ordered = if (copies.size > 1) best(copies, name) else copies
-            ordered.first() to ordered
+            val ordered = if (copies.size > 1) order(copies) { read[it] } else copies
+            items[ordered.first()] to ordered.map(items::get)
         }
     }
 

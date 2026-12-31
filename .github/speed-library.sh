@@ -239,6 +239,36 @@ extras_library() {
   give seed.db databases/northlight.db
   crashed
 }
+# Third: categories of 8,000 films opened for the first time: from the press to their first poster being asked for.
+extras_big() {
+  variant=$1
+  adb logcat -c
+  adb shell am force-stop $PKG; sleep 1
+  adb shell "rm -f $DATA/databases/northlight.db*"
+  give big.db databases/northlight.db
+  give settings.preferences_pb files/datastore/settings.preferences_pb
+  # (Once to get everything ready in the background, which is done after a playlist's been downloaded.)
+  open_fresh 75
+  memory "with 32,000 more films"
+  for go in 1 2; do
+    open_fresh 9
+    repeat_key 20 3; sleep 4; repeat_key 22 1; sleep 1
+    for c in 1 2 3 4; do
+      : > lib.pictures
+      local from=$(date +%s%3N) ms
+      keys tap 20 1 100 >/dev/null; sleep 3
+      ms=$(grep "/big$c-" lib.pictures | head -1 | awk -v f="$from" '{print $2 - f}')
+      echo "$variant: category of 8,000 films, first poster after ${ms:-?} ms"; rec "category of 8,000 films, press to first poster, ms" "${ms:-}"
+      ms=$(grep "/big$c-" lib.pictures | sed -n 6p | awk -v f="$from" '{print $2 - f}')
+      rec "category of 8,000 films, press to sixth poster, ms" "${ms:-}"
+    done
+  done
+  adb logcat -d -s SkyfallTiming | tr -d '\r' | grep -oE "(Categories made ready|Category|Names for searching|Versions gathered: [0-9]{4}).*" | sort | uniq -c | sort -rn | head -20 | sed "s/^/$variant: big: /"
+  adb shell am force-stop $PKG; sleep 1
+  adb shell "rm -f $DATA/files/datastore/settings.preferences_pb $DATA/databases/northlight.db*"
+  give seed.db databases/northlight.db
+  crashed
+}
 # Where the processor's time goes in the first few seconds.
 where() {
   variant=$1
@@ -300,6 +330,7 @@ for round in $(seq 1 $ROUNDS); do
     measure $v
     [ "$round" -eq "$ROUNDS" ] && where $v
     [ $half = yes ] && extras $v
+    [ "$round" -le 2 ] && extras_big $v
     [ $all = yes ] && extras_library $v
   done
   took=$((SECONDS - began))

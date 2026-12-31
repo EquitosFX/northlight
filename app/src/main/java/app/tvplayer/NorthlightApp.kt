@@ -258,7 +258,12 @@ class AppContainer(context: Context) {
 
     private val channelsMade = lazy {
         // (Fewer of the lists that have been opened are kept in memory on a box with little of it.)
-        ChannelsRepository(database, addedDates, logoLibrary, titlesKept = if (app.tvplayer.player.BoxMemory.isSmall(appContext)) 15_000 else 40_000, fixes = titleFixes)
+        ChannelsRepository(database, addedDates, logoLibrary, titlesKept = if (app.tvplayer.player.BoxMemory.isSmall(appContext)) 15_000 else 40_000, fixes = titleFixes,
+            keptIn = appContext.cacheDir, build = runCatching {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionCode
+            }.getOrDefault(0),
+        )
     }
     val channels: ChannelsRepository by channelsMade
 

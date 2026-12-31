@@ -77,6 +77,12 @@ internal fun BackgroundWork(container: AppContainer, guideMemory: app.tvplayer.u
                 // Every name, ready for searching.
                 Quiet.await()
                 container.channels.prepareSearch()
+                // Every category of films and series worked out, if the playlists have changed since that was last
+                // done: each then opens at once. Not while anything's being watched.
+                container.channels.prepareLists {
+                    Quiet.await()
+                    Quiet.awaitNotWatching(30 * 60_000L)
+                }
             }
             // Logos for channels without one, looked up last so nothing waits for them.
             Quiet.await()

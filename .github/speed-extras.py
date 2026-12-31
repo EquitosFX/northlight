@@ -13,11 +13,13 @@ import shutil
 import sqlite3
 import struct
 import sys
+import time
 import zlib
 from xml.sax.saxutils import escape, quoteattr
 
 PICTURES = "http://127.0.0.1:8099/"
 SEASONS, EPISODES = 25, 12
+BIG = 8000
 
 
 def xml(path, body):
@@ -83,6 +85,22 @@ def seed(source, out):
             position += 1
     db.commit()
     db.close()
+
+    # And with four very long categories of films, first in the list, each with posters of its own.
+    shutil.copyfile(f"{out}/show.db", f"{out}/big.db")
+    db = sqlite3.connect(f"{out}/big.db")
+    film = one(db, "SELECT * FROM channels WHERE kind = 'movie' LIMIT 1")
+    del film["id"]
+    for c in range(1, 5):
+        for i in range(BIG):
+            name = [f"EN - Silver Road {c} {i} (2019) [4K]", f"Silver Road {c} {i - 1} (2019) FHD", f"FR - Night River {c} {i} (2021)",
+                    f"Garden Story {c} {i}"][i % 4]
+            film.update(playlistId=-1, name=name, baseName=name, variantKey=name.lower(), remoteId=None, logo=f"{PICTURES}big{c}-{i}.png",
+                        url=f"http://shows.invalid/movie/some.user/some.password/{c}{i:05d}.mkv", groupName=f"Everything {c}", position=position)
+            add(db, "channels", film)
+            position += 1
+    db.commit()
+    db.close()
     print(f"extras: {len(rows)} channels with viewing habits, {len(keys[5::20][:400])} marked not working, "
           f"a show with {SEASONS} seasons of {EPISODES}")
 
@@ -120,7 +138,7 @@ def pictures(port, log):
             self.end_headers()
             self.wfile.write(data)
             with open(log, "a") as f:
-                f.write(self.path + "\n")
+                f.write(f"{self.path} {time.time_ns() // 1000000}\n")
 
         def log_message(self, *args):
             pass

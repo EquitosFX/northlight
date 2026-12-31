@@ -324,7 +324,17 @@ fun VodScreen(
             return@produceState
         }
         // Straight from memory when it's been opened before, so nothing flashes.
-        channels.cachedInGroup(kind, group)?.let { value = Listed(group, it) }
+        val known = channels.cachedInGroup(kind, group)
+        if (known != null) {
+            value = Listed(group, known)
+        } else if (state.lastIndex < FIRST_POSTERS / 2) {
+            // Opened for the first time: the first few screens of posters at once, and the rest a moment behind.
+            val started = android.os.SystemClock.uptimeMillis()
+            channels.startOfGroup(kind, group, FIRST_POSTERS)?.let {
+                value = Listed(group, it)
+                app.tvplayer.ui.components.Timing.note("Category opened", "first ${it.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+            }
+        }
         value = Listed(group, channels.inGroup(kind, group))
     }
     val items = listed?.rows
@@ -761,6 +771,9 @@ private fun posterFromTmdb(row: VodRow): String? {
 
 /** How long the highlight rests on a category before its posters are shown. */
 private const val CATEGORY_PAUSE_MILLIS = 180L
+
+/** How many posters a category opened for the first time starts with, while the rest are read. */
+private const val FIRST_POSTERS = 60
 
 /** How long it rests on a series before its episodes are fetched ahead. */
 private const val REST_MILLIS = 900L

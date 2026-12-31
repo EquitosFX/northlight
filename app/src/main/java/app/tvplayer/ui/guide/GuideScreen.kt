@@ -730,7 +730,10 @@ fun GuideScreen(
                     if (pending != null && time - lastMove[0] > JUMP_TIMEOUT_MILLIS) jumpState.value = null
                     lastMove[0] = time
                     val heldFor = if (native.repeatCount > 0) native.eventTime - native.downTime else 0L
+                    // (In a long list, faster still the longer it's held: thousands of channels in a few seconds.)
                     val step = when {
+                        heldFor > 6_000 && rows.size > 1_500 -> 24
+                        heldFor > 4_500 && rows.size > 400 -> 8
                         heldFor > 3_000 -> 3
                         heldFor > 1_500 -> 2
                         else -> 1

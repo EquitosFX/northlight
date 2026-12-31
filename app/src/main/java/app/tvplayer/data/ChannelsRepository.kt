@@ -1,6 +1,8 @@
 package app.tvplayer.data
 
+import app.tvplayer.core.search.SavedNames
 import app.tvplayer.core.vod.OpenedLists
+import app.tvplayer.core.vod.ReadyLists
 import app.tvplayer.core.vod.VodVersions
 import app.tvplayer.core.search.SearchPick
 import app.tvplayer.core.search.SearchText
@@ -43,6 +45,10 @@ class ChannelsRepository(
     titlesKept: Int = 15_000,
     /** Films the viewer has said the provider names wrongly. */
     val fixes: TitleFixes? = null,
+    /** Where what's been worked out from the playlists is kept for next time (none: nothing is). */
+    private val keptIn: java.io.File? = null,
+    /** This version of Skyfall: another may work things out differently. */
+    private val build: Int = 0,
 ) {
 
     @Volatile private var cached: Pair<LiveStamp, Lineup>? = null
@@ -398,7 +404,9 @@ class ChannelsRepository(
     suspend fun groups(kind: String): List<GroupCount> = withContext(Dispatchers.IO) {
         checkStamp()
         (lists.fresh("g|$kind") as? List<GroupCount>)?.let { return@withContext it }
-        val (stamp, found) = unbroken(::currentStamp) { readGroups(kind) }
+        val (stamp, found) = unbroken(::currentStamp) {
+            readyLists()?.categories(kind)?.map { GroupCount(it.name, it.count) } ?: readGroups(kind)
+        }
         lists.put(stamp, "g|$kind", found, titles = null)
         found
     }
@@ -529,17 +537,100 @@ class ChannelsRepository(
         checkStamp()
         val key = "i|$kind|$group"
         (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
-        val (stamp, rows) = unbroken(::currentStamp) {
-            when {
-                group == RECENTLY_ADDED -> recentlyAdded(kind)
-                kind == ChannelEntity.KIND_SERIES -> showsIn(db.channels().inGroup(kind, group))
-                else -> db.channels().inGroup(kind, group)
+        val started = android.os.SystemClock.uptimeMillis()
+        val (stamp, list) = unbroken(::currentStamp) { fromReady(kind, group) ?: gathered(readGroup(kind, group)) }
+        app.tvplayer.ui.components.Timing.note("Category read", "${list.rows.size} titles in ${android.os.SystemClock.uptimeMillis() - started} ms")
+        // (Recently added is short, and where the sections open: it's always kept.)
+        lists.put(stamp, key, list, titles = if (group == RECENTLY_ADDED) null else list.rows.size + list.versions.values.sumOf { it.size })
+        list.rows
+    }
+
+    private suspend fun readGroup(kind: String, group: String?): List<VodRow> = when {
+        group == RECENTLY_ADDED -> recentlyAdded(kind)
+        kind == ChannelEntity.KIND_SERIES -> showsIn(db.channels().inGroup(kind, group))
+        else -> db.channels().inGroup(kind, group)
+    }
+
+    // ---- Categories worked out beforehand ----
+
+    @Volatile private var ready: ReadyLists? = null
+
+    /** The state of the playlists there's known to be nothing kept for (yet). */
+    @Volatile private var noneReadyFor: Long? = null
+    private val readyLock = Mutex()
+    private val readyFile = keptIn?.let { java.io.File(it, "ready-lists.bin") }
+
+    /** The categories as worked out for the playlists as they are now, if they have been. */
+    private suspend fun readyLists(): ReadyLists? {
+        val stamp = currentStamp()
+        ready?.let { if (it.stamp == stamp) return it }
+        val file = readyFile ?: return null
+        if (noneReadyFor == stamp) return null
+        return readyLock.withLock {
+            ready?.let { if (it.stamp == stamp) return@withLock it }
+            if (noneReadyFor == stamp) return@withLock null
+            ReadyLists.read(file, stamp, build).also { if (it == null) noneReadyFor = stamp else ready = it }
+        }
+    }
+
+    /**
+     * Works out every category of films and series, once after the playlists change, so each opens at once
+     * however long it is. A category at a time: [pause] is waited for before each.
+     */
+    suspend fun prepareLists(pause: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        if (readyFile == null || readyLists() != null) return@withContext
+        val stamp = currentStamp()
+        val started = android.os.SystemClock.uptimeMillis()
+        var busy = 0L
+        val kinds = LinkedHashMap<String, List<ReadyLists.Category>>()
+        for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
+            kinds[kind] = readGroups(kind).map { group ->
+                pause()
+                val from = android.os.SystemClock.uptimeMillis()
+                val list = gathered(readGroup(kind, group.groupName), remember = false)
+                // (Changed meanwhile: begun again for the new, by whoever asks next.)
+                if (currentStamp() != stamp) return@withContext
+                busy += android.os.SystemClock.uptimeMillis() - from
+                ReadyLists.Category.of(group.groupName, group.count, list.rows.map { it.id }, list.versions.values.map { all -> all.map { it.id } })
+                    ?: return@withContext
             }
         }
-        val list = gathered(rows)
-        // (Recently added is short, and where the sections open: it's always kept.)
-        lists.put(stamp, key, list, titles = if (group == RECENTLY_ADDED) null else rows.size)
-        list.rows
+        val made = ReadyLists(stamp, kinds)
+        ready = made
+        runCatching { made.write(readyFile, build) }
+        app.tvplayer.ui.components.Timing.note(
+            "Categories made ready", "${kinds.values.sumOf { it.size }} in $busy ms of work, over ${(android.os.SystemClock.uptimeMillis() - started) / 1000} s",
+        )
+    }
+
+    /** A category's titles ([most]: only the first so many) as worked out beforehand; null if they haven't been. */
+    private suspend fun fromReady(kind: String, group: String?, most: Int = Int.MAX_VALUE): TitleList? {
+        val category = readyLists()?.category(kind, group) ?: return null
+        val shown = if (most < category.shown.size) category.shown.copyOf(most) else category.shown
+        val copies = category.copiesOf(shown.toHashSet())
+        // A long list is read as it's stored, which is quicker than picking out each title.
+        val rows = if (shown.size > PICKED_OUT && group != RECENTLY_ADDED) {
+            db.channels().inGroup(kind, group)
+        } else {
+            (shown.toList() + copies.values.flatMap { it.asList() }).distinct().chunked(500).flatMap { ids -> db.channels().vodRows(ids.map { it.toLong() }) }
+        }
+        val byId = HashMap<Int, VodRow>(rows.size * 2)
+        for (row in rows) byId[row.id.toInt()] = if (kind == ChannelEntity.KIND_SERIES) asShow(row) else row
+        // (Any that's gone means the playlists have just changed: worked out afresh instead.)
+        val titles = shown.map { byId[it] ?: return null }
+        val versions = HashMap<Long, List<VodRow>>(copies.size * 2)
+        for ((id, all) in copies) versions[id.toLong()] = all.map { byId[it] ?: return null }
+        return TitleList(titles, versions, gatherings.incrementAndGet())
+    }
+
+    /** The first [count] titles of a category, if they're ready to be read by themselves (null if not). */
+    suspend fun startOfGroup(kind: String, group: String?, count: Int): List<VodRow>? = withContext(Dispatchers.IO) {
+        checkStamp()
+        val key = "f|$kind|$group|$count"
+        (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        val (stamp, list) = unbroken(::currentStamp) { fromReady(kind, group, count) }
+        if (list != null) lists.put(stamp, key, list, titles = list.rows.size)
+        list?.rows
     }
 
     /**
@@ -552,6 +643,7 @@ class ChannelsRepository(
         (lists.fresh("i|$kind|$group") as? TitleList)?.let { return@withContext it.rows.take(count) }
         val key = "f|$kind|$group|$count"
         (lists.fresh(key) as? TitleList)?.let { return@withContext it.rows }
+        startOfGroup(kind, group, count)?.let { return@withContext it }
         // Read whole, as a title stands where its best copy is, and that can be anywhere in the category; only
         // the row itself is kept.
         val (stamp, rows) = unbroken(::currentStamp) { db.channels().inGroup(kind, group) }
@@ -588,13 +680,13 @@ class ChannelsRepository(
         }
     }
 
-    private fun gathered(rows: List<VodRow>): TitleList {
+    private fun gathered(rows: List<VodRow>, remember: Boolean = true): TitleList {
         val started = android.os.SystemClock.uptimeMillis()
         // Films with films and series with series; live channels are left as they are.
         val shown = HashSet<Long>()
         val several = HashMap<Long, List<VodRow>>()
         for (kind in listOf(ChannelEntity.KIND_MOVIE, ChannelEntity.KIND_SERIES)) {
-            VodVersions.gather(rows.filter { it.kind == kind }) { it.name }.forEach { (best, all) ->
+            VodVersions.gather(rows.filter { it.kind == kind }, remember) { it.name }.forEach { (best, all) ->
                 if (all.size > 1) several[best.id] = all
                 shown += best.id
             }
@@ -666,6 +758,9 @@ class ChannelsRepository(
         /** How many matches are read before quality copies and episodes are gathered up. */
         private const val SEARCH_LIMIT = 300
         private const val RECENT_BATCH = 400
+
+        /** Up to this many titles are picked out by number; for more, the whole category is read. */
+        private const val PICKED_OUT = 400
         private const val NOWHERE = -1L
         private const val NAMES_AT_A_TIME = 4_000
         private const val KEYS_AT_A_TIME = 4_000
@@ -793,12 +888,10 @@ class ChannelsRepository(
      * Every name, condensed for matching (see [SearchText]), kept until a playlist changes. (A TV guide
      * downloaded again changes no names, so it isn't made again for that.)
      */
-    private class SearchIndex(val ids: LongArray, val kinds: ByteArray, val names: Array<String>, val raw: Array<String>)
-
-    @Volatile private var searchIndex: Pair<Long, SearchIndex>? = null
+    @Volatile private var searchIndex: Pair<Long, SavedNames>? = null
     private val searchIndexing = Mutex()
 
-    private suspend fun searchIndex(): SearchIndex {
+    private suspend fun searchIndex(): SavedNames {
         val stamp = currentStamp()
         searchIndex?.let { (at, index) -> if (at == stamp) return index }
         // One at a time: whoever else asks waits for the one being made, rather than starting another.
@@ -810,13 +903,22 @@ class ChannelsRepository(
             // Finished even if the search that asked has been typed over: the next letter's needs it just the
             // same, and would only start again.
             withContext(NonCancellable) {
-                unbroken(::currentStamp) { readNames() }.also { searchIndex = it }.second
+                val file = keptIn?.let { java.io.File(it, "names.bin") }
+                val started = android.os.SystemClock.uptimeMillis()
+                val kept = file?.let { SavedNames.read(it, now, build) }?.let { now to it }
+                val found = kept ?: unbroken(::currentStamp) { readNames() }
+                searchIndex = found
+                app.tvplayer.ui.components.Timing.note(
+                    "Names for searching", "${found.second.ids.size} ${if (kept != null) "read back" else "made"} in ${android.os.SystemClock.uptimeMillis() - started} ms",
+                )
+                if (kept == null && file != null) runCatching { found.second.write(file, found.first, build) }
+                found.second
             }
         }
     }
 
     /** Read a few thousand at a time, in the order they were stored, straight into the index's lists. */
-    private fun readNames(): SearchIndex {
+    private fun readNames(): SavedNames {
         var ids = LongArray(NAMES_AT_A_TIME)
         var kinds = ByteArray(NAMES_AT_A_TIME)
         val names = ArrayList<String>()
@@ -838,7 +940,7 @@ class ChannelsRepository(
             if (page.size < NAMES_AT_A_TIME) break
             after = page.last().id
         }
-        return SearchIndex(ids.copyOf(raw.size), kinds.copyOf(raw.size), names.toTypedArray(), raw.toTypedArray())
+        return SavedNames(ids.copyOf(raw.size), kinds.copyOf(raw.size), names.toTypedArray(), raw.toTypedArray())
     }
 
     /** Gets the names ready for searching in the background, so the first search is quick. */
