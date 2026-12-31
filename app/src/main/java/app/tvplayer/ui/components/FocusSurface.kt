@@ -57,7 +57,8 @@ fun FocusSurface(
     // The growing (and, at Christmas, the snow gathering) is started by the highlight coming or going. A
     // screen has dozens of these at rest, and one or two moving: at rest they have nothing to run.
     val scope = rememberCoroutineScope()
-    val scale = remember { Animatable(1f) }
+    // (Made the first time it's highlighted: most tiles that go by never are.)
+    var scale by remember { mutableStateOf<Animatable<Float, androidx.compose.animation.core.AnimationVector1D>?>(null) }
 
     // The Christmas theme: a highlighted tile glows warm gold and red and gathers a little snow on top.
     val festive = app.tvplayer.ui.theme.LocalFestive.current
@@ -65,6 +66,7 @@ fun FocusSurface(
     val snow = remember(festive.on) { if (festive.on) app.tvplayer.ui.theme.TileSnow() else null }
     val glowCorner = with(androidx.compose.ui.platform.LocalDensity.current) { 9.dp.toPx() }
 
+    val corners = shape
     val fill = if (focused) focusedContainer ?: colors.glassStrong else container ?: colors.glass
     val ringWidth = if (focused) 2.dp else 1.dp
     val ringColor = when {
@@ -76,8 +78,15 @@ fun FocusSurface(
     Box(
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
+                val grown = scale?.value ?: 1f
+                scaleX = grown
+                scaleY = grown
+                // Growing and the rounded corners in one layer, not one each: there are dozens of tiles on a
+                // screen. (At Christmas the glow is drawn between the two, outside the corners.)
+                if (!festive.on) {
+                    this.shape = corners
+                    clip = true
+                }
             }
             .then(if (festive.on) Modifier.festiveGlow(focused, glowClock, glowCorner) else Modifier)
             .onFocusChanged { state ->
@@ -86,7 +95,10 @@ fun FocusSurface(
                 focused = now
                 if (now) KeyTrace.focusMoved()
                 val target = if (now && GpuProbe.hide != GpuProbe.Part.GROW) focusScale else 1f
-                if (target != scale.targetValue) scope.launch { scale.animateTo(target) }
+                if (target != (scale?.targetValue ?: 1f)) {
+                    val growing = scale ?: Animatable(1f).also { scale = it }
+                    scope.launch { growing.animateTo(target) }
+                }
                 if (snow != null) scope.launch { snow.settle(now, festive.animate) }
                 if (now) onFocused?.invoke()
             }
@@ -109,7 +121,7 @@ fun FocusSurface(
                     true
                 },
             )
-            .clip(shape)
+            .then(if (festive.on) Modifier.clip(shape) else Modifier)
             .background(fill)
             .border(width = ringWidth, color = ringColor, shape = shape)
             .then(if (snow != null) Modifier.snowOn(snow) else Modifier)

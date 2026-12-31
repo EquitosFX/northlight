@@ -350,17 +350,10 @@ fun VodScreen(
     val steps = remember(kind, state.group) { app.tvplayer.ui.components.GridSteps() }
     // The header shows the highlighted poster's details, looked up once the highlight settles.
     // Until a poster is highlighted, the header shows the group's first title.
-    var highlighted by remember(kind, state.group) { mutableStateOf<VodRow?>(null) }
-    val shown = highlighted ?: items?.firstOrNull()
-    val highlightInfo by produceState(initialValue = shown?.let { metadata.peek(it.name, it.kind) }, shown?.id) {
-        val row = shown ?: return@produceState
-        val known = metadata.peek(row.name, row.kind)
-        // (Known already: shown at once. Otherwise once the highlight has rested, so passing by asks for nothing.)
-        value = known
-        if (known != null) return@produceState
-        if (highlighted != null) delay(250)
-        value = metadata.lookup(row.name, row.kind)
-    }
+    // (Read only by what shows it: a step from poster to poster redraws the details, not the whole screen, its
+    // categories and all its posters.)
+    val highlight = remember(kind, state.group) { Highlight() }
+    FindDetails(highlight, items?.firstOrNull(), metadata)
 
     // On arrival focus the chosen group; coming back from watching, focus the poster that was picked.
     LaunchedEffect(items != null) {
@@ -386,18 +379,7 @@ fun VodScreen(
         state.returnToLibrary = true
     }
     Box(modifier = Modifier.fillMaxSize().onFocusChanged { gridFocused = it.hasFocus }) {
-    val backdrop = highlightInfo?.backdrop?.takeIf { shown != null && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.BACKDROP }
-    if (backdrop != null) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .fillMaxWidth(0.72f)
-                .height(250.dp)
-                .fadeIntoBackground(solidFrom = 0.45f, solidUntil = 0.4f),
-        ) {
-            AsyncImage(model = backdrop, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        }
-    }
+    HighlightBackdrop(highlight, items?.firstOrNull(), metadata, Modifier.align(Alignment.TopEnd))
     // The Christmas theme's fairy lights along the top, as on every other page.
     val festive = app.tvplayer.ui.theme.LocalFestive.current.on
     if (festive) app.tvplayer.ui.theme.FairyLights(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(34.dp))
@@ -528,9 +510,7 @@ fun VodScreen(
 
         val rows = items.orEmpty()
         Column(modifier = Modifier.weight(1f)) {
-        // In "Recently added", when each title was added.
-        val addedOn = if (state.group == ChannelsRepository.RECENTLY_ADDED) shown?.let { channels.addedDate(it) } else null
-        HighlightHeader(row = shown, info = highlightInfo, addedOn = addedOn)
+        HighlightHeader(highlight, items?.firstOrNull(), metadata, addedOn = if (state.group == ChannelsRepository.RECENTLY_ADDED) channels::addedDate else null)
         // Titles in this list more than once (different languages or qualities) show their tags, worked out
         // away from the screen so a big category doesn't hold up scrolling.
         val sharedNames by produceState(initialValue = emptyMap<String, Set<Long>>(), rows) {
@@ -561,7 +541,7 @@ fun VodScreen(
                     tags = versionTags(row, channels.versionsKnown(row).size) ?: Names.copyTags(row, sharedNames),
                     modifier = Modifier.gridStep(steps, index).then(if (index == state.lastIndex) Modifier.focusRequester(gridFocus) else Modifier),
                     onFocus = {
-                        highlighted = row
+                        highlight.row = row
                         state.resting = row
                     },
                     onClick = {
@@ -669,9 +649,76 @@ private fun addedText(seconds: Long): String {
     }
 }
 
-/** The highlighted title's details, above the posters. */
+/** The poster highlighted in the categories view, and the details found for it. */
+@androidx.compose.runtime.Stable
+private class Highlight {
+    /** Null until one has been: the category's first title stands in. */
+    var row by mutableStateOf<VodRow?>(null)
+
+    /** Details that had to be looked up, and the title they're for. */
+    var found by mutableStateOf<Pair<Long, MetadataEntity?>?>(null)
+
+    /** The title an arrow was let go of on, after holding it past others. */
+    var stoppedOn by mutableStateOf<Long?>(null)
+
+    /** Whether [row] is only being gone past. (In this order: what's drawn after a single press doesn't wait on the rest.) */
+    fun passing(row: VodRow?): Boolean = app.tvplayer.ui.components.Quiet.flyingPast() && row != null && row.id != stoppedOn
+}
+
+/** What's known about [row]: at once if it's been looked up before. */
 @Composable
-private fun HighlightHeader(row: VodRow?, info: MetadataEntity?, addedOn: Long? = null) {
+private fun Highlight.details(row: VodRow?, metadata: MetadataRepository): MetadataEntity? {
+    if (row == null) return null
+    val known = remember(row.id) { metadata.peek(row.name, row.kind) }
+    return found?.takeIf { it.first == row.id }?.second ?: known
+}
+
+/** Looks the highlighted title up once the highlight has rested on it, so passing by asks for nothing. */
+@Composable
+private fun FindDetails(highlight: Highlight, first: VodRow?, metadata: MetadataRepository) {
+    val row = highlight.row ?: first
+    LaunchedEffect(highlight, row?.id) {
+        if (row == null) return@LaunchedEffect
+        while (app.tvplayer.ui.components.Quiet.flyingPast()) delay(40)
+        highlight.stoppedOn = row.id
+        if (metadata.peek(row.name, row.kind) != null) return@LaunchedEffect
+        if (highlight.row != null) delay(250)
+        highlight.found = row.id to metadata.lookup(row.name, row.kind)
+    }
+}
+
+/** The highlighted title's artwork, melting into the background behind the details. */
+@Composable
+private fun HighlightBackdrop(highlight: Highlight, first: VodRow?, metadata: MetadataRepository, modifier: Modifier = Modifier) {
+    val row = highlight.row ?: first
+    val picture = highlight.details(row, metadata)?.backdrop
+    // (An arrow held: the picture stays until it's let go, rather than one after another being begun and dropped.)
+    val shown = remember(highlight) { arrayOfNulls<String>(1) }
+    if (!highlight.passing(row)) shown[0] = picture
+    val backdrop = shown[0]?.takeIf { app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.BACKDROP } ?: return
+    Box(
+        modifier = modifier
+            .fillMaxWidth(0.72f)
+            .height(250.dp)
+            .fadeIntoBackground(solidFrom = 0.45f, solidUntil = 0.4f),
+    ) {
+        AsyncImage(model = backdrop, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** The highlighted title's details, above the posters. [addedOn] says when it was added, where that's shown. */
+@Composable
+private fun HighlightHeader(highlight: Highlight, first: VodRow?, metadata: MetadataRepository, addedOn: ((VodRow) -> Long?)? = null) {
+    val row = highlight.row ?: first
+    val info = highlight.details(row, metadata)
+    // While an arrow's held only the names go by: nobody can read a story in a twentieth of a second, and laying
+    // each one out is most of the work.
+    val passing = highlight.passing(row)
+    HeaderText(row = row, info = info, addedOn = if (passing || row == null) null else addedOn?.invoke(row), story = !passing)
+}
+
+@Composable
+private fun HeaderText(row: VodRow?, info: MetadataEntity?, addedOn: Long?, story: Boolean) {
     val colors = AppTheme.colors
     Column(
         modifier = Modifier
@@ -693,7 +740,7 @@ private fun HighlightHeader(row: VodRow?, info: MetadataEntity?, addedOn: Long? 
             info?.genres?.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
         if (meta.isNotEmpty()) Label(text = meta, style = AppType.label, color = colors.accent)
-        info?.overview?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 3) }
+        if (story) info?.overview?.let { Label(text = it, style = AppType.body, color = colors.textDim, maxLines = 3) }
     }
 }
 
