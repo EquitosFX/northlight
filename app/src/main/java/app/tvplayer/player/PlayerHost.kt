@@ -548,7 +548,11 @@ private fun VodLayer(
     // Asked again once the length is known (SkipDB matches timings to the file's length).
     val known = duration > 0
     val segments by produceState(IntroSegments(), item.url, known) { value = intros.segments(item, duration) }
-    val skip = if (busy) null else IntroDb.offer(segments, position, duration)
+    val offered = IntroDb.offer(segments, position, duration)
+    // Back closes the offer for as long as that intro (or recap) lasts. Going back to it another time offers it again.
+    var skipClosed by remember(item.url) { mutableStateOf<String?>(null) }
+    LaunchedEffect(offered?.label, item.url) { if (offered?.label != skipClosed) skipClosed = null }
+    val skip = offered?.takeIf { !busy && it.label != skipClosed }
     val nextTitle = controller.nextEpisodeTitle
     var upNextDismissed by remember(item.url) { mutableStateOf(false) }
     // Without TheIntroDB's credits time, Up next shows for an episode's last half minute.
@@ -572,6 +576,8 @@ private fun VodLayer(
         }
         controller.autoNext()
     }
+    // Back while Skip intro shows closes just that: OK then opens the controls, and Back again stops as usual.
+    BackHandler(enabled = skip != null && !upNext && !covered && controller.status != PlaybackStatus.Failed) { skipClosed = skip?.label }
     // Back while Up next shows keeps watching the credits.
     BackHandler(enabled = upNext) { upNextDismissed = true }
     LaunchedEffect(controller.controlsToken) {
@@ -745,7 +751,7 @@ private fun VodLayer(
                     )
                     Box(modifier = Modifier.weight(1f))
                     Label(
-                        text = (if (position > 10_000 && controller.episodes.isEmpty()) "OK then ▼: from the start · " else "") + if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
+                        text = if (skip != null && !upNext) "OK to ${skip.label.replaceFirstChar { it.lowercase() }} · Back to close" else (if (position > 10_000 && controller.episodes.isEmpty()) "OK then ▼: from the start · " else "") + if (playing) "OK for controls · Left/Right skip ${if (item.catchup) "1 min" else "10 s"} · Back to stop" else "Paused · OK for controls",
                         style = AppType.label,
                         color = colors.textDim,
                     )
@@ -1311,7 +1317,7 @@ private const val LATE_UP_NEXT_MILLIS = 30_000L
 /** ...of at least this length (short clips don't get it). */
 private const val MIN_EPISODE_FOR_UP_NEXT_MILLIS = 5 * 60_000L
 
-/** "Skip intro · OK": shown while an intro or recap plays; OK jumps past it. */
+/** "Skip intro · OK · Back to close": shown while an intro or recap plays; OK jumps past it, Back takes it away. */
 @Composable
 private fun SkipPill(label: String, modifier: Modifier = Modifier) {
     val colors = AppTheme.colors
@@ -1325,6 +1331,7 @@ private fun SkipPill(label: String, modifier: Modifier = Modifier) {
     ) {
         Label(text = label, style = AppType.title)
         Label(text = "OK", style = AppType.label, color = colors.accent)
+        Label(text = "Back to close", style = AppType.label, color = colors.textDim)
     }
 }
 

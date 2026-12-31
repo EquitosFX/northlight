@@ -2612,6 +2612,22 @@ class ScreenshotTest {
         press("ok")
         expectShown("Skip intro", "An episode with a known intro offers Skip intro")
         shot("17c-skip-intro")
+        // Back closes the offer and nothing else: OK then opens the controls, and it doesn't come back after them.
+        press("back")
+        expectHidden("Skip intro", "Back closes Skip intro")
+        expectHidden("Season 1", "Back on Skip intro doesn't leave the episode")
+        press("ok")
+        expectShown("Subtitles", "With Skip intro closed, OK opens the controls")
+        expectHidden("Skip intro", "Skip intro stays closed while the controls are up")
+        shot("17c2-skip-intro-closed")
+        press("back")
+        expectHidden("Subtitles", "Back closes the controls")
+        expectHidden("Skip intro", "Skip intro stays closed after the controls")
+        // Back once more stops the episode; playing it again offers it again.
+        press("back")
+        expectFocus("S1 E1", "With Skip intro closed, Back stops the episode")
+        press("ok")
+        expectShown("Skip intro", "Playing it again offers Skip intro again")
         press("ok")
         expectHidden("Skip intro", "OK skips the intro")
         // The episodes inside the player: the next one first, then every episode.
