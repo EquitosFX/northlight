@@ -784,15 +784,23 @@ internal fun PosterCard(
 @Composable
 internal fun PosterArt(row: VodRow) {
     val colors = AppTheme.colors
-    // The title stays underneath, so it shows if the poster is missing or fails to load.
-    Label(
+    var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
+    // The title goes underneath, so it shows if the poster is missing, slow to come or fails to load. (Most come
+    // straight away and cover it, so it's only laid out for those that haven't: that was as much work as the rest
+    // of the tile.)
+    val came = remember(row.id) { BooleanArray(1) }
+    var waited by remember(row.id) { mutableStateOf(false) }
+    if (!ownFailed && !waited) LaunchedEffect(row.id) {
+        delay(TITLE_AFTER_MILLIS)
+        if (!came[0]) waited = true
+    }
+    if (ownFailed || waited) Label(
         text = Names.title(row.name),
         style = AppType.label,
         color = colors.textDim,
         maxLines = 4,
         modifier = Modifier.padding(8.dp),
     )
-    var ownFailed by remember(row.logo) { mutableStateOf(row.logo.isNullOrBlank()) }
     // (Only the few whose own picture is missing go looking for another: it's work for every poster otherwise.)
     val picture = if (ownFailed) posterFromTmdb(row) else row.logo
     if (!picture.isNullOrBlank() && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.POSTER_PICTURES) {
@@ -800,6 +808,7 @@ internal fun PosterArt(row: VodRow) {
             model = picture,
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            onSuccess = { came[0] = true },
             onError = { if (!ownFailed) ownFailed = true },
             modifier = Modifier.fillMaxSize(),
         )
@@ -815,6 +824,9 @@ private fun posterFromTmdb(row: VodRow): String? {
     }
     return found
 }
+
+/** How long a poster's picture has to come before its title is put in its place. */
+private const val TITLE_AFTER_MILLIS = 200L
 
 /** How long the highlight rests on a category before its posters are shown. */
 private const val CATEGORY_PAUSE_MILLIS = 180L
