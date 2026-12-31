@@ -89,7 +89,8 @@ fun Modifier.carousel(carousel: Carousel, row: LazyListState, start: Int = 0): M
             // At the end of the row there's nowhere to go (see exit, above): no need to search the screen to find that out.
             if (event.key == Key.DirectionRight && carousel.leftAt >= 0 && carousel.leftAt == row.layoutInfo.totalItemsCount - 1) return@onPreviewKeyEvent true
             val to = carousel.leftAt + if (event.key == Key.DirectionRight) 1 else -1
-            if (carousel.leftAt < 0 || to < 0 || row.layoutInfo.visibleItemsInfo.none { it.index == to }) return@onPreviewKeyEvent false
+            if (carousel.leftAt < 0 || to < 0) return@onPreviewKeyEvent false
+            if (row.layoutInfo.visibleItemsInfo.none { it.index == to }) return@onPreviewKeyEvent event.outrunning(row.isScrollInProgress)
             val tile = carousel.tiles[to] ?: return@onPreviewKeyEvent false
             runCatching { tile.requestFocus() }.isSuccess && carousel.leftAt == to
         }
@@ -154,10 +155,23 @@ fun Modifier.gridSteps(steps: GridSteps, grid: LazyGridState): Modifier = onPrev
         Key.DirectionLeft -> if (column > 0) steps.at - 1 else -1
         else -> -1
     }
-    if (to < 0 || info.visibleItemsInfo.none { it.index == to }) return@onPreviewKeyEvent false
+    if (to < 0) return@onPreviewKeyEvent false
+    if (info.visibleItemsInfo.none { it.index == to }) {
+        // (Down on the bottom line: there's nothing below it to look for.)
+        if (event.key == Key.DirectionDown && steps.at / across == (info.totalItemsCount - 1) / across) return@onPreviewKeyEvent true
+        return@onPreviewKeyEvent event.outrunning(grid.isScrollInProgress)
+    }
     val poster = steps.posters[to] ?: return@onPreviewKeyEvent false
     runCatching { poster.requestFocus() }.isSuccess && steps.at == to
 }
+
+/**
+ * A held arrow that has got ahead of the tiles: the next one hasn't come into view yet, and it's on its way
+ * ([moving]). The repeat is let go by, as another follows in a twentieth of a second. (Left to itself, Compose
+ * makes the next tiles there and then and searches them all, holding up the very scrolling that's bringing them:
+ * a slow box fell further behind with every repeat.)
+ */
+private fun androidx.compose.ui.input.key.KeyEvent.outrunning(moving: Boolean): Boolean = moving && nativeKeyEvent.repeatCount > 0
 
 @Composable
 fun Modifier.gridStep(steps: GridSteps, index: Int): Modifier {
