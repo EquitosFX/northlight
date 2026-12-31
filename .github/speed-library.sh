@@ -402,6 +402,7 @@ rm -f lib.starts.* lib.cpu.* lib.timings.*
 layers() {
   local name=$1
   adb exec-out screencap -p > plain.png
+  cp plain.png "plain.$variant.${name//[^A-Za-z]/}.png"
   adb shell "setprop debug.hwui.overdraw show; service call activity 1599295570" >/dev/null; sleep 2
   adb exec-out screencap -p > tinted.png
   adb shell "setprop debug.hwui.overdraw false; service call activity 1599295570" >/dev/null; sleep 1
@@ -425,6 +426,8 @@ if [ "${ONLY:-}" = layers ]; then
     open_fresh 6; repeat_key 20 1; sleep 3; repeat_key 22 1; sleep 3; layers "the guide"
     crashed
   done
+  # The two versions should look the same.
+  for p in plain.before.*.png; do python3 .github/speed-layers.py same "$p" "${p/before/after}"; done
   kill "$(cat pictures.pid)" 2>/dev/null
   echo "=== finished after $((SECONDS / 60)) minutes"; exit 0
 fi

@@ -4,6 +4,14 @@ import sys
 import numpy
 from PIL import Image
 
+if sys.argv[1] == "same":
+    one, two = (numpy.asarray(Image.open(p).convert("RGB"), dtype=int) for p in sys.argv[2:4])
+    apart = numpy.abs(one - two).max(axis=2)
+    rows, columns = numpy.where(apart > 8)
+    where = f", between {columns.min()},{rows.min()} and {columns.max()},{rows.max()}" if len(rows) else ""
+    print(f"looks: {sys.argv[2]}: {(apart > 2).mean() * 100:.2f}% of dots differ at all, {(apart > 8).mean() * 100:.2f}% to be seen{where}")
+    sys.exit()
+
 # Android's tints, laid over the picture: once is untinted, then twice, three, four, five and more times.
 TINTS = [None, (0, 0, 255, 0x2F), (0, 255, 0, 0x2F), (255, 0, 0, 0x3F), (255, 0, 0, 0x7F)]
 
