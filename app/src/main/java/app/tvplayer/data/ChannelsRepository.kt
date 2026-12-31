@@ -372,7 +372,7 @@ class ChannelsRepository(
      * The same for what's kept in a file, with the newest title's number too: a file outlives a database put back
      * or begun again, whose playlists can look just as old.
      */
-    private suspend fun keptStamp(stamp: Long): Long = stamp * 31 + (db.channels().newestId() ?: 0L)
+    private suspend fun keptStamp(stamp: Long): Long = stamp * 31 + db.channels().newestId()
 
     private fun checkStamp(): Long = currentStamp().also(lists::at)
 
