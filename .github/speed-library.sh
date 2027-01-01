@@ -427,6 +427,7 @@ if [ "${ONLY:-}" = layers ]; then
     adb shell "rm -f $DATA/databases/northlight.db*"
     give big.db databases/northlight.db
     give settings.preferences_pb files/datastore/settings.preferences_pb
+    give updates.xml shared_prefs/updates.xml
     open_fresh 45
     layers "Home, the menu open"
     repeat_key 22 1; sleep 2; keys tap 20 3 400 >/dev/null; sleep 3; layers "Home, among its rows"
@@ -435,6 +436,11 @@ if [ "${ONLY:-}" = layers ]; then
     keys tap 20 3 400 >/dev/null; sleep 4; layers "Films, a category's posters"
     open_fresh 6; repeat_key 20 1; sleep 3; repeat_key 22 1; sleep 3; layers "the guide"
     crashed
+  done
+  # Small enough for the log, to look at: base64 -d.
+  for p in plain.before.*.png plain.after.*.png; do
+    python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').save('small.jpg', quality=72)" "$p"
+    echo "=== picture $p"; base64 -w 200 small.jpg; echo "=== picture ends"
   done
   # The two versions should look the same.
   for p in plain.before.*.png; do python3 .github/speed-layers.py same "$p" "${p/before/after}"; done
