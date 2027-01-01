@@ -136,7 +136,7 @@ fun FairyLights(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.c
         }
         val line = Stroke(width = 1.6.dp.toPx())
         val bulb = 3.2.dp.toPx()
-        onDrawBehind {
+        fun DrawScope.lights() {
             val t = clock?.value ?: 0f
             drawPath(wire, Color(0xFF0B1A10).copy(alpha = 0.85f), style = line)
             bulbs.forEachIndexed { i, at ->
@@ -147,7 +147,28 @@ fun FairyLights(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.c
                 drawRoundRect(colour.copy(alpha = 0.6f + 0.4f * twinkle), topLeft = Offset(at.x - bulb * 0.6f, at.y), size = Size(bulb * 1.2f, bulb * 2f), cornerRadius = CornerRadius(bulb, bulb))
             }
         }
+        // Keeping still (the less powerful boxes), they're one picture, rather than fifty things drawn again in every
+        // frame that touches the top of the screen. A little deeper than their place, as the lowest glows spill over.
+        val still = if (clock != null || w < 1f || size.height < 1f) null else StillLights.picture(
+            androidx.compose.ui.unit.IntSize(kotlin.math.ceil(w).toInt(), kotlin.math.ceil(top + dip + bulb * 7f).toInt()), density,
+        ) { lights() }
+        onDrawBehind { if (still != null) drawImage(still) else lights() }
     })
+}
+
+/** The strings of lights last painted for boxes that keep them still: pages of different widths have their own. */
+private object StillLights {
+    private val kept = LinkedHashMap<Pair<androidx.compose.ui.unit.IntSize, Float>, ImageBitmap>()
+
+    fun picture(size: androidx.compose.ui.unit.IntSize, density: Float, lights: DrawScope.() -> Unit): ImageBitmap = kept.getOrPut(size to density) {
+        if (kept.size >= 4) kept.remove(kept.keys.first())
+        val bitmap = android.graphics.Bitmap.createBitmap(size.width, size.height, android.graphics.Bitmap.Config.ARGB_8888)
+        androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+            androidx.compose.ui.unit.Density(density), androidx.compose.ui.unit.LayoutDirection.Ltr,
+            androidx.compose.ui.graphics.Canvas(bitmap.asImageBitmap()), Size(size.width.toFloat(), size.height.toFloat()), lights,
+        )
+        app.tvplayer.ui.components.onChip(bitmap).asImageBitmap()
+    }
 }
 
 /** One big soft flake drifting past close to the camera. */
@@ -158,7 +179,13 @@ private class NearFlake(val x: Float, val y: Float, val radius: Float, val speed
  * with a few sparkles: the depth that makes a seasonal banner feel alive. Still on less powerful boxes.
  */
 @Composable
-fun HeroSnow(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.current.animate, count: Int = 16) {
+fun HeroSnow(
+    modifier: Modifier = Modifier,
+    animate: Boolean = LocalFestive.current.animate,
+    count: Int = 16,
+    /** How far across, and down from where, the picture it falls in front of fades away (see fadeIntoBackground): the flakes do too. */
+    fade: Pair<Float, Float>? = null,
+) {
     val flakes = remember(count) {
         val random = Random(7)
         List(count) {
@@ -182,7 +209,10 @@ fun HeroSnow(modifier: Modifier = Modifier, animate: Boolean = LocalFestive.curr
             val x = (f.x + sin(t * 0.35f + f.phase) * f.sway) * w
             // The nearest are the most out of focus: bigger, fainter.
             val r = f.radius * density
-            softDot(Offset(x, y), r * 2.2f, Color.White, 0.18f + 0.22f * (1f - f.radius / 13f))
+            val there = if (fade == null) 1f else {
+                (x / w / fade.first).coerceIn(0f, 1f) * ((1f - y / h) / (1f - fade.second)).coerceIn(0f, 1f)
+            }
+            softDot(Offset(x, y), r * 2.2f, Color.White, (0.18f + 0.22f * (1f - f.radius / 13f)) * there)
         }
     }
 }

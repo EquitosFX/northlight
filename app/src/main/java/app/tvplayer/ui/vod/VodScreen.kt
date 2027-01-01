@@ -61,6 +61,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -521,6 +522,18 @@ fun VodScreen(
                 }
             }
         }
+        // While the highlight is among the categories, the posters keep still beside it: on the less powerful boxes
+        // they're then kept as one picture, rather than each drawn again in every frame the categories move.
+        // (Not while they're the ones moving: that picture would be made again every time.)
+        var inPosters by remember { mutableStateOf(false) }
+        val lowPower = !app.tvplayer.ui.theme.LocalFestive.current.animate
+        val asOnePicture by produceState(false, inPosters, lowPower) {
+            value = false
+            if (inPosters || !lowPower) return@produceState
+            // (Once the highlighted one has finished shrinking back.)
+            delay(ONE_PICTURE_AFTER_MILLIS)
+            value = true
+        }
         LazyVerticalGrid(
             // Posters stay a readable size: about three across with the side panel open, five with it tucked away.
             columns = GridCells.Adaptive(minSize = 118.dp),
@@ -531,6 +544,14 @@ fun VodScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onFocusChanged { inPosters = it.hasFocus }
+                .graphicsLayer {
+                    compositingStrategy = if (asOnePicture && app.tvplayer.ui.components.GpuProbe.hide != app.tvplayer.ui.components.GpuProbe.Part.ONE_PICTURE) {
+                        androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    } else {
+                        androidx.compose.ui.graphics.CompositingStrategy.Auto
+                    }
+                }
                 .gridSteps(steps, gridState)
                 // The row cut off at the bottom fades away, so it's clear there's more below.
                 .fadeBottomEdge { gridState.canScrollForward },
@@ -825,6 +846,9 @@ private fun posterFromTmdb(row: VodRow): String? {
     }
     return found
 }
+
+/** How long after the highlight leaves the posters they're kept as one picture. */
+private const val ONE_PICTURE_AFTER_MILLIS = 500L
 
 /** How long a poster's picture has to come before its title is put in its place. */
 private const val TITLE_AFTER_MILLIS = 200L

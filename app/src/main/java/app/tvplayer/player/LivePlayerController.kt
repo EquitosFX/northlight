@@ -2698,6 +2698,7 @@ class LivePlayerController(
     /** The recording lost the stream for good: try the channel's next copy, or give up. */
     private fun onTimeshiftFailed(session: TimeshiftSession) {
         if (current == null || !timeshiftActive) return
+        markStart("the provider stopped sending it")
         cancelRecovery()
         stopTimeshift()
         if (session.cannotWrite) {
@@ -2936,6 +2937,7 @@ class LivePlayerController(
             val videoTracks = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
             if (player.currentTracks.groups.isNotEmpty() && videoTracks.isEmpty()) return@launch
             if (current == null) return@launch
+            markStart("no picture")
             val row = playingRow
             when {
                 timeshiftActive && row != null -> {
@@ -3058,7 +3060,19 @@ class LivePlayerController(
         val wait = StallWait.saved(context).millis
         stallJob = scope.launch {
             if (vod != null) return@launch waitForFilm(wait)
-            delay(wait)
+            if (timeshiftActive && !begun && anotherCopy) {
+                // What's been recorded so far is on this box, so it's read in a moment: nothing the player can make out in
+                // all this time means it's no good. With another copy to go to, there's no sense in sitting it out.
+                delay(UNREADABLE_MILLIS)
+                if (timeshiftActive && !begun && !firstFrameSeen && anotherCopy && player.playWhenReady && player.currentTracks.isEmpty) {
+                    markStart("nothing to be made out, so the next copy")
+                    nextCopy()
+                    return@launch
+                }
+                delay((wait - UNREADABLE_MILLIS).coerceAtLeast(0))
+            } else {
+                delay(wait)
+            }
             // Paused before it had loaded: there's nobody waiting for it yet.
             while (!player.playWhenReady) delay(1_000)
             val state = player.playbackState
@@ -3556,6 +3570,9 @@ class LivePlayerController(
         const val PICK = "pick|"
         const val SEEN = "seen|"
         const val NO_PICTURE_MILLIS = 7_000L
+
+        /** How long a channel's recording can be with the player, and none of it made out, before its next copy is tried. */
+        const val UNREADABLE_MILLIS = 4_000L
         const val NOTHING_SHOWN = "nothing shown"
 
         /** Seconds of a film playing with sound but no picture before it's stopped and explained. */

@@ -252,19 +252,55 @@ private object Painted {
 
     private fun painted(what: Painting, size: IntSize, density: Density): Deferred<ImageBitmap?> =
         scope.async { runCatching { onChip(what.paint(size, density)).asImageBitmap() }.getOrNull() }
+}
 
-    /** Handed to the graphics chip here and now, so the first frame to use it doesn't have to (and it isn't held in memory twice). */
-    private fun onChip(bitmap: Bitmap): Bitmap {
-        // (The automatic walkthrough draws without one.)
-        if (android.os.Build.FINGERPRINT == "robolectric") return bitmap
-        val there = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull()
-        if (there == null) {
-            bitmap.prepareToDraw()
-            return bitmap
-        }
-        bitmap.recycle()
-        return there
+/** The last few faded edges painted (the guide's, Films' and Series'), by where they are. */
+private val edges = object : LinkedHashMap<EdgePlace, ImageBitmap>(8, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<EdgePlace, ImageBitmap>?): Boolean = size > 3
+}
+
+/** The picture of a list's faded bottom edge (see [fadeBottomEdge]), painted away from the screen's own thread. */
+internal suspend fun paintedEdge(place: EdgePlace): ImageBitmap? {
+    synchronized(edges) { edges[place] }?.let { return it }
+    return kotlinx.coroutines.withContext(Dispatchers.Default) {
+        runCatching {
+            val (w, h) = place.size.width.toFloat() to place.size.height.toFloat()
+            val bitmap = Bitmap.createBitmap(place.size.width, place.size.height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            val x = -place.at.x.toFloat()
+            val y = -place.at.y.toFloat()
+            canvas.drawRect(0f, 0f, w, h, android.graphics.Paint().apply {
+                isDither = true
+                shader = android.graphics.LinearGradient(
+                    x, y, x + place.screen.width, y + place.screen.height,
+                    place.colors.map { it.toArgb() }.toIntArray(), null, android.graphics.Shader.TileMode.CLAMP,
+                )
+            })
+            // Then only as strong as it should be, from nothing at the top.
+            val stops = FloatArray(EDGE_STEPS + 1) { it / EDGE_STEPS.toFloat() }
+            canvas.drawRect(0f, 0f, w, h, android.graphics.Paint().apply {
+                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, 0f, h,
+                    stops.map { (edgeStrength(it) * 255).roundToInt() shl 24 }.toIntArray(), stops, android.graphics.Shader.TileMode.CLAMP,
+                )
+            })
+            onChip(bitmap).asImageBitmap().also { synchronized(edges) { edges[place] = it } }
+        }.getOrNull()
     }
+}
+
+/** Handed to the graphics chip here and now, so the first frame to use it doesn't have to (and it isn't held in memory twice). */
+internal fun onChip(bitmap: Bitmap): Bitmap {
+    // (The automatic walkthrough draws without one.)
+    if (android.os.Build.FINGERPRINT == "robolectric") return bitmap
+    val there = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull()
+    if (there == null) {
+        bitmap.prepareToDraw()
+        return bitmap
+    }
+    bitmap.recycle()
+    return there
 }
 
 /** What's painted into the background in [theme]: the snow only where it doesn't fall. */

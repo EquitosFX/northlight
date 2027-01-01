@@ -318,7 +318,7 @@ private fun ResultColumn(heading: String, text: String, modifier: Modifier) {
                     text = line,
                     style = if (index == 0) AppType.label else AppType.caption,
                     color = if (index == 0) colors.textDim else colors.text,
-                    maxLines = 6,
+                    maxLines = 12,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }

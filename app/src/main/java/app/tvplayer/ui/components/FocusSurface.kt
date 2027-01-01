@@ -67,6 +67,9 @@ fun FocusSurface(
     val festive = app.tvplayer.ui.theme.LocalFestive.current
     val glowClock = if (festive.on && focused) app.tvplayer.ui.theme.rememberFestiveClock(festive.animate, "tile-glow") else null
     val snow = remember(festive.on) { if (festive.on) app.tvplayer.ui.theme.TileSnow() else null }
+    // (Its glow is drawn between the growing and the rounded corners, so the corners then need a layer of their own.
+    // Only then: a second layer for every tile at rest was work for the graphics chip in every frame.)
+    val glowing = festive.on && focused
     val glowCorner = with(androidx.compose.ui.platform.LocalDensity.current) { 9.dp.toPx() }
 
     val corners = shape
@@ -86,12 +89,12 @@ fun FocusSurface(
                 scaleY = grown
                 // Growing and the rounded corners in one layer, not one each: there are dozens of tiles on a
                 // screen. (At Christmas the glow is drawn between the two, outside the corners.)
-                if (!festive.on) {
+                if (!glowing) {
                     this.shape = corners
                     clip = true
                 }
             }
-            .then(if (festive.on) Modifier.festiveGlow(focused, glowClock, glowCorner) else Modifier)
+            .then(if (glowing) Modifier.festiveGlow(focused, glowClock, glowCorner) else Modifier)
             .onFocusChanged { state ->
                 val now = state.isFocused
                 if (now == focused) return@onFocusChanged
@@ -124,7 +127,7 @@ fun FocusSurface(
                     true
                 },
             )
-            .then(if (festive.on) Modifier.clip(shape) else Modifier)
+            .then(if (glowing) Modifier.clip(shape) else Modifier)
             .then(if (covered == null) Modifier.background(fill) else Modifier.drawBehind { if (!covered.whole) drawRect(fill) })
             .border(width = ringWidth, color = ringColor, shape = shape)
             .then(if (snow != null) Modifier.snowOn(snow) else Modifier)

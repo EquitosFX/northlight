@@ -98,6 +98,8 @@ class FrameWatch(private val name: String) {
     internal var waitNs = 0L
     internal var appNs = 0L
     internal var handNs = 0L
+    internal var syncNs = 0L
+    internal var commandNs = 0L
     internal var chipNs = 0L
     internal var chipKnown = false
 
@@ -116,12 +118,13 @@ class FrameWatch(private val name: String) {
     fun split(): String? = synchronized(this) {
         if (slow == 0L) return null
         fun ms(ns: Long) = "${ns / slow / 1_000_000} ms"
-        "slow frames spent ${ms(waitNs)} waiting, ${ms(appNs)} on Skyfall's work, ${ms(handNs)} handing over" +
+        "slow frames spent ${ms(waitNs)} waiting, ${ms(appNs)} on Skyfall's work, ${ms(handNs)} handing over " +
+            "(${ms(syncNs)} getting ready, ${ms(commandNs)} giving orders, ${ms(handNs - syncNs - commandNs)} waiting for the screen)" +
             if (chipKnown) ", ${ms(chipNs)} in the graphics chip" else ""
     }
 
     internal fun clearSplit() = synchronized(this) {
-        slow = 0; waitNs = 0; appNs = 0; handNs = 0; chipNs = 0; allFrames = 0; allChipNs = 0
+        slow = 0; waitNs = 0; appNs = 0; handNs = 0; syncNs = 0; commandNs = 0; chipNs = 0; allFrames = 0; allChipNs = 0
     }
 
     internal fun report() {
@@ -216,6 +219,8 @@ private class FrameSplitter(private val watch: FrameWatch, private val budgetNs:
             watch.waitNs += m(android.view.FrameMetrics.UNKNOWN_DELAY_DURATION)
             watch.appNs += app
             watch.handNs += hand
+            watch.syncNs += m(android.view.FrameMetrics.SYNC_DURATION)
+            watch.commandNs += m(android.view.FrameMetrics.COMMAND_ISSUE_DURATION)
             if (chip >= 0) {
                 watch.chipNs += chip
                 watch.chipKnown = true
@@ -302,6 +307,7 @@ object GpuProbe {
         POSTER_PICTURES("without poster pictures"),
         BACKGROUND("with a plain background"),
         GROW("without the highlight growing"),
+        ONE_PICTURE("posters drawn one by one"),
     }
 
     var hide by androidx.compose.runtime.mutableStateOf<Part?>(null)

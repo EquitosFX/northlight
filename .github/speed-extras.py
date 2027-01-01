@@ -48,6 +48,10 @@ def seed(source, out):
     entry = b"\x0a\x0clibrary_view" + b"\x12\x02\x08\x00"
     with open(f"{out}/settings.preferences_pb", "wb") as f:
         f.write(b"\x0a" + bytes([len(entry)]) + entry)
+        theme = os.environ.get("THEME", "").encode()
+        if theme:
+            entry = b"\x0a\x05theme" + b"\x12" + bytes([len(theme) + 2]) + b"\x2a" + bytes([len(theme)]) + theme
+            f.write(b"\x0a" + bytes([len(entry)]) + entry)
 
     db = sqlite3.connect(source)
     keys = [f"{p}|{k}" for p, k in db.execute(

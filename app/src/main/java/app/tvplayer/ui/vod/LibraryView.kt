@@ -1,6 +1,5 @@
 package app.tvplayer.ui.vod
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -336,6 +335,7 @@ internal fun LibraryView(
             section = if (holiday) "Holiday collection" else if (documentaries) "Documentary" else if (series) "Series" else "Film",
             metadata = metadata,
             moving = moving,
+            sliding = { listState.isScrollInProgress },
         )
 
         // My list and All categories, at the top right, so the rows start straight away underneath.
@@ -594,6 +594,8 @@ private fun BoxScope.Featured(
     section: String,
     metadata: MetadataRepository,
     moving: Boolean,
+    /** The rows underneath are on their way up or down. */
+    sliding: () -> Boolean,
 ) {
     val colors = AppTheme.colors
     val shown = highlighted.value ?: otherwise
@@ -624,20 +626,29 @@ private fun BoxScope.Featured(
     // stayed for its turn and they were all fetched on letting go. The picture waits for where it stops.
     val backdrop by produceState(initialValue = wanted, wanted) {
         while (Quiet.flyingPast()) delay(40)
+        // (And on the less powerful boxes, for the rows to stop: melting one picture into another while every row
+        // slides was more than they can draw in time, and both stuttered.)
+        if (!moving) {
+            withFrameNanos { }
+            while (sliding()) withFrameNanos { }
+        }
         value = wanted
     }
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)
             .fillMaxWidth(0.80f)
-            .height(340.dp)
-            .fadeIntoBackground(solidFrom = 0.42f, solidUntil = 0.42f),
+            .height(340.dp),
     ) {
-        Crossfade(targetState = backdrop, animationSpec = tween(280), label = "backdrop") { picture ->
-            if (picture != null) DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
+        // Each picture's edges are faded once, in a layer of its own, and only how strongly it shows changes as one
+        // melts into the next. (Fading the two together meant doing it all again for every frame of it.)
+        MeltingPictures(backdrop) { picture, strength ->
+            Box(Modifier.fillMaxSize().fadeIntoBackground(solidFrom = 0.42f, solidUntil = 0.42f, strength = strength)) {
+                DriftingPicture(picture, moving = moving && !LibraryLook.forceStill)
+            }
         }
         // The Christmas theme: soft snow falling close in front of the featured picture.
-        if (app.tvplayer.ui.theme.LocalFestive.current.on) app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize())
+        if (app.tvplayer.ui.theme.LocalFestive.current.on) app.tvplayer.ui.theme.HeroSnow(Modifier.matchParentSize(), fade = 0.42f to 0.42f)
     }
     // …and fairy lights strung across the top of the page.
     if (app.tvplayer.ui.theme.LocalFestive.current.on) {
@@ -1062,6 +1073,28 @@ private fun BoxScope.DriftingPicture(picture: String, moving: Boolean) {
             },
     )
 }
+
+/** One of the pictures [MeltingPictures] is showing, and how strongly. */
+private class Melting(val picture: String, val strength: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>)
+
+/** Shows [picture], melting from the one before. [content] is given each picture on screen and how strongly to show it. */
+@Composable
+private fun MeltingPictures(picture: String?, content: @Composable (picture: String, strength: () -> Float) -> Unit) {
+    // (The first is there from the start.)
+    val on = remember {
+        androidx.compose.runtime.mutableStateListOf<Melting>().apply { if (picture != null) add(Melting(picture, androidx.compose.animation.core.Animatable(1f))) }
+    }
+    LaunchedEffect(picture) {
+        if (picture != null && on.none { it.picture == picture }) on += Melting(picture, androidx.compose.animation.core.Animatable(0f))
+        kotlinx.coroutines.coroutineScope {
+            for (one in on.toList()) launch { one.strength.animateTo(if (one.picture == picture) 1f else 0f, tween(MELT_MILLIS)) }
+        }
+        on.removeAll { it.picture != picture }
+    }
+    for (one in on) androidx.compose.runtime.key(one.picture) { content(one.picture) { one.strength.value } }
+}
+
+private const val MELT_MILLIS = 280
 
 /** A row's own scroll position, kept so the library comes back exactly as it was left. */
 internal fun VodBrowseState.carousel(key: String): app.tvplayer.ui.components.Carousel = libraryCarousels.getOrPut(key) { app.tvplayer.ui.components.Carousel() }

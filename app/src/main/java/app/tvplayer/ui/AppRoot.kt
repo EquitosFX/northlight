@@ -960,6 +960,7 @@ fun AppRoot(
             val ms: (Long?) -> String = { t -> t?.let { "$it ms" } ?: "didn't finish within 20 seconds" }
             try {
                 speedTest.found(SpeedTest.box(rootView))
+                speedTest.found("Skyfall build ${runCatching { @Suppress("DEPRECATION") context.packageManager.getPackageInfo(context.packageName, 0).versionCode }.getOrDefault(0)}, ${themeId.label} theme")
                 app.tvplayer.ui.components.Timing.startSteps?.let { speedTest.found("Starting up took $it") }
                 speedTest.doing("Getting ready")
                 controller.close()
@@ -1024,6 +1025,11 @@ fun AppRoot(
                             app.tvplayer.ui.components.GpuProbe.hide = null
                         }
                         delay(600)
+                        // (And as normal once more: whether it was only slower for being first.)
+                        SpeedTest.reset(watch)
+                        SpeedTest.press(rootView, if (up) android.view.KeyEvent.KEYCODE_DPAD_UP else android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 2_000)
+                        delay(800)
+                        compare += "as normal again: " + SpeedTest.lateAndChip(watch)
                         speedTest.found("Films categories compared: " + compare.joinToString("; "))
                     }
                     speedTest.doing("$name: down the posters")
