@@ -1351,10 +1351,12 @@ class ScreenshotTest {
         watch.waitNs = 4_000_000
         watch.appNs = 28_000_000
         watch.handNs = 12_000_000
+        watch.syncNs = 2_000_000
+        watch.commandNs = 6_000_000
         watch.chipNs = 20_000_000
         watch.chipKnown = true
         val split = watch.split()
-        if (split != "slow frames spent 2 ms waiting, 14 ms on Skyfall's work, 6 ms handing over, 10 ms in the graphics chip") {
+        if (split != "slow frames spent 2 ms waiting, 14 ms on Skyfall's work, 6 ms handing over (1 ms getting ready, 3 ms giving orders, 2 ms waiting for the screen), 10 ms in the graphics chip") {
             problems += "Slow frames should be split into where the time went: $split"
         }
         watch.clearSplit()
