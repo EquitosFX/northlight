@@ -21,6 +21,11 @@ adb shell setprop dalvik.vm.dex2oat-minidebuginfo true
 adb push seed.db /data/local/tmp/seed.db >/dev/null
 rm -rf lib.* extras
 # (Kept away from this shell's own jobs: "wait", further down, would wait for it for ever.)
+case "${ONLY:-}" in
+  festive) export THEME=christmas; ONLY=moving;;
+  festive-layers) export THEME=christmas; ONLY=layers;;
+esac
+echo "the emulator has $(adb shell cat /proc/meminfo | head -1 | tr -s ' ')"
 python3 .github/speed-extras.py seed seed.db extras && for f in extras/*; do adb push "$f" /data/local/tmp/ >/dev/null; done
 ( python3 .github/speed-extras.py pictures 8099 lib.pictures >/dev/null 2>&1 & echo $! > pictures.pid )
 adb reverse tcp:8099 tcp:8099 >/dev/null
