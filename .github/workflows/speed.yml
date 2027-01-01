@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "library = only the run with a big library already on the emulator; moving = what each press costs; layers = how much is painted over; festive and festive-layers = those two in the Christmas theme, on an emulator with as little memory as a Chromecast"
+        description: "library = only the run with a big library already on the emulator; moving = what each press costs; layers = how much is painted over; festive and festive-layers = those two in the Christmas theme, on an emulator that says it has little memory, as a Chromecast does"
         default: "all"
       big:
         description: Also try the big-playlist run (unreliable for now)
@@ -90,8 +90,6 @@ jobs:
           target: google_apis
           disable-animations: false
           disk-size: 6000M
-          # (Under 1,600 MB, Skyfall takes it for one of the less powerful boxes.)
-          ram-size: ${{ startsWith(inputs.only, 'festive') && '1500M' || '' }}
           script: ONLY=${{ inputs.only }} timeout -k 240 2520 bash .github/speed-library.sh || true
 
       # Each number as noted, and the screen the long show's page was left on, to check by eye.

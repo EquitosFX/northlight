@@ -25,7 +25,12 @@ case "${ONLY:-}" in
   festive) export THEME=christmas; ONLY=moving;;
   festive-layers) export THEME=christmas; ONLY=layers;;
 esac
-echo "the emulator has $(adb shell cat /proc/meminfo | head -1 | tr -s ' ')"
+if [ -n "${THEME:-}" ]; then
+  # Says it has little memory, so Skyfall takes it for one of the less powerful boxes. (Android has to start again to notice.)
+  adb shell "setenforce 0; setprop ro.config.low_ram true; stop; sleep 3; setprop sys.boot_completed 0; start"
+  for i in $(seq 60); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+  sleep 15; adb shell input keyevent 82; echo "little memory: $(adb shell getprop ro.config.low_ram)"
+fi
 python3 .github/speed-extras.py seed seed.db extras && for f in extras/*; do adb push "$f" /data/local/tmp/ >/dev/null; done
 ( python3 .github/speed-extras.py pictures 8099 lib.pictures >/dev/null 2>&1 & echo $! > pictures.pid )
 adb reverse tcp:8099 tcp:8099 >/dev/null
