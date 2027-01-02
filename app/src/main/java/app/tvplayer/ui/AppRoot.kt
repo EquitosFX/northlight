@@ -1086,6 +1086,24 @@ fun AppRoot(
                 filmsState.showGrid = gridBefore.first
                 seriesState.showGrid = gridBefore.second
 
+                // The guide once more: first in the test, it may share the box with whatever Skyfall does after opening.
+                speedTest.doing("TV guide: once more")
+                goTo(Dest.GUIDE)
+                delay(2_500)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+                delay(1_500)
+                SpeedTest.reset(guideMemory.frames)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_DOWN, holdMillis = 3_000)
+                delay(600)
+                SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_UP, holdMillis = 3_000)
+                delay(600)
+                speedTest.found("TV guide once more, holding Down and Up: " + SpeedTest.smoothness(guideMemory.frames))
+                SpeedTest.reset(guideMemory.frames)
+                repeat(6) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); delay(250) }
+                repeat(6) { SpeedTest.press(rootView, android.view.KeyEvent.KEYCODE_DPAD_LEFT); delay(250) }
+                delay(600)
+                speedTest.found("TV guide once more, moving along: " + SpeedTest.smoothness(guideMemory.frames))
+
                 // Three channels watched recently (most likely to be working): how long each takes to show a picture.
                 val picks = history.take(3).map { it.key to it.name }.ifEmpty {
                     container.channels.lineup().channels.take(3).map { it.key to it.name }
@@ -1555,7 +1573,7 @@ fun AppRoot(
         if (speedTest.running) {
             Box(Modifier.fillMaxSize().zIndex(10f), contentAlignment = Alignment.TopCenter) {
                 Label(
-                    text = "Speed test: ${speedTest.step}  ·  please leave the remote for about a minute and a half",
+                    text = "Speed test: ${speedTest.step}  ·  please leave the remote for about two minutes",
                     style = AppType.title,
                     modifier = Modifier
                         .padding(top = 18.dp)
