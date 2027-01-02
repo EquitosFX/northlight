@@ -24,6 +24,7 @@ rm -rf lib.* extras
 case "${ONLY:-}" in
   festive) export THEME=christmas; ONLY=moving;;
   festive-layers) export THEME=christmas; ONLY=layers;;
+  festive-library) export THEME=christmas; ONLY=library;;
 esac
 if [ -n "${THEME:-}" ]; then
   # Says it has little memory, so Skyfall takes it for one of the less powerful boxes. (Android has to start again to notice.)
